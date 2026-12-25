@@ -8,16 +8,16 @@ the live queue is the issue tracker.
 
 ## Where it stands
 
-A seed skeleton. The licence gate, format, clippy and test jobs run in CI. There
-is no engine code.
+The constraint model and checker exist ([`docs/formats.md`](docs/formats.md)).
+The licence gate, format, clippy and test jobs run in CI. There is no pattern
+generator, placer or router.
 
 ## Now
 
-1. Constraint model and checker.
+2. Common-centroid and interdigitated pattern generator.
 
 ## Next
 
-2. Common-centroid and interdigitated pattern generator.
 3. Symmetry-constrained placer.
 
 ## Later

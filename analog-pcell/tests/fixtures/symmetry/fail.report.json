@@ -1,0 +1,21 @@
+{
+  "schema": "analog-pcell.check/1",
+  "satisfied": false,
+  "violation_count": 1,
+  "max_violations": 100,
+  "violations": [
+    {
+      "kind": "symmetry",
+      "constraint": "diff",
+      "blocks": [
+        "left",
+        "right"
+      ],
+      "quantity": "twice_center_sum",
+      "measured": 442,
+      "relation": "equal",
+      "required": 440
+    }
+  ],
+  "unchecked": []
+}

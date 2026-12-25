@@ -1,0 +1,309 @@
+//! The typed documents. Cross-references and ranges are checked in `validate`.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Document, InputError};
+
+/// Schema identifier of the problem document.
+pub const PROBLEM_SCHEMA: &str = "analog-pcell.problem/1";
+/// Schema identifier of the placement document.
+pub const PLACEMENT_SCHEMA: &str = "analog-pcell.placement/1";
+/// Schema identifier of the `klayout-tools` layout plan this crate reads.
+pub const PLAN_SCHEMA: &str = "klt.layout_plan.request/1";
+/// Largest magnitude of any coordinate or distance, in database units.
+///
+/// The bound keeps every sum, doubled coordinate and overlap area in `i64`.
+pub const MAX_COORDINATE: i64 = 1 << 30;
+
+/// An axis-aligned rectangle with `x0 < x1` and `y0 < y1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rect {
+    /// Left edge.
+    pub x0: i64,
+    /// Bottom edge.
+    pub y0: i64,
+    /// Right edge.
+    pub x1: i64,
+    /// Top edge.
+    pub y1: i64,
+}
+
+/// A pin position in its block's local frame.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    /// Name, unique within the block.
+    pub name: String,
+    /// Local x.
+    pub x: i64,
+    /// Local y.
+    pub y: i64,
+}
+
+/// The footprint of one layout-plan device group.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Block {
+    /// A `device_groups[].id` of the layout plan.
+    pub id: String,
+    /// Bounding box in the block's local frame.
+    pub bbox: Rect,
+    /// Pin positions.
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+}
+
+/// A minimum spacing for one pair of blocks, replacing `min_spacing`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spacing {
+    /// One block.
+    pub a: String,
+    /// The other block.
+    pub b: String,
+    /// Required gap.
+    pub min: i64,
+}
+
+/// Direction of a symmetry axis line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    /// The line `x = const`; blocks mirror left to right.
+    Vertical,
+    /// The line `y = const`; blocks mirror top to bottom.
+    Horizontal,
+}
+
+/// Two blocks that mirror each other about an axis.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pair {
+    /// One block.
+    pub a: String,
+    /// Its mirror image.
+    pub b: String,
+}
+
+/// A symmetry axis. Its position belongs to the placement.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymmetryAxis {
+    /// Unique among symmetry axes.
+    pub id: String,
+    /// Direction of the axis line.
+    pub axis: Axis,
+    /// Mirrored pairs.
+    #[serde(default)]
+    pub pairs: Vec<Pair>,
+    /// Blocks centred on the axis.
+    #[serde(default)]
+    pub self_symmetric: Vec<String>,
+}
+
+/// Blocks that must all be near each other.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProximityGroup {
+    /// Unique among proximity groups.
+    pub id: String,
+    /// At least two blocks.
+    pub blocks: Vec<String>,
+    /// Largest gap allowed between any two of them.
+    pub max_gap: i64,
+}
+
+/// The line that aligned blocks share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    /// Left edges.
+    Left,
+    /// Right edges.
+    Right,
+    /// Bottom edges.
+    Bottom,
+    /// Top edges.
+    Top,
+    /// Centre x.
+    CenterX,
+    /// Centre y.
+    CenterY,
+}
+
+/// Blocks that share an edge line or a centre line.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alignment {
+    /// Unique among alignments.
+    pub id: String,
+    /// What is shared.
+    pub edge: Edge,
+    /// At least two blocks; the first is the reference.
+    pub blocks: Vec<String>,
+}
+
+/// A region no block may cover.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepOut {
+    /// Unique among keep-outs.
+    pub id: String,
+    /// The region, in the placed frame.
+    pub rect: Rect,
+}
+
+/// What a solver needs beyond the layout plan's matching intent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Problem {
+    /// [`PROBLEM_SCHEMA`].
+    pub schema: String,
+    /// Database unit in nanometres.
+    pub dbu_nm: i64,
+    /// Path of the layout plan, relative to this document.
+    pub layout_plan: String,
+    /// One footprint per layout-plan device group.
+    pub blocks: Vec<Block>,
+    /// Required gap between any two blocks.
+    #[serde(default)]
+    pub min_spacing: i64,
+    /// Per-pair replacements of `min_spacing`.
+    #[serde(default)]
+    pub spacings: Vec<Spacing>,
+    /// Symmetry axes.
+    #[serde(default)]
+    pub symmetry_axes: Vec<SymmetryAxis>,
+    /// Proximity groups.
+    #[serde(default)]
+    pub proximity_groups: Vec<ProximityGroup>,
+    /// Alignments.
+    #[serde(default)]
+    pub alignments: Vec<Alignment>,
+    /// Keep-out regions.
+    #[serde(default)]
+    pub keep_outs: Vec<KeepOut>,
+}
+
+/// Block orientation, with the names and meanings of `klt gen-compose`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// As drawn.
+    #[default]
+    None,
+    /// Negate x (left-right).
+    #[serde(rename = "mirror_x")]
+    MirrorX,
+    /// Negate y (top-bottom).
+    #[serde(rename = "mirror_y")]
+    MirrorY,
+    /// Negate both.
+    #[serde(rename = "rotate_180")]
+    Rotate180,
+}
+
+/// Where one block goes: oriented about its local origin, then translated.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacedBlock {
+    /// A block of the problem.
+    pub id: String,
+    /// Origin x.
+    pub x: i64,
+    /// Origin y.
+    pub y: i64,
+    /// Orientation.
+    #[serde(default)]
+    pub orientation: Orientation,
+}
+
+/// The chosen position of a symmetry axis.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisPosition {
+    /// A symmetry axis of the problem.
+    pub id: String,
+    /// Twice the axis coordinate, so that half database units are exact.
+    pub twice_position: i64,
+}
+
+/// An origin and orientation for every block, and a position for every axis.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// [`PLACEMENT_SCHEMA`].
+    pub schema: String,
+    /// Must equal the problem's `dbu_nm`.
+    pub dbu_nm: i64,
+    /// Every block of the problem, once.
+    pub blocks: Vec<PlacedBlock>,
+    /// Every symmetry axis of the problem, once.
+    #[serde(default)]
+    pub axes: Vec<AxisPosition>,
+}
+
+/// The part of a layout-plan device group this crate reads.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DeviceGroup {
+    /// Group id; a block has the same id.
+    pub id: String,
+    /// Groups this one surrounds. Not supported: see [`check`](crate::check()).
+    #[serde(default)]
+    pub encloses: Vec<String>,
+    /// Orientation the plan declares. Not checked.
+    #[serde(default)]
+    pub orientation: Option<Orientation>,
+}
+
+/// The fields of a `klt.layout_plan.request/1` document that are read here.
+///
+/// `klayout-tools` owns that format, so other fields are tolerated.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LayoutPlan {
+    /// [`PLAN_SCHEMA`] when present.
+    #[serde(default)]
+    pub schema: Option<String>,
+    /// Matched or placed units.
+    pub device_groups: Vec<DeviceGroup>,
+    /// Row intent. Not checked.
+    #[serde(default)]
+    pub rows: Vec<serde_json::Value>,
+    /// Abutment intent. Not checked.
+    #[serde(default)]
+    pub abutment: Vec<serde_json::Value>,
+}
+
+fn parse<T: DeserializeOwned>(document: Document, text: &str) -> Result<T, InputError> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = serde_path_to_error::deserialize(&mut de).map_err(|e| {
+        let path = e.path().to_string();
+        InputError::new(document, path, e.into_inner().to_string())
+    })?;
+    de.end()
+        .map_err(|e| InputError::new(document, ".", e.to_string()))?;
+    Ok(value)
+}
+
+impl Problem {
+    /// Parses a problem document. References are checked by [`check`](crate::check()).
+    pub fn from_json(text: &str) -> Result<Self, InputError> {
+        parse(Document::Problem, text)
+    }
+}
+
+impl Placement {
+    /// Parses a placement document.
+    pub fn from_json(text: &str) -> Result<Self, InputError> {
+        parse(Document::Placement, text)
+    }
+}
+
+impl LayoutPlan {
+    /// Parses the parts of a layout plan that are read here.
+    pub fn from_json(text: &str) -> Result<Self, InputError> {
+        parse(Document::LayoutPlan, text)
+    }
+}
