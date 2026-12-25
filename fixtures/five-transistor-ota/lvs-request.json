@@ -1,0 +1,7 @@
+{
+  "schema": "klt.lvs.request/1",
+  "engine": "klayout",
+  "layout": { "file": "ota5.gds", "deck": "sky130", "top": "ota5" },
+  "reference": { "netlist": "ota5.spice", "top": "ota5" },
+  "portable_paths": true
+}

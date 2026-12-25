@@ -1,0 +1,9 @@
+{
+  "schema": "klt.drc.request/1",
+  "file": "ota5.gds",
+  "deck": "sky130",
+  "engine": "curated",
+  "top": "ota5",
+  "pdk": "sky130A",
+  "portable_paths": true
+}

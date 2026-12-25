@@ -1,0 +1,334 @@
+# The `klt` contract
+
+[`klayout-tools`](https://github.com/2AMLogic/klayout-tools) draws the devices
+this planner arranges. `analog-pcell` reads what `klt gen` reports about each
+block and writes a `klt gen-compose` request that places and wires them. This
+document records, for one pinned build, which fields cross that boundary and
+what the first end-to-end run returned.
+
+Everything here comes from the `klayout-tools` command documentation at tag
+`v0.10.10` and from running `klt` as an external program, as
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) requires. No `klayout-tools` or KLayout
+source was opened, and nothing is copied from `klayout-tools`: the case under
+[`fixtures/five-transistor-ota/`](../fixtures/five-transistor-ota/) is built
+from this repository's own parameters and netlist. Every link in a Source
+column is a page of that documentation at the tag.
+
+## Pins
+
+| What | Pinned to | Recorded in |
+| --- | --- | --- |
+| `klt` | `klayout-tools` 0.10.10, commit `a798840becfaaf58afc60767ee10e6721539611d`, a release build on KLayout 0.30.14 | `case.json` |
+| PDK | `sky130A`, open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` | `case.json` |
+| Rule deck | `sky130`, `sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257` | `results/drc.json`, `results/lvs.json` |
+
+Paths in the last column are relative to `fixtures/five-transistor-ota/`. The
+build matters because a generator's geometry may change between `klt` releases
+before 1.0 without any change to the request or to the JSON shape
+([gen.md, Semantics and guarantees][gen-semantics]). The script refuses any
+other build before it generates anything.
+
+Schema versions read in the run:
+
+| Document | Schema | `schema_version` |
+| --- | --- | --- |
+| `klt gen` request | `klt.gen.request/1` | none |
+| `klt gen` response | per command | 1 |
+| `klt gen-compose` request | `klt.gen_compose.request/1` | none |
+| `klt gen-compose` response | per command | 1 |
+| `klt drc` request, response | `klt.drc.request/1` | none, 3 |
+| `klt lvs` request, response | `klt.lvs.request/1` | none, 3 |
+
+A response may gain fields without a bump. A renamed, removed or retyped field
+comes with a bump, so the planner stops on a `schema_version` it does not know
+and otherwise ignores fields it does not read
+([gen.md, Semantics and guarantees][gen-semantics]).
+
+## What is read from `klt gen`
+
+The response has `schema_version` 1. Field meanings are from the cited
+sections; the use is this planner's.
+
+| Field | Use | Source |
+| --- | --- | --- |
+| `schema_version` | Stop unless it is 1. | [gen.md, Response][gen-response] |
+| `generator` | Which generator drew the block. | [gen.md, Top-level fields][gen-fields] |
+| `cell_name` | The cell `klt gen-compose` instantiates. | [gen.md, Top-level fields][gen-fields] |
+| `dbu_um` | The grid of every coordinate below, and the unit the planner converts with. | [gen.md, Output database unit (dbu)][gen-dbu] |
+| `bbox_um` | `{x0, y0, x1, y1}` in micrometres: the footprint for the overlap, spacing and symmetry checks. Corners may be negative. | [gen.md, Top-level fields][gen-fields] |
+| `device_count` | Units drawn, dummies excluded. | [gen.md, `mos_array`][gen-mos] |
+| `ports[].name` | The address a `connectivity[].pins[].port` or `pins[].port` uses. | [gen.md, `ports[]` entries][gen-ports] |
+| `ports[].net` | `null` for every generator but `well_island`. | [gen.md, `ports[]` entries][gen-ports] |
+| `ports[].layer` | `{layer, datatype, name}` of the pin. `name` is always `null`. | [gen.md, `ports[]` entries][gen-ports] |
+| `ports[].x_um`, `ports[].y_um` | Pin position in the block's own frame. | [gen.md, `ports[]` entries][gen-ports] |
+| `ports[].width_um`, `ports[].direction_deg` | Pin width and the way it faces: 0, 90, 180 or 270. | [gen.md, `ports[]` entries][gen-ports] |
+| `ports[].strap_window_um` | Only on a `GAP_*` marker: where a strap may cross a ring opening. | [gen.md, `ports[]` entries][gen-ports] |
+| `navigable_regions[]` | `{x0_um, y0_um, x1_um, y1_um}` boxes of metal-free space the generator reserved for a route. | [gen-compose.md, Request][compose-request] |
+| `drc_hints.min_spacing_um` | The tightest spacing the generator used. Advisory. | [gen.md, `drc_hints` fields][gen-hints] |
+| `drc_hints.foreign_clearance_um` | Clearance from unrelated geometry. Present only for `cap_array` and `res_array`. | [gen.md, `drc_hints` fields][gen-hints] |
+| `drc_hints.matched_group_id` | Blocks that must stay matched share one. | [gen.md, `drc_hints` fields][gen-hints] |
+| `drc_hints.snapped_to_grid` | Whether a requested dimension was rounded. | [gen.md, `drc_hints` fields][gen-hints] |
+| `drc_hints.notes`, `warnings[]` | Generator remarks, carried into the report. | [gen.md, Top-level fields][gen-fields] |
+| `provenance.klt_version`, `provenance.klt_git_commit`, `provenance.klayout_version` | Checked against the pins. | [json-contract.md, Shared `provenance` block][contract-provenance] |
+| `pdk.variant`, `pdk.version` | Checked against the pins. | [gen.md, Response][gen-response] |
+
+`klt gen` reports through the PDK's one resolver, so `pdk.variant` in a
+response is the variant a block was drawn against
+([gen.md, Request][gen-request]).
+
+Not read: `gds_path`, which holds a host path; `provenance.pdk.source` and
+`provenance.pdk.install`, which describe the host's PDK install; and
+`subcell_naming_scheme`.
+
+### What `klt gen` does not report
+
+- **No keep-out.** The nearest fields are `drc_hints.min_spacing_um`, or
+  `drc_hints.foreign_clearance_um` where present, a margin for the whole block,
+  and `navigable_regions`, which lists space a route may use, not space it must
+  avoid. Only `well_island` reports a box to stay clear of, as
+  `drc_hints.well_keepout_box_um`
+  ([gen.md, `drc_hints` fields][gen-hints]). Keep-outs and spacing rules
+  therefore belong in the planner's own constraint document.
+- **No occupied layers.** `ports[].layer` names pin layers only. No field lists
+  the layers a block draws on, and `bbox_um` is the union over all of them.
+- **Stability is limited to the pinned build.** Two runs of one build write the
+  same bytes; across builds, compare geometry with `klt diff` or the geometry
+  digest, not a byte hash
+  ([json-contract.md, Stream-stability contract][contract-streams]). The digests
+  in `results/` are meaningful only for the pinned build.
+
+## What is written for `klt gen-compose`
+
+The request names `klt.gen_compose.request/1`.
+
+| Field | How the planner fills it | Source |
+| --- | --- | --- |
+| `schema` | `"klt.gen_compose.request/1"`. | [gen-compose.md, Request][compose-request] |
+| `pdk.variant`, `pdk.root` | The variant every block was generated against. | [gen-compose.md, Request][compose-request] |
+| `blocks[].id` | One name per placed block, used by every field below. | [gen-compose.md, Request][compose-request] |
+| `blocks[].generator_report` | The block's `klt gen` response, inline, or a path relative to the request file. | [gen-compose.md, Request][compose-request] |
+| `blocks[].orientation` | `none`, `mirror_x`, `mirror_y` or `rotate_180`. | [gen-compose.md, Block orientation][compose-orientation] |
+| `blocks[].abuts` | Blocks placed against each other on purpose. | [gen-compose.md, Which hint the advisory reads][compose-hint] |
+| `placement.strategy` | `"explicit"`: the origins are the solver's answer. | [gen-compose.md, Explicit placement][compose-explicit] |
+| `placement.order` | Every block id, exactly once. | [gen-compose.md, Request][compose-request] |
+| `placement.origins_um` | `{"x": …, "y": …}` per block: the translation added to the block's own `bbox_um` and ports. | [gen-compose.md, Request][compose-request] |
+| `placement.target_bbox_um` | The other form: where each block's `bbox_um` `(x0, y0)` corner lands. Never both. | [gen-compose.md, Request][compose-request] |
+| `connectivity[].net`, `.pins[].block`, `.pins[].port` | One entry per net with at least two pins. | [gen-compose.md, Request][compose-request] |
+| `connectivity[].waypoints_um` | For a two-pin net: composed-frame points the route must pass through. | [gen-compose.md, Request][compose-request] |
+| `connectivity[].legs[]` | Named legs of a net, each with its own `waypoints_um`. | [gen-compose.md, Request][compose-request] |
+| `connectivity[].layer_role`, `.width_um` | The plane and width of one net. | [gen-compose.md, Request][compose-request] |
+| `pins[]` | `{net, block, port}` for a net that is labelled where it is, not routed. | [gen-compose.md, Request][compose-request] |
+| `routing.layer_role`, `routing.width_um` | Both required once any `routing` key is set. Omit `routing` to validate pins without drawing metal. | [gen-compose.md, Request][compose-request] |
+| `routing.cross_block_layer_role` | A second plane for a leg that would cross a block. | [gen-compose.md, Request][compose-request] |
+| `options.cell_name`, `options.output` | The composed cell and its stream. | [gen-compose.md, Request][compose-request] |
+| `options.check_placement` | `true` makes `klt gen-compose` refuse overlapping footprints and a block that outgrew its declared `bbox_um`. | [gen-compose.md, Opt-in placement gate][compose-gate] |
+
+What the planner has to allow for:
+
+- **Origins translate.** An explicit origin is added to the block's own frame.
+  It does not move the block's `bbox_um` `(x0, y0)` corner onto the origin,
+  because that corner need not be `0`
+  ([gen-compose.md, `blocks[]` entries][compose-blocks]).
+- **Orientation comes first.** `mirror_x` negates `x`, `mirror_y` negates `y`,
+  `rotate_180` negates both, about the block's own `(0, 0)`, before the origin
+  is added. A port's `direction_deg` flips with it
+  ([gen-compose.md, Block orientation][compose-orientation]).
+- **No overlap check by default.** `explicit` placement composes overlapping
+  origins without an error and only warns when two blocks are closer than a
+  declared clearance. Two same-layer shapes that touch merge into one polygon,
+  which no spacing rule reports, so `klt drc` cannot catch it
+  ([gen-compose.md, Explicit placement][compose-explicit]). The planner's own
+  checker is the gate for placement, and its request should set
+  `options.check_placement`.
+- **A declared `bbox_um` is trusted, not measured**
+  ([gen-compose.md, A declared `bbox_um` is trusted, not verified][compose-trusted]).
+- **A ringed block refuses routes.** A route to a port of a block with a guard
+  ring is rejected unless the backbone goes through the ring's one opening or
+  crosses above the ring on another plane
+  ([gen-compose.md, Known limitations][compose-rings]).
+- **The exit code is a shortcut.** `0` is every net routed, `1` an application
+  error, `2` a usage error, `3` some net left unrouted. Gate on
+  `unrouted_nets[]` ([gen-compose.md, Exit codes and errors][compose-exits]).
+
+## What is read back
+
+| Report | Fields read | Source |
+| --- | --- | --- |
+| `klt gen-compose`, `schema_version` 1 | `bbox_um`; `blocks[].offset_um`, `.bbox_um`, `.orientation`, `.placed_cell_name`, `.source_digest`; `nets[].status`, `.routed`, `.route_length_um`, `.legs[].reason`; `unrouted_nets[]`; `ports[]` and `pins[]`; `drc_hints.matched_groups[]`; `warnings[]` | [gen-compose.md, Response][compose-response], [`blocks[]` entries][compose-blocks], [`drc_hints` fields][compose-hints] |
+| `klt drc`, `schema_version` 3 | `status`, `violation_count`, `rule_counts`, `violations[]`, `coverage` | [drc.md, Top-level fields][drc-fields] |
+| `klt lvs`, `schema_version` 3 | `status`, `counts`, `error_count`, `category_counts`, `mismatches[]`, `body_verification`, `device_parameter_coverage`, `net_correspondence[]`, `pin_set_difference` | [lvs.md, Top-level fields][lvs-fields] |
+
+`nets[].status` is `routed`, `partial` or `unrouted`, so a caller reads it and
+not only `routed`, which is `false` for both of the last two
+([gen-compose.md, Top-level fields][compose-fields]). `klt drc` exits `3` for
+violations and `klt lvs` exits `3` for a mismatch
+([drc.md, Exit codes][drc-exits], [lvs.md, Exit codes][lvs-exits]).
+
+The planner also writes the two request documents. A `klt.drc.request/1` names
+the stream, the rule deck and the top cell
+([drc.md, Request document][drc-request]). A `klt.lvs.request/1` names the
+stream with its extraction deck, and the reference netlist with its top
+([lvs.md, Request][lvs-request]). The case's own are `drc-request.json` and
+`lvs-request.json`. Each `mismatches[]` entry of an LVS report carries a
+`severity`, a `category` and a `description`
+([lvs.md, Response][lvs-response]); its warnings are the entries with severity
+`warning`.
+
+## Units
+
+`klt` reports micrometres as floating-point numbers, such as
+`0.21000000000000002`, with `dbu_um` per block: `0.001` on `sky130A`. The
+planner's own documents use integer database units (#2). The conversion is
+`round(value_um / dbu_um)`. Every coordinate of the committed footprints lands
+within 1e-12 of an integer, so nothing is rounded in practice. A value that
+does not land on the grid is an error, not something to round.
+
+The planner's placement must apply `orientation` about the block's local
+`(0, 0)` and then translate, the order `klt gen-compose` uses, and use the same
+four orientation names. It then maps onto `klt gen-compose` field for field:
+each block's translation, in micrometres, becomes `placement.origins_um[id]`.
+The placement problem document of #2 is to take each block's `bbox` from
+`bbox_um` and its `pins` from `ports[]`, in database units.
+
+## The five-transistor OTA case
+
+### Circuit
+
+An NMOS input pair `M1`, `M2`, a PMOS mirror load `M3`, `M4` with `M3`
+diode-connected, and an NMOS tail current source `M5`. `VINN`, at the gate of
+`M2`, is the inverting input. Every device is drawn with `W` = 1.0 µm and
+`L` = 0.15 µm. The reference netlist is
+[`ota5.spice`](../fixtures/five-transistor-ota/ota5.spice).
+
+### Blocks and placement
+
+| Block | Generator | Parameters | `bbox_um` | Ports |
+| --- | --- | --- | --- | --- |
+| `tail` | `mos_array` | one unit, no dummies | (-0.125, -0.15) to (1.215, 1.57) | `U0_S`, `U0_D`, `U0_G` |
+| `pair` | `diff_pair` | `splits: 1`, NFET, no ring | (-0.125, -0.15) to (1.215, 3.69) | `Q1_1_*`, `Q2_1_*` |
+| `load` | `diff_pair` | `splits: 1`, PFET, mirror names, gate contacts, no ring | (-0.15, -0.15) to (1.24, 4.79) | `M1_1_*`, `M2_1_*` |
+
+The requests are in [`blocks.json`](../fixtures/five-transistor-ota/blocks.json)
+and [`compose-request.json`](../fixtures/five-transistor-ota/compose-request.json).
+The blocks sit in a row at explicit origins `tail` (0, 0), `pair` (3, 0) and
+`load` (8, 0) micrometres. `load` is mirrored with `mirror_x`, which puts its
+drains on its west edge, across from the drains of `pair`. Four nets are routed
+on `metal` at 0.17 µm: `TAIL` (three pins), `N1` (four pins: it is also the
+mirror's gate node), `VOUT` and `VDD`. Four ports are labelled where they are:
+`VINP`, `VINN`, `VBIAS` and `VSS`. The blocks carry no guard ring: a route into
+a ringed block is refused on the ring's own plane, and the ringed variant
+described below did not complete on a higher plane either.
+
+### Results as recorded
+
+Recorded by `scripts/klt-case.py update` with the pinned build. The files are
+the reports as `klt` printed them, less the fields named under
+[Regenerating](#regenerating).
+
+| Stage | Result |
+| --- | --- |
+| `klt gen` | Three blocks, no `warnings`. Each carries one `drc_hints.notes` entry: for `tail`, that its gate length is below the generator's own 0.28 µm default and its source and drain pads were padded clear of the gate; for `pair` and `load`, that no guard ring was drawn. |
+| `klt gen-compose` | Exit 0. 4 of 4 nets routed: `TAIL` 4.79 µm, `N1` 7.355 µm, `VOUT` 3.64 µm, `VDD` 2.86 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (-0.125, -0.15) to (8.15, 4.79) µm. |
+| `klt drc` | Exit 0. `status: clean`, 0 violations. 73 rules checked, 81 inapplicable, none unchecked or unknown. |
+| `klt lvs` | Exit 0. `status: match`. 10 of 10 nets, 5 of 5 devices and 9 of 9 pins matched. 0 errors, 3 warnings: two `device.body_unverified` entries and one `topology` entry for the unused `pnp` class. |
+
+A second run of the pinned build regenerated output equal to every committed
+file.
+
+### What the case does not show
+
+- **Body ties.** The blocks draw no substrate tap and no well tie, so LVS
+  compared three NMOS bodies against the deck's synthesized substrate net and
+  two PMOS bodies against an unnamed well net. That is the two
+  `device.body_unverified` warnings, and `body_verification.status` is
+  `unverified`. The reference netlist states the bodies as drawn, with the
+  mirror's well as its own net. A schematic that ties the PMOS bodies to `VDD`
+  does not match this layout.
+- **Device size only.** LVS compared `L` and `W`. `AS`, `AD`, `PS` and `PD` are
+  listed under `device_parameter_coverage` as not compared.
+- **Pins are labels.** `VINP`, `VINN`, `VBIAS` and `VSS` are text at the port,
+  not routes to an edge of the cell.
+- **A partial rule set.** `klt drc` ran `klayout-tools`' curated `sky130`
+  deck, which models a subset of the PDK's rules
+  ([drc.md, Coverage][drc-coverage]). `coverage.rules_checked` and
+  `coverage.inapplicable` say what ran on this layout.
+- **One process and one build.** `sky130A` on `klt` 0.10.10 only.
+- **Ringed blocks were not routed.** A variant with a guard ring on all three
+  blocks, a `VSS` net from the tail's source to the rings' taps, and the routes
+  on `metal2` routed `TAIL`, `N1` and `VSS`. `VOUT` and `VDD` did not: each
+  via landing pad of 0.42 µm sat 0.475 µm, centre to centre, from the `N1`
+  route's pad, where `klt gen-compose` needs 0.56 µm for a pad that size to
+  clear a neighbouring terminal. With `routing.minimal_ladder` the pads shrank
+  to 0.29 µm and 0.32 µm and were still rejected, at 0.41 µm and 0.425 µm from
+  the `N1` route. A tied layout needs wider terminal pitches before it can be
+  recorded. The committed case is the ringless one.
+
+### Regenerating
+
+```sh
+scripts/klt-case.py check      # regenerate with the pinned build and compare
+scripts/klt-case.py update     # regenerate and rewrite footprints.json and results/
+scripts/klt-case.py selftest   # needs neither klt nor a PDK; run in CI
+```
+
+`check` needs `uvx`, which fetches `klayout-tools==0.10.10` into a throwaway
+environment, and an installed `sky130A` that `klt pdk find` resolves. It exits
+with 2 before generating anything when the `klt` it runs is not the pinned
+release, commit and KLayout version, and also when a report names another PDK.
+It exits with 1 when a stage passed but a regenerated footprint or recorded
+result differs from the committed file, naming the block and field, and with 3
+when a stage fails.
+
+The committed files:
+
+- `footprints.json`, `analog-pcell.footprints/1`: per block, `id` and `params`
+  from the request, then `generator`, `cell_name`, `device_count`, `dbu_um`,
+  `bbox_um`, `ports`, `navigable_regions`, `drc_hints` and `warnings` as the
+  report gave them. The header carries the `klt` version, commit, KLayout
+  version, the PDK variant and version, and the `schema_version` of the reports.
+- `results/compose.json`, `results/drc.json`, `results/lvs.json`: the stage
+  reports without their path and PDK echo fields, which are `gds_path` and `pdk`
+  for `klt gen-compose`, `file` and `portable_paths` for `klt drc`, and `layout`
+  and `reference` for `klt lvs`. `provenance` is kept to `klt_version`,
+  `klt_git_commit`, `klt_reinstall_spec`, `klayout_version`, `deck` and
+  `input`, and its `pdk` to `name`, `variant` and `version`. The DRC record
+  also leaves out the deck's own rule lists `deck_layers`, `deck_scope`,
+  `rules_skipped`, `unmodeled_notes` and `unmodeled_rules`. Nothing else is
+  changed.
+
+`selftest` changes each bounding-box and port coordinate of a copy of
+`footprints.json` by one database unit and requires `compare` to reject it and
+name the block. It changes one value of every other kind of field as well, and
+it checks that the version guard refuses a development build, another release,
+another commit and another KLayout version.
+
+[gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
+[gen-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#response
+[gen-fields]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#top-level-fields
+[gen-ports]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#ports-entries
+[gen-hints]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#drc_hints-fields
+[gen-dbu]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#output-database-unit-dbu
+[gen-mos]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#mos_array-family-1-matched-transistor-array
+[gen-semantics]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#semantics-and-guarantees
+[compose-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#request
+[compose-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#response
+[compose-fields]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#top-level-fields
+[compose-blocks]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#blocks-entries
+[compose-hints]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#drc_hints-fields
+[compose-explicit]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#explicit-placement-a-two-dimensional-floorplan-321
+[compose-hint]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#which-hint-the-advisory-reads-and-the-two-legitimate-violations-2638
+[compose-trusted]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#a-declared-bbox_um-is-trusted-not-verified-1679
+[compose-gate]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#opt-in-placement-gate-optionscheck_placement-6942
+[compose-orientation]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#block-orientation-mirrorrotate-1166
+[compose-rings]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#known-limitations-found-during-phase-3-bring-up-196
+[compose-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#exit-codes-and-errors
+[drc-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#request-document
+[drc-fields]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#top-level-fields
+[drc-coverage]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#coverage
+[drc-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#exit-codes
+[lvs-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#request
+[lvs-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#response
+[lvs-fields]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#top-level-fields
+[lvs-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#exit-codes
+[contract-provenance]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#shared-provenance-block
+[contract-streams]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions
