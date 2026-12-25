@@ -1,0 +1,42 @@
+{
+  "loom-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.loom/hooks/guard-agy-bridge.sh"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "../.loom/hooks/guard-agy-bridge.sh"
+      }
+    ]
+  },
+  "repo-skills-handoff": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "../.claude/skills/repo/hooks/guard-agy-bridge.sh"
+      }
+    ]
+  },
+  "repo-skills-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../.claude/skills/repo/hooks/guard-agy-bridge.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
