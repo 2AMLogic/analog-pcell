@@ -152,6 +152,131 @@ fn a_pair_spacing_replaces_the_default() {
 }
 
 #[test]
+fn an_overlapping_pair_also_breaks_a_positive_spacing() {
+    let mut problem = json_of("overlap/problem.json");
+    let plan = json_of("plan.json");
+    let placement = json_of("overlap/fail.json");
+    let overlap = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(overlap.violation_count, 1);
+    let pair = overlap.violations[0].blocks.clone();
+
+    let kinds = |problem: &Json| {
+        let report = evaluate(problem, &plan, &placement).unwrap();
+        assert_eq!(report.violation_count, report.violations.len() as u64);
+        let found: Vec<_> = report
+            .violations
+            .iter()
+            .filter(|v| v.blocks == pair)
+            .map(|v| (v.kind, v.measured, v.required))
+            .collect();
+        found
+    };
+    let area = (
+        Kind::Overlap,
+        overlap.violations[0].measured,
+        Value::Integer(0),
+    );
+    let gap = (Kind::Spacing, Value::Integer(0), Value::Integer(20));
+
+    problem["spacings"] = json!([{"a": pair[0], "b": pair[1], "min": 20}]);
+    assert_eq!(kinds(&problem), [area, gap]);
+    problem["min_spacing"] = json!(20);
+    problem["spacings"] = json!([]);
+    assert_eq!(kinds(&problem), [area, gap]);
+    problem["spacings"] = json!([{"a": pair[0], "b": pair[1], "min": 0}]);
+    assert_eq!(kinds(&problem), [area]);
+}
+
+#[test]
+fn records_must_be_objects_and_enums_strings() {
+    let (mut problem, mut plan, placement) = symmetric();
+    problem["spacings"] = json!([{"a": "left", "b": "right", "min": 0}]);
+    problem["proximity_groups"] = json!([{"id": "p", "blocks": ["left", "right"], "max_gap": 500}]);
+    problem["alignments"] = json!([{"id": "a", "edge": "bottom", "blocks": ["left", "right"]}]);
+    problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 900, "y0": 900, "x1": 910, "y1": 910}}]);
+    plan["device_groups"][0]["orientation"] = json!("none");
+    let base = [problem, plan, placement];
+    assert!(evaluate(&base[0], &base[1], &base[2]).unwrap().satisfied);
+
+    let error_at = |document: usize, pointer: &str, replacement: Json| {
+        let mut documents = base.clone();
+        *documents[document].pointer_mut(pointer).unwrap() = replacement;
+        let [problem, plan, placement] = documents;
+        evaluate(&problem, &plan, &placement).unwrap_err()
+    };
+    // (document, JSON pointer, JSON path)
+    let records = [
+        (0, "", "."),
+        (0, "/blocks/0", "blocks[0]"),
+        (0, "/blocks/0/bbox", "blocks[0].bbox"),
+        (0, "/blocks/0/pins/0", "blocks[0].pins[0]"),
+        (0, "/spacings/0", "spacings[0]"),
+        (0, "/symmetry_axes/0", "symmetry_axes[0]"),
+        (0, "/symmetry_axes/0/pairs/0", "symmetry_axes[0].pairs[0]"),
+        (0, "/proximity_groups/0", "proximity_groups[0]"),
+        (0, "/alignments/0", "alignments[0]"),
+        (0, "/keep_outs/0", "keep_outs[0]"),
+        (0, "/keep_outs/0/rect", "keep_outs[0].rect"),
+        (1, "", "."),
+        (1, "/device_groups/0", "device_groups[0]"),
+        (2, "", "."),
+        (2, "/blocks/1", "blocks[1]"),
+        (2, "/axes/0", "axes[0]"),
+    ];
+    for (document, pointer, path) in records {
+        let error = error_at(document, pointer, json!(["right", 220, 0, "mirror_x"]));
+        assert!(error.contains(&format!(": {path}: ")), "{error}");
+        assert!(error.contains("expected an object"), "{error}");
+    }
+    let enums = [
+        (
+            0,
+            "/symmetry_axes/0/axis",
+            "symmetry_axes[0].axis",
+            "vertical",
+        ),
+        (0, "/alignments/0/edge", "alignments[0].edge", "bottom"),
+        (
+            1,
+            "/device_groups/0/orientation",
+            "device_groups[0].orientation",
+            "none",
+        ),
+        (
+            2,
+            "/blocks/1/orientation",
+            "blocks[1].orientation",
+            "mirror_x",
+        ),
+    ];
+    for (document, pointer, path, name) in enums {
+        let error = error_at(document, pointer, json!({ name: null }));
+        assert!(error.contains(&format!(": {path}: ")), "{error}");
+        assert!(error.contains("expected a string"), "{error}");
+    }
+    // Duplicate keys are still caught.
+    let text = base[2].to_string().replacen("{", "{\"dbu_nm\":1,", 1);
+    let error = Placement::from_json(&text).unwrap_err();
+    assert!(error.message.contains("duplicate field"), "{error}");
+}
+
+#[test]
+fn any_declared_plan_orientation_is_unchecked() {
+    let (problem, mut plan, placement) = symmetric();
+    assert!(evaluate(&problem, &plan, &placement)
+        .unwrap()
+        .unchecked
+        .is_empty());
+    for orientation in ["none", "mirror_y"] {
+        plan["device_groups"][1]["orientation"] = json!(orientation);
+        let report = evaluate(&problem, &plan, &placement).unwrap();
+        assert!(report.satisfied);
+        assert_eq!(report.unchecked, ["layout_plan.device_groups.orientation"]);
+    }
+}
+
+#[test]
 fn unknown_fields_name_the_json_path() {
     let (problem, plan, placement) = symmetric();
     let cases: [(usize, &str, &str); 7] = [

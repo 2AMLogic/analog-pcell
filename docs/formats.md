@@ -23,6 +23,9 @@ Complete examples are in
   micrometres, so a caller converts.
 - Coordinates and distances are limited to 2^30 in magnitude (`twice_position`
   to 2^31), so all arithmetic is exact in 64 bits.
+- Records, including each document itself, must be JSON objects, and `axis`,
+  `edge` and `orientation` must be strings. Positional arrays and tagged
+  objects are errors.
 - Unknown fields in the problem and placement documents are errors. Errors name
   the document and the JSON path, for example
   `problem: blocks[1].colour: unknown field ...`.
@@ -74,7 +77,7 @@ All checks use each block's placed bounding box.
 | Kind | Rule | `quantity` |
 | --- | --- | --- |
 | `overlap` | No two blocks share area. Touching edges or corners is not overlap. | `overlap_area` |
-| `spacing` | The gap is at least the pair's minimum. The gap is the larger of the horizontal and vertical separations, 0 when touching. It never exceeds the Euclidean distance, so it is the stricter rule at corners. Overlapping pairs are reported as `overlap` only. | `gap` |
+| `spacing` | The gap is at least the pair's minimum. The gap is the larger of the horizontal and vertical separations, 0 when touching. It never exceeds the Euclidean distance, so it is the stricter rule at corners. An overlapping pair has a gap of 0, so with a positive minimum it is reported as both `overlap` and `spacing`; with a minimum of 0, as `overlap` only. | `gap` |
 | `symmetry`, pair | For a vertical axis: the doubled x centres of `a` and `b` sum to `2 * twice_position`; their y centres, widths and heights are equal; and `b` is oriented as the mirror image of `a`. A horizontal axis swaps x and y. | `twice_center_sum`, `twice_center_offset`, `width_difference`, `height_difference`, `orientation` |
 | `symmetry`, self | The doubled centre across the axis equals `twice_position`. Any orientation is allowed. | `twice_center` |
 | `proximity` | The gap (as for `spacing`) between every two members is at most `max_gap`. | `gap` |

@@ -1,9 +1,9 @@
 //! The typed documents. Cross-references and ranges are checked in `validate`.
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Document, InputError};
+use crate::shape::{object, objects, string_enum, string_enum_option, Object};
 
 /// Schema identifier of the problem document.
 pub const PROBLEM_SCHEMA: &str = "analog-pcell.problem/1";
@@ -49,9 +49,10 @@ pub struct Block {
     /// A `device_groups[].id` of the layout plan.
     pub id: String,
     /// Bounding box in the block's local frame.
+    #[serde(deserialize_with = "object")]
     pub bbox: Rect,
     /// Pin positions.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub pins: Vec<Pin>,
 }
 
@@ -94,9 +95,10 @@ pub struct SymmetryAxis {
     /// Unique among symmetry axes.
     pub id: String,
     /// Direction of the axis line.
+    #[serde(deserialize_with = "string_enum")]
     pub axis: Axis,
     /// Mirrored pairs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub pairs: Vec<Pair>,
     /// Blocks centred on the axis.
     #[serde(default)]
@@ -140,6 +142,7 @@ pub struct Alignment {
     /// Unique among alignments.
     pub id: String,
     /// What is shared.
+    #[serde(deserialize_with = "string_enum")]
     pub edge: Edge,
     /// At least two blocks; the first is the reference.
     pub blocks: Vec<String>,
@@ -152,6 +155,7 @@ pub struct KeepOut {
     /// Unique among keep-outs.
     pub id: String,
     /// The region, in the placed frame.
+    #[serde(deserialize_with = "object")]
     pub rect: Rect,
 }
 
@@ -166,24 +170,25 @@ pub struct Problem {
     /// Path of the layout plan, relative to this document.
     pub layout_plan: String,
     /// One footprint per layout-plan device group.
+    #[serde(deserialize_with = "objects")]
     pub blocks: Vec<Block>,
     /// Required gap between any two blocks.
     #[serde(default)]
     pub min_spacing: i64,
     /// Per-pair replacements of `min_spacing`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub spacings: Vec<Spacing>,
     /// Symmetry axes.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub symmetry_axes: Vec<SymmetryAxis>,
     /// Proximity groups.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub proximity_groups: Vec<ProximityGroup>,
     /// Alignments.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub alignments: Vec<Alignment>,
     /// Keep-out regions.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub keep_outs: Vec<KeepOut>,
 }
 
@@ -216,7 +221,7 @@ pub struct PlacedBlock {
     /// Origin y.
     pub y: i64,
     /// Orientation.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_enum")]
     pub orientation: Orientation,
 }
 
@@ -239,9 +244,10 @@ pub struct Placement {
     /// Must equal the problem's `dbu_nm`.
     pub dbu_nm: i64,
     /// Every block of the problem, once.
+    #[serde(deserialize_with = "objects")]
     pub blocks: Vec<PlacedBlock>,
     /// Every symmetry axis of the problem, once.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub axes: Vec<AxisPosition>,
 }
 
@@ -254,7 +260,7 @@ pub struct DeviceGroup {
     #[serde(default)]
     pub encloses: Vec<String>,
     /// Orientation the plan declares. Not checked.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_enum_option")]
     pub orientation: Option<Orientation>,
 }
 
@@ -267,6 +273,7 @@ pub struct LayoutPlan {
     #[serde(default)]
     pub schema: Option<String>,
     /// Matched or placed units.
+    #[serde(deserialize_with = "objects")]
     pub device_groups: Vec<DeviceGroup>,
     /// Row intent. Not checked.
     #[serde(default)]
@@ -276,9 +283,9 @@ pub struct LayoutPlan {
     pub abutment: Vec<serde_json::Value>,
 }
 
-fn parse<T: DeserializeOwned>(document: Document, text: &str) -> Result<T, InputError> {
+fn parse<'de, T: Deserialize<'de>>(document: Document, text: &'de str) -> Result<T, InputError> {
     let mut de = serde_json::Deserializer::from_str(text);
-    let value = serde_path_to_error::deserialize(&mut de).map_err(|e| {
+    let Object(value) = serde_path_to_error::deserialize(&mut de).map_err(|e| {
         let path = e.path().to_string();
         InputError::new(document, path, e.into_inner().to_string())
     })?;

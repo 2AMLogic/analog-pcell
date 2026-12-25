@@ -264,11 +264,7 @@ pub fn check(
     if !plan.abutment.is_empty() {
         unchecked.push("layout_plan.abutment");
     }
-    if plan
-        .device_groups
-        .iter()
-        .any(|g| g.orientation.is_some_and(|o| o != Orientation::None))
-    {
+    if plan.device_groups.iter().any(|g| g.orientation.is_some()) {
         unchecked.push("layout_plan.device_groups.orientation");
     }
 
@@ -282,7 +278,8 @@ pub fn check(
     })
 }
 
-/// Overlap for every pair, then spacing for the pairs that do not overlap.
+/// Overlap for every pair, then spacing for every pair. The two are separate
+/// constraints: an overlapping pair breaks both if it has a positive minimum.
 fn pairwise(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: &mut Found) {
     let overrides: std::collections::BTreeMap<(usize, usize), i64> = problem
         .spacings
@@ -313,7 +310,7 @@ fn pairwise(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: &
     for (i, j) in pairs() {
         let min = *overrides.get(&(i, j)).unwrap_or(&problem.min_spacing);
         let measured = gap(rects[i], rects[j]);
-        if measured < min && overlap_area(rects[i], rects[j]) == 0 {
+        if measured < min {
             found.add(
                 Kind::Spacing,
                 None,

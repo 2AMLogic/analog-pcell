@@ -22,6 +22,7 @@
 mod check;
 mod error;
 mod model;
+mod shape;
 mod validate;
 
 pub use check::{
