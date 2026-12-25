@@ -1,0 +1,316 @@
+{
+  "schema": "analog-pcell.footprints/1",
+  "klt_version": "0.10.10",
+  "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+  "klayout_version": "0.30.14",
+  "pdk": {
+    "variant": "sky130A",
+    "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+  },
+  "gen_schema_version": 1,
+  "blocks": [
+    {
+      "id": "tail",
+      "params": {
+        "rows": 1,
+        "cols": 1,
+        "dummy": 0,
+        "w_um": 1.0,
+        "l_um": 0.15
+      },
+      "generator": "mos_array",
+      "cell_name": "tail",
+      "device_count": 1,
+      "dbu_um": 0.001,
+      "bbox_um": {
+        "x0": -0.125,
+        "y0": -0.15,
+        "x1": 1.215,
+        "y1": 1.57
+      },
+      "ports": [
+        {
+          "name": "U0_S",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.21000000000000002,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 180
+        },
+        {
+          "name": "U0_D",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.8800000000000001,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 0
+        },
+        {
+          "name": "U0_G",
+          "net": null,
+          "layer": {
+            "layer": 66,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.545,
+          "y_um": 1.3599999999999999,
+          "width_um": 0.42000000000000004,
+          "direction_deg": 90
+        }
+      ],
+      "navigable_regions": [],
+      "drc_hints": {
+        "min_spacing_um": 0.4,
+        "matched_group_id": "mos_array:1x1:common_centroid",
+        "snapped_to_grid": false,
+        "notes": [
+          "gate length below 0.28um (this generator's own default): the S/D local-metal pads are automatically padded clear of the gate (issue #1187), so no S/D metal minimum-spacing violation results from this alone -- but params.l_um itself may still violate the target PDK's own poly minimum-width rule (e.g. sky130's poly.width.1 floor is 0.15um), which this generator does not check"
+        ],
+        "voltage_flavor": null,
+        "voltage_flavor_mark_present": false,
+        "sd_implant_present": true
+      },
+      "warnings": []
+    },
+    {
+      "id": "pair",
+      "params": {
+        "mirror": false,
+        "splits": 1,
+        "add_guard_ring": false,
+        "flavor": "nfet",
+        "w_um": 1.0,
+        "l_um": 0.15
+      },
+      "generator": "diff_pair",
+      "cell_name": "pair",
+      "device_count": 2,
+      "dbu_um": 0.001,
+      "bbox_um": {
+        "x0": -0.125,
+        "y0": -0.15,
+        "x1": 1.215,
+        "y1": 3.69
+      },
+      "ports": [
+        {
+          "name": "Q1_1_S",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.21000000000000002,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 180
+        },
+        {
+          "name": "Q1_1_D",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.8800000000000001,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 0
+        },
+        {
+          "name": "Q1_1_G",
+          "net": null,
+          "layer": {
+            "layer": 66,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.545,
+          "y_um": 1.3599999999999999,
+          "width_um": 0.42000000000000004,
+          "direction_deg": 90
+        },
+        {
+          "name": "Q2_1_S",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.21000000000000002,
+          "y_um": 2.62,
+          "width_um": 1.0,
+          "direction_deg": 180
+        },
+        {
+          "name": "Q2_1_D",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.8800000000000001,
+          "y_um": 2.62,
+          "width_um": 1.0,
+          "direction_deg": 0
+        },
+        {
+          "name": "Q2_1_G",
+          "net": null,
+          "layer": {
+            "layer": 66,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.545,
+          "y_um": 3.48,
+          "width_um": 0.42000000000000004,
+          "direction_deg": 90
+        }
+      ],
+      "navigable_regions": [],
+      "drc_hints": {
+        "min_spacing_um": 0.4,
+        "matched_group_id": "diff_pair:pair:1",
+        "snapped_to_grid": false,
+        "notes": [
+          "no guard ring drawn (params.add_guard_ring is false) -- isolation from adjacent structures is the caller's responsibility"
+        ],
+        "voltage_flavor": null,
+        "voltage_flavor_mark_present": false,
+        "sd_implant_present": true
+      },
+      "warnings": []
+    },
+    {
+      "id": "load",
+      "params": {
+        "mirror": true,
+        "splits": 1,
+        "add_guard_ring": false,
+        "flavor": "pfet",
+        "gate_contact": true,
+        "w_um": 1.0,
+        "l_um": 0.15
+      },
+      "generator": "diff_pair",
+      "cell_name": "load",
+      "device_count": 2,
+      "dbu_um": 0.001,
+      "bbox_um": {
+        "x0": -0.15,
+        "y0": -0.15,
+        "x1": 1.24,
+        "y1": 4.79
+      },
+      "ports": [
+        {
+          "name": "M1_1_S",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.21000000000000002,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 180
+        },
+        {
+          "name": "M1_1_D",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.8800000000000001,
+          "y_um": 0.5,
+          "width_um": 1.0,
+          "direction_deg": 0
+        },
+        {
+          "name": "M1_1_G",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.545,
+          "y_um": 1.7599999999999998,
+          "width_um": 0.42000000000000004,
+          "direction_deg": 90
+        },
+        {
+          "name": "M2_1_S",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.21000000000000002,
+          "y_um": 3.02,
+          "width_um": 1.0,
+          "direction_deg": 180
+        },
+        {
+          "name": "M2_1_D",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.8800000000000001,
+          "y_um": 3.02,
+          "width_um": 1.0,
+          "direction_deg": 0
+        },
+        {
+          "name": "M2_1_G",
+          "net": null,
+          "layer": {
+            "layer": 67,
+            "datatype": 20,
+            "name": null
+          },
+          "x_um": 0.545,
+          "y_um": 4.279999999999999,
+          "width_um": 0.42000000000000004,
+          "direction_deg": 90
+        }
+      ],
+      "navigable_regions": [],
+      "drc_hints": {
+        "min_spacing_um": 0.4,
+        "matched_group_id": "diff_pair:mirror:1",
+        "snapped_to_grid": false,
+        "notes": [
+          "no guard ring drawn (params.add_guard_ring is false) -- isolation from adjacent structures is the caller's responsibility"
+        ],
+        "voltage_flavor": null,
+        "voltage_flavor_mark_present": false,
+        "sd_implant_present": true
+      },
+      "warnings": []
+    }
+  ]
+}

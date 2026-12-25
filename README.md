@@ -31,6 +31,11 @@ It does not draw devices, write design-rule decks or run DRC and LVS. Those stay
 4. **Matched-net router.** Symmetric and length-matched wiring over the placed devices, with width chosen from a current budget and resistance mismatch reported for each pair.
 5. **`klayout-tools` plan emission and retargeting.** Emit a `klt gen-compose` request with explicit origins, check the result with `klt drc` and `klt lvs` run as external programs, and solve one circuit (a five-transistor OTA) on `gf180mcu`, `sky130` and `sg13g2` from one constraint file.
 
+The `klt` fields step 5 reads and writes are recorded in
+[`docs/klt-contract.md`](docs/klt-contract.md), with a runnable `sky130` case
+whose block footprints are committed under
+[`fixtures/`](fixtures/five-transistor-ota/).
+
 ## Correctness
 
 Every module is tested against cases with known exact answers and checked
