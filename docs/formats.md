@@ -33,6 +33,8 @@ Complete examples are in
   (`klt.layout_plan.request/1`). Only `schema`, `device_groups[].id`,
   `encloses`, `orientation`, `rows` and `abutment` are read. Everything else is
   ignored, and the plan is not validated: `klayout-tools` does that.
+  Both `schema` and `device_groups[].orientation` may be omitted. When
+  supplied, each must be a JSON string. An explicit `null` is an error.
 
 ## Problem document (`analog-pcell.problem/1`)
 
