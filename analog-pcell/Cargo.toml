@@ -1,0 +1,12 @@
+[package]
+name = "analog-pcell"
+description = "Clean-room MIT Rust constraint-driven analog placement and routing planner: symmetry, common-centroid and proximity groups. Placeholder release: no functionality yet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["analog", "layout", "placement", "pcell", "eda"]
+categories = ["science", "command-line-utilities"]

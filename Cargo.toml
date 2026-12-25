@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["analog-pcell"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/2AMLogic/analog-pcell"
+homepage = "https://github.com/2AMLogic/analog-pcell"
+authors = ["Two AM Logic, Inc"]
