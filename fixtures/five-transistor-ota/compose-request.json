@@ -1,0 +1,47 @@
+{
+  "schema": "klt.gen_compose.request/1",
+  "pdk": { "variant": "sky130A" },
+  "blocks": [
+    { "id": "tail", "generator_report": "tail.json" },
+    { "id": "pair", "generator_report": "pair.json" },
+    { "id": "load", "generator_report": "load.json", "orientation": "mirror_x" }
+  ],
+  "placement": {
+    "strategy": "explicit",
+    "order": ["tail", "pair", "load"],
+    "origins_um": {
+      "tail": { "x": 0.0, "y": 0.0 },
+      "pair": { "x": 3.0, "y": 0.0 },
+      "load": { "x": 8.0, "y": 0.0 }
+    }
+  },
+  "connectivity": [
+    { "net": "TAIL", "pins": [
+      { "block": "tail", "port": "U0_D" },
+      { "block": "pair", "port": "Q1_1_S" },
+      { "block": "pair", "port": "Q2_1_S" }
+    ] },
+    { "net": "N1", "pins": [
+      { "block": "pair", "port": "Q1_1_D" },
+      { "block": "load", "port": "M1_1_D" },
+      { "block": "load", "port": "M1_1_G" },
+      { "block": "load", "port": "M2_1_G" }
+    ] },
+    { "net": "VOUT", "pins": [
+      { "block": "pair", "port": "Q2_1_D" },
+      { "block": "load", "port": "M2_1_D" }
+    ] },
+    { "net": "VDD", "pins": [
+      { "block": "load", "port": "M1_1_S" },
+      { "block": "load", "port": "M2_1_S" }
+    ] }
+  ],
+  "pins": [
+    { "net": "VINP", "block": "pair", "port": "Q1_1_G" },
+    { "net": "VINN", "block": "pair", "port": "Q2_1_G" },
+    { "net": "VBIAS", "block": "tail", "port": "U0_G" },
+    { "net": "VSS", "block": "tail", "port": "U0_S" }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 },
+  "options": { "cell_name": "ota5", "output": "ota5.gds" }
+}

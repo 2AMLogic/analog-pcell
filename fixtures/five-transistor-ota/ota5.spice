@@ -1,0 +1,16 @@
+* Five-transistor operational transconductance amplifier, reference for LVS.
+* M1 and M2 are the NMOS input pair, M3 and M4 the PMOS mirror load with M3
+* diode-connected, and M5 the NMOS tail current source. VINN, at the gate of
+* M2, is the inverting input; VINP, at the gate of M1, is the other one.
+*
+* Bodies are written as the generated layout draws them, not as a schematic
+* ties them. The blocks of this case carry no tap or well-tie geometry, so
+* every NMOS body sits on the deck's substrate net VSUBS, and WELL is the
+* mirror's own well: it reaches the two PMOS bodies and nothing else.
+.subckt ota5 VINP VINN VBIAS VDD VSS VOUT N1 TAIL VSUBS
+M1 N1 VINP TAIL VSUBS nfet L=0.15U W=1.0U
+M2 VOUT VINN TAIL VSUBS nfet L=0.15U W=1.0U
+M3 N1 N1 VDD WELL pfet L=0.15U W=1.0U
+M4 VOUT N1 VDD WELL pfet L=0.15U W=1.0U
+M5 TAIL VBIAS VSS VSUBS nfet L=0.15U W=1.0U
+.ends

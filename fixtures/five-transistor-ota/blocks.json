@@ -1,0 +1,26 @@
+[
+  {
+    "schema": "klt.gen.request/1",
+    "id": "tail",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "tail", "output": "tail.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "pair",
+    "generator": "diff_pair",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "mirror": false, "splits": 1, "add_guard_ring": false, "flavor": "nfet", "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "pair", "output": "pair.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "load",
+    "generator": "diff_pair",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "mirror": true, "splits": 1, "add_guard_ring": false, "flavor": "pfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "load", "output": "load.gds" }
+  }
+]
