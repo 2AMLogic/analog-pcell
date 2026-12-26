@@ -23,6 +23,7 @@
 
 mod check;
 mod error;
+mod geometry;
 mod model;
 mod place;
 mod route;
