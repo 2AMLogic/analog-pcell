@@ -1,17 +1,19 @@
-# Documents and checks
+# Documents, checks and placement
 
 `analog-pcell check` judges a **placement** against a **problem**, which refers
 to a `klayout-tools` **layout plan** for the matching intent.
+`analog-pcell place` searches for a placement of the same problem.
 
 ```sh
 analog-pcell check --problem problem.json --placement placement.json
+analog-pcell place --problem problem.json --seed 7 --moves 20000
 ```
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | Every checked constraint holds. The report is on standard output. |
-| 1 | At least one is broken. The report is on standard output. |
-| 2 | The inputs could not be checked. The error is on standard error. |
+| 0 | `check`: every checked constraint holds. `place`: a placement was returned. The report is on standard output. |
+| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. |
+| 2 | The inputs could not be used. The error is on standard error. |
 
 Complete examples are in
 [`analog-pcell/tests/fixtures/`](../analog-pcell/tests/fixtures).
@@ -53,6 +55,8 @@ Complete examples are in
 | `proximity_groups[]` | no | `{id, blocks, max_gap}` with at least two blocks. |
 | `alignments[]` | no | `{id, edge, blocks}` with at least two blocks. `edge` is `left`, `right`, `bottom`, `top`, `center_x` or `center_y`. |
 | `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block. |
+| `outline` | no | `{x0, y0, x1, y1}`, the rectangle in the placed frame that every block must lie inside. It also bounds the placer's search for a proof that keep-outs leave no room. |
+| `nets[]` | no | `{name, pins}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No check uses them; the placer reports their wirelength. |
 
 ## Placement document (`analog-pcell.placement/1`)
 
@@ -85,6 +89,7 @@ All checks use each block's placed bounding box.
 | `proximity` | The gap (as for `spacing`) between every two members is at most `max_gap`. | `gap` |
 | `alignment` | Every block's named edge or centre is on the same line as the first block's. Centres are compared doubled. | `edge_position`, `twice_center_position` |
 | `keep_out` | No block shares area with the rectangle. Touching is allowed. | `overlap_area` |
+| `outline` | Every block lies inside the rectangle. | `outside_area` |
 
 ## Report (`analog-pcell.check/1`)
 
@@ -111,9 +116,88 @@ All checks use each block's placed bounding box.
 
 `violations` lists at most `max_violations` entries; `violation_count` counts all
 of them. They are grouped in the order overlap, spacing, symmetry, proximity,
-alignment, keep-out, and follow document order within a group. The same inputs
-give the same bytes. `relation` is `equal`, `at_least` or `at_most`.
-`constraint` is absent for `overlap` and `spacing`.
+alignment, keep-out, outline, and follow document order within a group. The
+same inputs give the same bytes. `relation` is `equal`, `at_least` or
+`at_most`. `constraint` is absent for `overlap`, `spacing` and `outline`.
+
+## Placer report (`analog-pcell.place/1`)
+
+`analog-pcell place` runs a simulated annealing over sequence pairs and prints
+one report. `--seed` defaults to 0 and `--moves`, the move budget, to 10 000.
+
+```json
+{
+  "schema": "analog-pcell.place/1",
+  "seed": 7,
+  "moves": 20000,
+  "moves_used": 2502,
+  "outcome": {
+    "status": "placed",
+    "placement": {
+      "schema": "analog-pcell.placement/1",
+      "dbu_nm": 1,
+      "blocks": [
+        { "id": "left", "x": 0, "y": 60, "orientation": "none" },
+        { "id": "right", "x": 240, "y": 60, "orientation": "mirror_x" },
+        { "id": "tail", "x": 80, "y": 0, "orientation": "none" }
+      ],
+      "axes": [{ "id": "diff", "twice_position": 240 }]
+    },
+    "area": 26400,
+    "wirelength": 325,
+    "dead_space": 13200,
+    "check": { "schema": "analog-pcell.check/1", "satisfied": true }
+  }
+}
+```
+
+`outcome.status` is one of:
+
+| Status | Meaning | Other fields |
+| --- | --- | --- |
+| `placed` | A placement the checker found satisfied. | `placement`, `area`, `wirelength`, `dead_space`, `check` |
+| `infeasible` | Proved, without searching, that no placement satisfies the problem. | `cause` |
+| `exhausted` | The search stopped before every constraint was met. No placement is returned. | `broken`, the kinds of constraint the best candidate still broke |
+| `unsupported` | The problem has a constraint the placer does not model. | `cause` |
+
+`area` is the area of the bounding box of every block, in square database
+units; `dead_space` is that less the area of the blocks; `wirelength` is the
+sum over nets of the half-perimeter of the bounding box of the net's pins,
+each oriented with its block. `check` is the full `analog-pcell.check/1`
+report on `placement`. `moves_used` is at most `moves`: the search also stops
+after an eighth of the budget without a new best. The same problem, seed and
+budget give the same bytes on every platform: the search uses integer
+arithmetic only.
+
+A `cause` is `{kind, ...}` with one of these kinds:
+
+| Kind | Proof | Fields |
+| --- | --- | --- |
+| `no_legal_position` | The problem has an outline, and no orientation of the block fits inside it without covering a keep-out. The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. | `block` |
+| `pair_size` | The two blocks of a pair differ in width or height, so their boxes can never mirror. | `axis`, `a`, `b` |
+| `parity` | The self-symmetric blocks of the axis differ in the parity of their extent across it, so no axis position is exact for all of them. | `axis` |
+| `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
+
+### What the placer guarantees, and what it does not
+
+- **Overlap, spacing and symmetry hold for every candidate** it measures. The
+  blocks of one symmetry axis form an island: its half on one side of the
+  axis is packed toward the axis, the other half is the exact mirror, and a
+  self-symmetric block is centred to the unit, so the axis may be on a half
+  database unit. Inside an island, every two members that are not a pair are
+  held to the largest spacing declared between any of them.
+- **The outline, keep-outs, proximity and alignment are a cost**, minimised
+  before area and wirelength. The search minimises `area + w * wirelength`,
+  where `w` is the mean block extent, once that cost is zero. The compacted
+  packing cannot express every arrangement, for example centres of blocks of
+  different heights on one line, or a block spread around a keep-out; a
+  feasible problem can therefore end `exhausted`, with `broken` naming what
+  was left. Only a `placed` outcome carries a placement, and the checker has
+  found it satisfied.
+- **Without an outline, keep-outs never make a problem infeasible**: there is
+  always room farther out, and the search only pays for them.
+- **Blocks are not rotated.** A block keeps orientation `none`, except the
+  second block of a pair, which takes the mirrored orientation. Pins follow.
 
 ## What is not checked
 

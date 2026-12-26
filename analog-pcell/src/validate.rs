@@ -101,14 +101,22 @@ pub(crate) fn resolve<'a>(
     plan: &'a LayoutPlan,
     placement: &'a Placement,
 ) -> Result<Resolved<'a>> {
-    let groups = resolve_plan(plan)?;
-    let blocks = resolve_problem(problem, &groups)?;
+    let blocks = problem_index(problem, plan)?;
     let (placed, axes) = resolve_placement(problem, placement, &blocks)?;
     Ok(Resolved {
         blocks,
         placed,
         axes,
     })
+}
+
+/// Validates the plan and the problem, and indexes the problem's blocks.
+pub(crate) fn problem_index<'a>(
+    problem: &'a Problem,
+    plan: &'a LayoutPlan,
+) -> Result<BTreeMap<&'a str, usize>> {
+    let groups = resolve_plan(plan)?;
+    resolve_problem(problem, &groups)
 }
 
 fn resolve_plan(plan: &LayoutPlan) -> Result<BTreeSet<&str>> {
@@ -224,6 +232,37 @@ fn resolve_problem<'a>(
     for (i, keep_out) in problem.keep_outs.iter().enumerate() {
         doc.unique(&mut seen, &keep_out.id, || format!("keep_outs[{i}].id"))?;
         doc.rect(&keep_out.rect, &format!("keep_outs[{i}].rect"))?;
+    }
+    if let Some(outline) = &problem.outline {
+        doc.rect(outline, "outline")?;
+    }
+
+    let mut net_ids = BTreeSet::new();
+    let mut wired = BTreeSet::new();
+    for (i, net) in problem.nets.iter().enumerate() {
+        doc.unique(&mut net_ids, &net.name, || format!("nets[{i}].name"))?;
+        if net.pins.len() < 2 {
+            return doc.fail(format!("nets[{i}].pins"), "needs at least two pins");
+        }
+        for (j, pin) in net.pins.iter().enumerate() {
+            let at = |field: &str| format!("nets[{i}].pins[{j}].{field}");
+            let block = doc.block(&blocks, &pin.block, || at("block"))?;
+            if !problem.blocks[block].pins.iter().any(|p| p.name == pin.pin) {
+                return doc.fail(
+                    at("pin"),
+                    format!("block \"{}\" has no pin \"{}\"", pin.block, pin.pin),
+                );
+            }
+            if !wired.insert((block, pin.pin.as_str())) {
+                return doc.fail(
+                    format!("nets[{i}].pins[{j}]"),
+                    format!(
+                        "pin \"{}\" of block \"{}\" is already on a net",
+                        pin.pin, pin.block
+                    ),
+                );
+            }
+        }
     }
     Ok(blocks)
 }

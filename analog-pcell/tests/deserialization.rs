@@ -23,7 +23,7 @@ fn document_readers_agree_on_objects_and_positional_arrays() {
     check_document(
         Problem::from_json,
         include_str!("fixtures/symmetry/problem.json"),
-        r#"["analog-pcell.problem/1",1,"plan.json",[],0,[],[],[],[],[]]"#,
+        r#"["analog-pcell.problem/1",1,"plan.json",[],0,[],[],[],[],[],null,[]]"#,
     );
     check_document(
         Placement::from_json,

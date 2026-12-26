@@ -5,20 +5,33 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use analog_pcell::{check, Document, InputError, LayoutPlan, Placement, Problem, Report};
+use analog_pcell::{
+    check, place, Document, InputError, LayoutPlan, Options, PlaceReport, Placement, Problem,
+    Report, Status,
+};
+use serde::Serialize;
+
+/// Seed `place` uses when none is given.
+const DEFAULT_SEED: u64 = 0;
+/// Move budget `place` uses when none is given.
+const DEFAULT_MOVES: u64 = 10_000;
 
 const USAGE: &str = "usage: analog-pcell check --problem <file> --placement <file>
+       analog-pcell place --problem <file> [--seed <n>] [--moves <n>]
 
-Prints a JSON report of the constraints the placement breaks.
+check prints a JSON report of the constraints the placement breaks.
+place prints a JSON report of a placement it searched for, with the area,
+wirelength, dead space, seed, moves used and the checker's verdict.
 The layout plan is read from the path the problem names, relative to it.
-Exit status: 0 satisfied, 1 violations, 2 the inputs could not be checked.";
+Exit status: 0 satisfied or placed, 1 violations or no placement returned,
+2 the inputs could not be used.";
 
 fn read(document: Document, path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
         .map_err(|e| format!("{document}: cannot read {}: {e}", path.display()))
 }
 
-fn run(problem_path: &Path, placement_path: &Path) -> Result<Report, String> {
+fn load(problem_path: &Path) -> Result<(Problem, LayoutPlan), String> {
     let show = |e: InputError| e.to_string();
     let problem = Problem::from_json(&read(Document::Problem, problem_path)?).map_err(show)?;
     let plan_path = problem_path
@@ -26,24 +39,77 @@ fn run(problem_path: &Path, placement_path: &Path) -> Result<Report, String> {
         .unwrap_or(Path::new(""))
         .join(&problem.layout_plan);
     let plan = LayoutPlan::from_json(&read(Document::LayoutPlan, &plan_path)?).map_err(show)?;
-    let placement =
-        Placement::from_json(&read(Document::Placement, placement_path)?).map_err(show)?;
-    check(&problem, &plan, &placement).map_err(show)
+    Ok((problem, plan))
 }
 
-fn arguments(args: &[OsString]) -> Option<(PathBuf, PathBuf)> {
-    let [command, first, x, second, y] = args else {
-        return None;
-    };
-    if command != "check" {
-        return None;
+fn run_check(problem_path: &Path, placement_path: &Path) -> Result<Report, String> {
+    let (problem, plan) = load(problem_path)?;
+    let placement = Placement::from_json(&read(Document::Placement, placement_path)?)
+        .map_err(|e| e.to_string())?;
+    check(&problem, &plan, &placement).map_err(|e| e.to_string())
+}
+
+fn run_place(problem_path: &Path, seed: u64, moves: u64) -> Result<PlaceReport, String> {
+    let (problem, plan) = load(problem_path)?;
+    place(&problem, &plan, &Options { seed, moves }).map_err(|e| e.to_string())
+}
+
+fn emit<T: Serialize>(value: &T) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    writeln!(std::io::stdout().lock(), "{json}").map_err(|e| e.to_string())
+}
+
+enum Command {
+    Check {
+        problem: PathBuf,
+        placement: PathBuf,
+    },
+    Place {
+        problem: PathBuf,
+        seed: u64,
+        moves: u64,
+    },
+}
+
+/// Pairs each argument with the next as a flag and its value.
+fn flags(args: &[OsString]) -> Option<Vec<(&str, &str)>> {
+    let mut out = Vec::new();
+    for pair in args.chunks(2) {
+        let [flag, value] = pair else {
+            return None;
+        };
+        let (flag, value) = (flag.to_str()?, value.to_str()?);
+        if !flag.starts_with("--") || out.iter().any(|(seen, _)| *seen == flag) {
+            return None;
+        }
+        out.push((flag, value));
     }
-    let (problem, placement) = match (first.to_str()?, second.to_str()?) {
-        ("--problem", "--placement") => (x, y),
-        ("--placement", "--problem") => (y, x),
-        _ => return None,
-    };
-    Some((problem.into(), placement.into()))
+    Some(out)
+}
+
+fn arguments(args: &[OsString]) -> Option<Command> {
+    let (command, rest) = args.split_first()?;
+    let flags = flags(rest)?;
+    let value = |name: &str| flags.iter().find(|(f, _)| *f == name).map(|(_, v)| *v);
+    let path = |name: &str| value(name).map(PathBuf::from);
+    match command.to_str()? {
+        "check" => Some(Command::Check {
+            problem: path("--problem")?,
+            placement: path("--placement")?,
+        }),
+        "place" => Some(Command::Place {
+            problem: path("--problem")?,
+            seed: match value("--seed") {
+                Some(n) => n.parse().ok()?,
+                None => DEFAULT_SEED,
+            },
+            moves: match value("--moves") {
+                Some(n) => n.parse().ok()?,
+                None => DEFAULT_MOVES,
+            },
+        }),
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {
@@ -52,15 +118,20 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let Some((problem, placement)) = arguments(&args) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let printed = match arguments(&args) {
+        Some(Command::Check { problem, placement }) => run_check(&problem, &placement)
+            .and_then(|report| emit(&report).map(|()| report.satisfied)),
+        Some(Command::Place {
+            problem,
+            seed,
+            moves,
+        }) => run_place(&problem, seed, moves)
+            .and_then(|report| emit(&report).map(|()| report.outcome.status() == Status::Placed)),
+        None => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
     };
-    let printed = run(&problem, &placement).and_then(|report| {
-        let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-        writeln!(std::io::stdout().lock(), "{json}").map_err(|e| e.to_string())?;
-        Ok(report.satisfied)
-    });
     match printed {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),

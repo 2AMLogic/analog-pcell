@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use analog_pcell::{
-    check, Kind, LayoutPlan, Orientation, Placement, Problem, Quantity, Report, Value,
+    check, Kind, LayoutPlan, Orientation, Placement, Problem, Quantity, Relation, Report, Value,
     MAX_VIOLATIONS,
 };
 use serde_json::{json, Value as Json};
@@ -58,6 +58,7 @@ fn each_check_has_a_passing_and_a_failing_fixture() {
         ("proximity", Kind::Proximity),
         ("alignment", Kind::Alignment),
         ("keep_out", Kind::KeepOut),
+        ("outline", Kind::Outline),
     ] {
         let pass = run(case, "pass.json");
         assert_eq!(pass.status.code(), Some(0), "{case}: {pass:?}");
@@ -185,6 +186,36 @@ fn an_overlapping_pair_also_breaks_a_positive_spacing() {
     assert_eq!(kinds(&problem), [area, gap]);
     problem["spacings"] = json!([{"a": pair[0], "b": pair[1], "min": 0}]);
     assert_eq!(kinds(&problem), [area]);
+}
+
+#[test]
+fn a_block_outside_the_outline_reports_the_area_outside() {
+    let (mut problem, plan, placement) = symmetric();
+    // `right` is mirrored about x = 110, so it covers 120..220: a strip 20
+    // wide and 50 tall lies beyond x = 200.
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 200, "y1": 140});
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 1);
+    let outside = &report.violations[0];
+    assert_eq!(outside.kind, Kind::Outline);
+    assert_eq!(outside.blocks, ["right"]);
+    assert_eq!(outside.constraint, None);
+    assert_eq!(
+        (
+            outside.quantity,
+            outside.measured,
+            outside.relation,
+            outside.required
+        ),
+        (
+            Quantity::OutsideArea,
+            Value::Integer(1000),
+            Relation::Equal,
+            Value::Integer(0)
+        )
+    );
+    problem["outline"]["x1"] = json!(220);
+    assert!(evaluate(&problem, &plan, &placement).unwrap().satisfied);
 }
 
 #[test]

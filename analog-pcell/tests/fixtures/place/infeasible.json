@@ -1,0 +1,51 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "../plan.json",
+  "blocks": [
+    {
+      "id": "left",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      }
+    },
+    {
+      "id": "right",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      }
+    },
+    {
+      "id": "tail",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 80,
+        "y1": 40
+      }
+    }
+  ],
+  "outline": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 300,
+    "y1": 200
+  },
+  "keep_outs": [
+    {
+      "id": "whole",
+      "rect": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 300,
+        "y1": 200
+      }
+    }
+  ]
+}

@@ -3,16 +3,24 @@
 A from-scratch, MIT-licensed Rust library and CLI that turns an analog netlist and its matching constraints into a placement and routing plan: symmetry, common-centroid and proximity groups solved against a PDK's spacing rules.
 
 **Status: early.** Step 1 of the plan below exists: the problem and placement
-documents and the checker. There is no pattern generator, placer or router yet.
+documents and the checker. Step 3 exists in a first form: a symmetry-aware
+placer over sequence pairs. There is no pattern generator or router yet.
 
 ```sh
 cargo run -p analog-pcell -- check \
   --problem analog-pcell/tests/fixtures/symmetry/problem.json \
   --placement analog-pcell/tests/fixtures/symmetry/fail.json
+
+cargo run -p analog-pcell -- place \
+  --problem analog-pcell/tests/fixtures/place/problem.json --seed 7 --moves 20000
 ```
 
-The command prints a JSON report of each broken constraint and exits with status
-1. The document formats and what each check measures are in
+`check` prints a JSON report of each broken constraint and exits with status
+1. `place` searches for a placement with a fixed seed and a move budget, and
+reports its area, wirelength, dead space and the checker's verdict; it returns
+a placement only when the checker finds it satisfied, and otherwise says
+whether the problem was proved infeasible or the budget ran out. The document
+formats, what each check measures and the placer's guarantees are in
 [`docs/formats.md`](docs/formats.md).
 
 ## Why build this

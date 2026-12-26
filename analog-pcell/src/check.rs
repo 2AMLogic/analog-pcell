@@ -27,6 +27,8 @@ pub enum Kind {
     Alignment,
     /// A block covers part of a keep-out.
     KeepOut,
+    /// A block lies partly outside the outline.
+    Outline,
 }
 
 /// What `measured` and `required` are. Lengths are in database units.
@@ -53,6 +55,8 @@ pub enum Quantity {
     EdgePosition,
     /// Doubled coordinate of an aligned centre.
     TwiceCenterPosition,
+    /// Area of a block outside the outline, in square database units.
+    OutsideArea,
 }
 
 /// How `measured` must relate to `required`.
@@ -82,7 +86,7 @@ pub enum Value {
 pub struct Violation {
     /// What kind of constraint.
     pub kind: Kind,
-    /// Its id; absent for overlap and spacing.
+    /// Its id; absent for overlap, spacing and outline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraint: Option<String>,
     /// The blocks involved.
@@ -256,6 +260,7 @@ pub fn check(
     proximity(problem, &resolved, &rects, &mut found);
     alignment(problem, &resolved, &rects, &mut found);
     keep_outs(problem, &rects, &mut found);
+    outline(problem, &rects, &mut found);
 
     let mut unchecked = Vec::new();
     if !plan.rows.is_empty() {
@@ -461,6 +466,27 @@ fn keep_outs(problem: &Problem, rects: &[Rect], found: &mut Found) {
                     Value::Integer(0),
                 );
             }
+        }
+    }
+}
+
+fn outline(problem: &Problem, rects: &[Rect], found: &mut Found) {
+    let Some(outline) = &problem.outline else {
+        return;
+    };
+    for (block, &rect) in problem.blocks.iter().zip(rects) {
+        let inside = overlap_area(rect, *outline);
+        let outside = (rect.x1 - rect.x0) * (rect.y1 - rect.y0) - inside;
+        if outside > 0 {
+            found.add(
+                Kind::Outline,
+                None,
+                &[&block.id],
+                Quantity::OutsideArea,
+                Value::Integer(outside),
+                Relation::Equal,
+                Value::Integer(0),
+            );
         }
     }
 }
