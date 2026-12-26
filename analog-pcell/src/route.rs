@@ -27,9 +27,10 @@ use std::collections::BinaryHeap;
 use serde::Serialize;
 
 use crate::error::{Document, InputError};
+use crate::geometry::{orient, orient_point};
 use crate::model::{
-    Axis, LayoutPlan, Orientation, Pin, PlacedBlock, Placement, Point, Problem, Rect, Route,
-    Routes, Routing, Segment, ROUTES_SCHEMA,
+    Axis, LayoutPlan, Pin, PlacedBlock, Placement, Point, Problem, Rect, Route, Routes, Routing,
+    Segment, ROUTES_SCHEMA,
 };
 use crate::route_check::{self, Report as CheckReport};
 use crate::validate::{self, Resolved};
@@ -569,25 +570,14 @@ impl Axes {
     }
 }
 
-/// Orients a point about the local origin.
-fn orient_point(x: i64, y: i64, o: Orientation) -> (i64, i64) {
-    match o {
-        Orientation::None => (x, y),
-        Orientation::MirrorX => (-x, y),
-        Orientation::MirrorY => (x, -y),
-        Orientation::Rotate180 => (-x, -y),
-    }
-}
-
 /// The placed bounding box of a block.
 fn placed(block: Rect, at: &PlacedBlock) -> Rect {
-    let (ax, ay) = orient_point(block.x0, block.y0, at.orientation);
-    let (bx, by) = orient_point(block.x1, block.y1, at.orientation);
+    let r = orient(block, at.orientation);
     Rect {
-        x0: ax.min(bx) + at.x,
-        y0: ay.min(by) + at.y,
-        x1: ax.max(bx) + at.x,
-        y1: ay.max(by) + at.y,
+        x0: r.x0 + at.x,
+        y0: r.y0 + at.y,
+        x1: r.x1 + at.x,
+        y1: r.y1 + at.y,
     }
 }
 

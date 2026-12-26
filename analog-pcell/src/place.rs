@@ -35,6 +35,7 @@ use serde::Serialize;
 
 use crate::check::check_with_kinds;
 use crate::error::InputError;
+use crate::geometry::{orient, orient_point};
 use crate::model::{
     Axis, AxisPosition, Edge, LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect,
     SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
@@ -383,30 +384,6 @@ fn extent(r: Rect, axis: Axis) -> i64 {
 
 fn area_of(r: Rect) -> i64 {
     width(r) * height(r)
-}
-
-/// Orients about the local origin.
-fn orient(local: Rect, o: Orientation) -> Rect {
-    let (a, b) = (
-        orient_point(local.x0, local.y0, o),
-        orient_point(local.x1, local.y1, o),
-    );
-    Rect {
-        x0: a.0.min(b.0),
-        y0: a.1.min(b.1),
-        x1: a.0.max(b.0),
-        y1: a.1.max(b.1),
-    }
-}
-
-/// Orients a point about the local origin.
-fn orient_point(x: i64, y: i64, o: Orientation) -> (i64, i64) {
-    match o {
-        Orientation::None => (x, y),
-        Orientation::MirrorX => (-x, y),
-        Orientation::MirrorY => (x, -y),
-        Orientation::Rotate180 => (-x, -y),
-    }
 }
 
 /// The orientation of the mirror image, across `axis`, of a block at `o`.
