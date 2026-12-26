@@ -510,9 +510,9 @@ fn measurements(sums: &[Sums], counts: &[usize], devices: &[Device]) -> Measurem
     for d in 0..devices.len() {
         for e in d + 1..devices.len() {
             let delta = delta(sums, counts, d, e);
-            let (squared, quadratic) = (delta.offset(), delta.quadratic());
-            out.offset = out.offset.max(squared.reduced());
-            out.quadratic = out.quadratic.max(quadratic.reduced());
+            let (squared, quadratic) = (delta.offset().reduced(), delta.quadratic().reduced());
+            out.offset = out.offset.max(squared);
+            out.quadratic = out.quadratic.max(quadratic);
             out.pairs.push(PairMismatch {
                 a: devices[d].id.clone(),
                 b: devices[e].id.clone(),
@@ -520,13 +520,13 @@ fn measurements(sums: &[Sums], counts: &[usize], devices: &[Device]) -> Measurem
                     x: Ratio::new(delta.dx, delta.linear).reduced(),
                     y: Ratio::new(delta.dy, delta.linear).reduced(),
                 },
-                squared: squared.reduced(),
+                squared,
                 quadratic: Moments {
                     xx: Ratio::new(delta.dxx, delta.quadratic).reduced(),
                     xy: Ratio::new(delta.dxy, delta.quadratic).reduced(),
                     yy: Ratio::new(delta.dyy, delta.quadratic).reduced(),
                 },
-                quadratic_squared: quadratic.reduced(),
+                quadratic_squared: quadratic,
             });
         }
     }
