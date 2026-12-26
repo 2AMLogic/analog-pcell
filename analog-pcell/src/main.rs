@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use analog_pcell::{
-    check, place, route, Document, InputError, LayoutPlan, Options, PlaceReport, Placement,
-    Problem, Report, RouteOutcome, RouteReport, Status,
+    check, pattern, place, route, Document, InputError, LayoutPlan, Options, PatternOptions,
+    PatternReport, PatternRequest, PlaceReport, Placement, Problem, Report, RouteOutcome,
+    RouteReport, Search, Status,
 };
 use serde::Serialize;
 
@@ -19,6 +20,7 @@ const DEFAULT_MOVES: u64 = 10_000;
 const USAGE: &str = "usage: analog-pcell check --problem <file> --placement <file>
        analog-pcell place --problem <file> [--seed <n>] [--moves <n>]
        analog-pcell route --problem <file> --placement <file>
+       analog-pcell pattern --request <file>
 
 check prints a JSON report of the constraints the placement breaks.
 place prints a JSON report of a placement it searched for, with the area,
@@ -26,9 +28,14 @@ wirelength, dead space, seed, moves used and the checker's verdict.
 route prints a JSON report of the matched nets it wired about their axes,
 with each net's route, lengths and resistance, each pair's mismatch, and
 the route checker's verdict on the routes.
+pattern prints a JSON report of the unit-cell pattern it made for the
+ratioed devices of the request: the array, the search that filled it, and
+for every device and pair the centroid offset, dispersion and residuals
+under unit linear and quadratic gradients.
 The layout plan is read from the path the problem names, relative to it.
-Exit status: 0 satisfied, placed or routed without a defect, 1 violations,
-no placement, no route or a defect, 2 the inputs could not be used.";
+Exit status: 0 satisfied, placed, routed without a defect or a pattern,
+1 violations, no placement, no route or a defect, 2 the inputs could not
+be used.";
 
 fn read(document: Document, path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
@@ -65,6 +72,18 @@ fn run_route(problem_path: &Path, placement_path: &Path) -> Result<RouteReport, 
     route(&problem, &plan, &placement).map_err(|e| e.to_string())
 }
 
+fn run_pattern(request_path: &Path) -> Result<PatternReport, String> {
+    let request = PatternRequest::from_json(&read(Document::PatternRequest, request_path)?)
+        .map_err(|e| e.to_string())?;
+    pattern(
+        &request,
+        &PatternOptions {
+            search: Search::Auto,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn emit<T: Serialize>(value: &T) -> Result<(), String> {
     let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| e.to_string())
@@ -88,6 +107,9 @@ enum Command {
     Route {
         problem: PathBuf,
         placement: PathBuf,
+    },
+    Pattern {
+        request: PathBuf,
     },
 }
 
@@ -113,6 +135,7 @@ fn arguments(args: &[OsString]) -> Option<Command> {
     let known: &[&str] = match command.to_str()? {
         "check" | "route" => &["--problem", "--placement"],
         "place" => &["--problem", "--seed", "--moves"],
+        "pattern" => &["--request"],
         _ => return None,
     };
     if flags.iter().any(|(f, _)| !known.contains(f)) {
@@ -128,6 +151,9 @@ fn arguments(args: &[OsString]) -> Option<Command> {
         "route" => Some(Command::Route {
             problem: path("--problem")?,
             placement: path("--placement")?,
+        }),
+        "pattern" => Some(Command::Pattern {
+            request: path("--request")?,
         }),
         "place" => Some(Command::Place {
             problem: path("--problem")?,
@@ -161,6 +187,9 @@ fn main() -> ExitCode {
             .and_then(|report| emit(&report).map(|()| report.outcome.status() == Status::Placed)),
         Some(Command::Route { problem, placement }) => run_route(&problem, &placement)
             .and_then(|report| emit(&report).map(|()| routed(&report.outcome))),
+        Some(Command::Pattern { request }) => {
+            run_pattern(&request).and_then(|report| emit(&report).map(|()| true))
+        }
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

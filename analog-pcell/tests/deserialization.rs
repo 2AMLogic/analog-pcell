@@ -1,7 +1,8 @@
 //! Read the published JSON formats as a downstream Rust consumer would.
 
 use analog_pcell::{
-    Axis, Edge, InputError, LayoutPlan, Orientation, Placement, Problem, Rect, PLAN_SCHEMA,
+    Axis, Dummies, Edge, InputError, LayoutPlan, Orientation, PatternRequest, Placement, Problem,
+    Rect, PLAN_SCHEMA,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -35,6 +36,12 @@ fn document_readers_agree_on_objects_and_positional_arrays() {
         include_str!("fixtures/plan.json"),
         r#"["klt.layout_plan.request/1",[{"id":"m"}],[],[]]"#,
     );
+    check_document(
+        PatternRequest::from_json,
+        include_str!("fixtures/pattern/request.json"),
+        r#"["analog-pcell.pattern_request/1",[{"id":"a","units":2}],{"min":1,"max":1},"none"]"#,
+    );
+    assert!(serde_json::from_reader::<_, analog_pcell::PatternRows>(b"[1,1]".as_slice()).is_err());
     assert!(serde_json::from_reader::<_, Rect>(b"[0,0,10,10]".as_slice()).is_err());
 }
 
@@ -63,6 +70,32 @@ fn standalone_enums_use_the_documented_strings() {
     check_enum(Orientation::MirrorX, "mirror_x");
     check_enum(Orientation::MirrorY, "mirror_y");
     check_enum(Orientation::Rotate180, "rotate_180");
+    check_enum(Dummies::None, "none");
+    check_enum(Dummies::Fill, "fill");
+    check_enum(Dummies::Ends, "ends");
+    check_enum(Dummies::Ring, "ring");
+}
+
+#[test]
+fn a_pattern_request_reads_back_with_its_dummy_rule() {
+    let text = include_str!("fixtures/pattern/request.json");
+    let request = PatternRequest::from_json(text).unwrap();
+    assert_eq!(request.dummies, Dummies::Fill);
+    assert_eq!(
+        PatternRequest::from_json(&serde_json::to_string(&request).unwrap()).unwrap(),
+        request
+    );
+    let bare = PatternRequest::from_json(
+        r#"{"schema":"analog-pcell.pattern_request/1","devices":[{"id":"a","units":1}],"rows":{"min":1,"max":1}}"#,
+    )
+    .unwrap();
+    assert_eq!(bare.dummies, Dummies::None);
+    let saved = serde_json::to_string(&PatternRequest {
+        dummies: Dummies::None,
+        ..bare.clone()
+    })
+    .unwrap();
+    assert_eq!(PatternRequest::from_json(&saved).unwrap(), bare);
 }
 
 #[test]

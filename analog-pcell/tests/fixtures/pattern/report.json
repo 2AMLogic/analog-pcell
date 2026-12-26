@@ -1,0 +1,237 @@
+{
+  "schema": "analog-pcell.pattern/1",
+  "method": "exact",
+  "max_exact_steps": 20000000,
+  "pattern": {
+    "rows": 3,
+    "columns": 3,
+    "matrix": [
+      "CB#",
+      "CAC",
+      "#BC"
+    ]
+  },
+  "offset": {
+    "numerator": 0,
+    "denominator": 1
+  },
+  "quadratic": {
+    "numerator": 3,
+    "denominator": 2
+  },
+  "dispersion": {
+    "numerator": 3,
+    "denominator": 2
+  },
+  "devices": [
+    {
+      "id": "one",
+      "mark": "A",
+      "units": 1,
+      "centroid": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "dispersion": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "yy": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      }
+    },
+    {
+      "id": "two",
+      "mark": "B",
+      "units": 2,
+      "centroid": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "dispersion": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "yy": {
+          "numerator": 1,
+          "denominator": 1
+        }
+      }
+    },
+    {
+      "id": "four",
+      "mark": "C",
+      "units": 4,
+      "centroid": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "dispersion": {
+        "numerator": 3,
+        "denominator": 2
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": 1,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": -1,
+          "denominator": 2
+        },
+        "yy": {
+          "numerator": 1,
+          "denominator": 2
+        }
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "a": "one",
+      "b": "two",
+      "offset": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "squared": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "yy": {
+          "numerator": -1,
+          "denominator": 1
+        }
+      },
+      "quadratic_squared": {
+        "numerator": 1,
+        "denominator": 1
+      }
+    },
+    {
+      "a": "one",
+      "b": "four",
+      "offset": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "squared": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": -1,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": 1,
+          "denominator": 2
+        },
+        "yy": {
+          "numerator": -1,
+          "denominator": 2
+        }
+      },
+      "quadratic_squared": {
+        "numerator": 3,
+        "denominator": 2
+      }
+    },
+    {
+      "a": "two",
+      "b": "four",
+      "offset": {
+        "x": {
+          "numerator": 0,
+          "denominator": 1
+        },
+        "y": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      "squared": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "quadratic": {
+        "xx": {
+          "numerator": -1,
+          "denominator": 1
+        },
+        "xy": {
+          "numerator": 1,
+          "denominator": 2
+        },
+        "yy": {
+          "numerator": 1,
+          "denominator": 2
+        }
+      },
+      "quadratic_squared": {
+        "numerator": 3,
+        "denominator": 2
+      }
+    }
+  ]
+}

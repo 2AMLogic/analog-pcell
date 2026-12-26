@@ -1,0 +1,10 @@
+{
+  "schema": "analog-pcell.pattern_request/1",
+  "devices": [
+    { "id": "one", "units": 1 },
+    { "id": "two", "units": 2 },
+    { "id": "four", "units": 4 }
+  ],
+  "rows": { "min": 1, "max": 4 },
+  "dummies": "fill"
+}
