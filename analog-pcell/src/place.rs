@@ -209,7 +209,7 @@ pub fn place(
     let mut rng = Rng::new(options.seed);
     let mut current = model.initial_state();
     let mut current_eval = evaluate(&model, &current);
-    let mut temperature = current_eval.objective.max(1);
+    let mut temperature = current_eval.cost.objective.max(1);
     let mut best = current.clone();
     let mut best_cost = current_eval.cost;
     let stage = (options.moves / COOLING_STAGES).max(1);
@@ -222,8 +222,9 @@ pub fn place(
         }
         let movement = propose(&model, &mut current, &mut rng);
         let trial = evaluate(&model, &current);
-        let delta = trial.cost - current_eval.cost;
-        let accepted = delta <= 0 || (rng.next() >> 32) < exp_neg(delta, temperature);
+        let accepted = trial.cost <= current_eval.cost
+            || (rng.next() >> 32)
+                < exp_neg(trial.cost.rise(current_eval.cost, model.big), temperature);
         moves_used += 1;
         if accepted {
             let improved = trial.cost < best_cost;
@@ -311,7 +312,8 @@ struct Model<'a> {
     nets: Vec<Vec<(usize, i64, i64)>>,
     /// Weight of one unit of wirelength, in square database units.
     wire_weight: i128,
-    /// Weight of one unit of penalty; larger than any area and wirelength.
+    /// Annealing weight of one unit of penalty; larger than any area and
+    /// wirelength. Candidates are ranked by [`Cost`], which does not use it.
     big: i128,
     /// Largest nudge of the whole placement, in database units.
     nudge: i64,
@@ -328,9 +330,25 @@ struct State {
     shift: (i64, i64),
 }
 
-struct Evaluation {
-    cost: i128,
+/// What the search minimises, compared in field order: any lower penalty beats
+/// any objective. Kept apart so that no weighting can saturate and lose that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cost {
+    penalty: i128,
     objective: i128,
+}
+
+impl Cost {
+    /// How much worse than `from`, as the one number annealing needs.
+    fn rise(self, from: Cost, big: i128) -> i128 {
+        (self.penalty - from.penalty)
+            .saturating_mul(big)
+            .saturating_add(self.objective - from.objective)
+    }
+}
+
+struct Evaluation {
+    cost: Cost,
     placement: Placement,
     area: i128,
     wirelength: i128,
@@ -916,8 +934,8 @@ fn into_range(
     }
 }
 
-/// Packs the state and measures it. The cost is the penalty times its weight,
-/// then the bounding-box area and the scaled wirelength.
+/// Packs the state and measures it. The cost is the penalty, then the
+/// bounding-box area and the scaled wirelength.
 fn evaluate(model: &Model, state: &State) -> Evaluation {
     let count = model.blocks.len();
     let halves: Vec<packing::Half> = model
@@ -1051,8 +1069,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     let penalty = penalties(model, &rects, dx, dy) + excess;
     let objective = area.saturating_add(model.wire_weight.saturating_mul(wirelength));
     Evaluation {
-        cost: penalty.saturating_mul(model.big).saturating_add(objective),
-        objective,
+        cost: Cost { penalty, objective },
         placement,
         area,
         wirelength,
@@ -1102,10 +1119,10 @@ fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
             Movement::Island(k, i, j, across)
         }
         _ => {
-            let span = (2 * model.nudge + 1) as usize;
+            let span = (2 * model.nudge + 1) as u64;
             let (dx, dy) = (
-                rng.below(span) as i64 - model.nudge,
-                rng.below(span) as i64 - model.nudge,
+                rng.below_wide(span) as i64 - model.nudge,
+                rng.below_wide(span) as i64 - model.nudge,
             );
             state.shift = (state.shift.0 + dx, state.shift.1 + dy);
             Movement::Nudge(dx, dy)

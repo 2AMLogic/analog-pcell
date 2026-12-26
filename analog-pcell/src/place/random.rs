@@ -24,7 +24,12 @@ impl Rng {
 
     /// A value below `bound`, which must be positive.
     pub(crate) fn below(&mut self, bound: usize) -> usize {
-        (self.next() % bound as u64) as usize
+        self.below_wide(bound as u64) as usize
+    }
+
+    /// [`Rng::below`] for a bound that may not fit a 32-bit `usize`.
+    pub(crate) fn below_wide(&mut self, bound: u64) -> u64 {
+        self.next() % bound
     }
 }
 
@@ -82,6 +87,14 @@ mod tests {
         );
         assert_ne!(series(7), series(8));
         assert!(Rng::new(0).next() != 0);
+    }
+
+    #[test]
+    fn a_wide_bound_is_not_narrowed_to_the_platform_word() {
+        // The span of a nudge for a block 2^31 across.
+        let bound = (1u64 << 32) + 1;
+        // The first output from seed 0, reduced in 64 bits on every target.
+        assert_eq!(Rng::new(0).below_wide(bound), 0xE220_A839_7B1D_CDAF % bound);
     }
 
     #[test]

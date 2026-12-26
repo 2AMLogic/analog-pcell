@@ -231,6 +231,7 @@ json_object! {
         #[serde(default)]
         pub keep_outs: Vec<KeepOut>,
         /// The rectangle every block must lie inside, in the placed frame.
+        #[serialize(skip_serializing_if = "Option::is_none")]
         #[serde(default, deserialize_with = "present")]
         pub outline: Option<Rect>,
         /// Nets, for wirelength. No check uses them.

@@ -793,3 +793,30 @@ fn an_unknown_flag_is_a_usage_error() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn a_penalty_too_heavy_to_weigh_still_improves() {
+    let side = 1_000_000_000;
+    let mut blocks = ["a", "b", "c", "d"].map(|id| block(id, side, side));
+    blocks[0]["pins"] = ["p", "q", "r", "s"]
+        .map(|name| json!({"name": name, "x": 0, "y": 0}))
+        .into_iter()
+        .collect();
+    let (mut problem, plan) = problem_of(
+        blocks.to_vec(),
+        json!({"min_spacing": 0, "outline": {"x0": -side, "y0": -side, "x1": side, "y1": side}}),
+    );
+    // Both nets have no length wherever `a` goes: they only raise the weight.
+    let pin = |name: &str| json!({"block": "a", "pin": name});
+    for nets in [
+        json!([]),
+        json!([{"name": "m", "pins": [pin("p"), pin("q")]},
+               {"name": "n", "pins": [pin("r"), pin("s")]}]),
+    ] {
+        problem["nets"] = nets;
+        let report = solve(&problem, &plan, 3, 16);
+        let (placement, area, wirelength, dead_space) = placed(&report);
+        assert_eq!((area, wirelength, dead_space), (4 * side * side, 0, 0));
+        assert!(judge(&problem, &plan, placement).satisfied);
+    }
+}
