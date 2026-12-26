@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use analog_pcell::{
-    check, place, Cause, InputError, Kind, LayoutPlan, Options, Orientation, Outcome, PlaceReport,
-    Placement, Problem, Status, PLACE_SCHEMA,
+    check, place, Cause, Fraction, InputError, Kind, LayoutPlan, Options, Orientation, Outcome,
+    PlaceReport, Placement, Problem, Status, PLACE_SCHEMA,
 };
 use serde_json::{json, Value as Json};
+use std::collections::BTreeMap;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -70,9 +71,13 @@ fn placed(report: &PlaceReport) -> (&Placement, i64, i64, i64) {
             area,
             wirelength,
             dead_space,
+            dead_space_fraction,
+            packing_efficiency,
             check,
         } => {
             assert!(check.satisfied, "{check:?}");
+            // A rigid problem keeps its report: no fraction is reported.
+            assert!(dead_space_fraction.is_none() && packing_efficiency.is_none());
             (placement, *area, *wirelength, *dead_space)
         }
         other => panic!("{other:?}"),
@@ -818,5 +823,1424 @@ fn a_penalty_too_heavy_to_weigh_still_improves() {
         let (placement, area, wirelength, dead_space) = placed(&report);
         assert_eq!((area, wirelength, dead_space), (4 * side * side, 0, 0));
         assert!(judge(&problem, &plan, placement).satisfied);
+    }
+}
+
+// ---- Variants ----
+
+type Pair = (i64, i64);
+
+/// A block that selects among shapes, each `(variant_id, width, height)`,
+/// drawn from `(0, 0)`.
+fn varied(id: &str, shapes: &[(&str, i64, i64)]) -> Json {
+    json!({"id": id, "variants": shapes.iter().map(|&(v, w, h)| json!({
+        "variant_id": v, "bbox": {"x0": 0, "y0": 0, "x1": w, "y1": h}, "params": {"w": w, "h": h}
+    })).collect::<Vec<_>>()})
+}
+
+/// What a `placed` outcome on a problem with variants reports.
+#[derive(Debug, PartialEq, Eq)]
+struct Metrics {
+    area: i64,
+    wirelength: i64,
+    dead_space: i64,
+    dead: Fraction,
+    packed: Fraction,
+}
+
+/// The `placed` outcome of a report on a problem with variants.
+fn varied_outcome(report: &PlaceReport) -> (&Placement, Metrics) {
+    match &report.outcome {
+        Outcome::Placed {
+            placement,
+            area,
+            wirelength,
+            dead_space,
+            dead_space_fraction: Some(dead),
+            packing_efficiency: Some(packed),
+            check,
+        } => {
+            assert!(check.satisfied, "{check:?}");
+            (
+                placement,
+                Metrics {
+                    area: *area,
+                    wirelength: *wirelength,
+                    dead_space: *dead_space,
+                    dead: *dead,
+                    packed: *packed,
+                },
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `num / den` in lowest terms.
+fn ratio(num: i64, den: i64) -> Fraction {
+    let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let gcd = a.max(1) as i128;
+    Fraction {
+        numerator: num as i128 / gcd,
+        denominator: den as i128 / gcd,
+    }
+}
+
+fn block_of<'a>(problem: &'a Json, id: &str) -> &'a Json {
+    problem["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == id)
+        .unwrap()
+}
+
+/// The shape a placed block takes, as the problem states it: its local
+/// bounding box and named pins, or those of the variant it names.
+fn selected(problem: &Json, at: &analog_pcell::PlacedBlock) -> (Rect, Vec<(String, Pair)>) {
+    let block = block_of(problem, &at.id);
+    let shape = match &at.variant_id {
+        None => block,
+        Some(id) => block["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["variant_id"] == id.as_str())
+            .unwrap_or_else(|| panic!("block \"{}\" has no variant \"{id}\"", at.id)),
+    };
+    let b = &shape["bbox"];
+    let bbox = (
+        b["x0"].as_i64().unwrap(),
+        b["y0"].as_i64().unwrap(),
+        b["x1"].as_i64().unwrap(),
+        b["y1"].as_i64().unwrap(),
+    );
+    let pins = shape["pins"]
+        .as_array()
+        .map(|pins| {
+            pins.iter()
+                .map(|p| {
+                    (
+                        p["name"].as_str().unwrap().to_owned(),
+                        (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (bbox, pins)
+}
+
+/// A local point, oriented about the origin, then moved with its block.
+fn turned(point: Pair, at: &analog_pcell::PlacedBlock) -> Pair {
+    let (x, y) = point;
+    let (x, y) = match at.orientation {
+        Orientation::None => (x, y),
+        Orientation::MirrorX => (-x, y),
+        Orientation::MirrorY => (x, -y),
+        Orientation::Rotate180 => (-x, -y),
+    };
+    (x + at.x, y + at.y)
+}
+
+/// Every block names a variant exactly when it has variants, and one of its
+/// own; every pair names one variant twice.
+fn selections_are_consistent(problem: &Json, placement: &Placement) {
+    let at = |id: &str| placement.blocks.iter().find(|b| b.id == id).unwrap();
+    for axis in problem["symmetry_axes"].as_array().unwrap_or(&Vec::new()) {
+        for pair in axis["pairs"].as_array().unwrap_or(&Vec::new()) {
+            let (a, b) = (
+                at(pair["a"].as_str().unwrap()),
+                at(pair["b"].as_str().unwrap()),
+            );
+            assert_eq!(a.variant_id, b.variant_id, "{} and {}", a.id, b.id);
+        }
+    }
+    for at in &placement.blocks {
+        let variants = block_of(problem, &at.id)["variants"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(at.variant_id.is_some(), !variants.is_empty(), "{}", at.id);
+        if let Some(id) = &at.variant_id {
+            assert!(
+                variants.iter().any(|v| v["variant_id"] == id.as_str()),
+                "\"{}\" is not a variant of \"{id}\"",
+                at.id
+            );
+        }
+    }
+}
+
+/// Recomputes the report's metrics from the selected geometry and compares:
+/// the area from the bounding box of the placed selected boxes, the dead
+/// space from their sum, the wirelength from the transformed selected pins
+/// and the fractions as ratios of those.
+fn audited(problem: &Json, plan: &Json, placement: &Placement, metrics: &Metrics) {
+    let Metrics {
+        area,
+        wirelength,
+        dead_space,
+        dead,
+        packed,
+    } = metrics;
+    let (area, wirelength, dead_space) = (*area, *wirelength, *dead_space);
+    let verdict = judge(problem, plan, placement);
+    assert!(verdict.satisfied, "{verdict:?}");
+    selections_are_consistent(problem, placement);
+    let mut bounds = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    let mut total = 0i64;
+    let mut pins: BTreeMap<(String, String), Pair> = BTreeMap::new();
+    for at in &placement.blocks {
+        let (bbox, shape_pins) = selected(problem, at);
+        let (a, b) = (turned((bbox.0, bbox.1), at), turned((bbox.2, bbox.3), at));
+        let r = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        bounds = (
+            bounds.0.min(r.0),
+            bounds.1.min(r.1),
+            bounds.2.max(r.2),
+            bounds.3.max(r.3),
+        );
+        total += (r.2 - r.0) * (r.3 - r.1);
+        for (name, point) in shape_pins {
+            pins.insert((at.id.clone(), name), turned(point, at));
+        }
+    }
+    assert_eq!(area, (bounds.2 - bounds.0) * (bounds.3 - bounds.1));
+    assert_eq!(dead_space, area - total);
+    assert_eq!(*dead, ratio(dead_space, area));
+    assert_eq!(*packed, ratio(total, area));
+    let hpwl: i64 = problem["nets"]
+        .as_array()
+        .map(|nets| {
+            nets.iter()
+                .map(|net| {
+                    let points: Vec<Pair> = net["pins"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| {
+                            pins[&(
+                                p["block"].as_str().unwrap().to_owned(),
+                                p["pin"].as_str().unwrap().to_owned(),
+                            )]
+                        })
+                        .collect();
+                    let xs: Vec<i64> = points.iter().map(|p| p.0).collect();
+                    let ys: Vec<i64> = points.iter().map(|p| p.1).collect();
+                    (xs.iter().max().unwrap() - xs.iter().min().unwrap())
+                        + (ys.iter().max().unwrap() - ys.iter().min().unwrap())
+                })
+                .sum()
+        })
+        .unwrap_or(0);
+    assert_eq!(wirelength, hpwl);
+}
+
+#[test]
+fn a_variant_report_carries_its_selection_and_fractions() {
+    let problem = json_of("place/variant/problem.json");
+    let plan = json_of("plan.json");
+    let report = solve(&problem, &plan, 7, 20000);
+    assert_eq!(report.moves_used, 0);
+    let (placement, metrics) = varied_outcome(&report);
+    assert_eq!(
+        selected_ids(&problem, placement),
+        [
+            ("left", Some("f2")),
+            ("right", Some("f2")),
+            ("tail", Some("m4"))
+        ]
+    );
+    assert_eq!(
+        metrics,
+        Metrics {
+            area: 240,
+            wirelength: 0,
+            dead_space: 0,
+            dead: ratio(0, 240),
+            packed: ratio(240, 240)
+        }
+    );
+    audited(&problem, &plan, placement, &metrics);
+}
+
+/// The selected ids of the placement, by block id in problem order.
+fn selected_ids<'a>(problem: &Json, placement: &'a Placement) -> Vec<(&'a str, Option<&'a str>)> {
+    problem["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            let at = placement
+                .blocks
+                .iter()
+                .find(|p| p.id == b["id"].as_str().unwrap())
+                .unwrap();
+            (at.id.as_str(), at.variant_id.as_deref())
+        })
+        .collect()
+}
+/// Sets the value at a JSON pointer, creating the objects on the way.
+fn set(document: &mut Json, pointer: &str, value: Json) {
+    let mut parts = pointer.trim_start_matches('/').split('/');
+    let mut at = document;
+    let mut last = parts.next().expect("a pointer");
+    for part in parts {
+        at = enter(at, last);
+        last = part;
+    }
+    *enter(at, last) = value;
+}
+
+/// The value at `key` of an object or array, an empty object when missing.
+fn enter<'a>(at: &'a mut Json, key: &str) -> &'a mut Json {
+    match key.parse::<usize>() {
+        Ok(index) => &mut at[index],
+        Err(_) => at
+            .as_object_mut()
+            .unwrap()
+            .entry(key.to_owned())
+            .or_insert(json!({})),
+    }
+}
+
+#[test]
+fn variant_documents_report_their_errors_by_path() {
+    let plan = layout_plan(&["a", "b", "c", "d"]);
+    let shapes = [("x", 10, 8), ("y", 5, 16)];
+    let base = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [varied("a", &shapes), block("b", 8, 10), varied("c", &shapes), block("d", 6, 6)],
+        "symmetry_axes": [{"id": "ax", "axis": "vertical",
+                           "pairs": [{"a": "a", "b": "c"}], "self_symmetric": ["b"]}],
+    });
+    let placed = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [{"id": "a", "x": 0, "y": 0, "variant_id": "x"},
+                   {"id": "b", "x": 6, "y": 18},
+                   {"id": "c", "x": 20, "y": 0, "orientation": "mirror_x", "variant_id": "x"},
+                   {"id": "d", "x": 30, "y": 0}],
+        "axes": [{"id": "ax", "twice_position": 20}],
+    });
+    let typed = |problem: &Json| {
+        let show = |e: InputError| e.to_string();
+        Problem::from_json(&problem.to_string())
+            .map_err(show)
+            .unwrap()
+    };
+    let show = |e: InputError| e.to_string();
+    let plan_of = |plan: &Json| {
+        LayoutPlan::from_json(&plan.to_string())
+            .map_err(show)
+            .unwrap()
+    };
+    let judge_documents = |problem: &Json, placement: &Json| {
+        let placement = Placement::from_json(&placement.to_string())
+            .map_err(show)
+            .unwrap();
+        check(&typed(problem), &plan_of(&plan), &placement).map_err(show)
+    };
+    let place_error = |problem: &Json, plan: &Json| {
+        place(
+            &typed(problem),
+            &plan_of(plan),
+            &Options { seed: 0, moves: 10 },
+        )
+        .map_err(show)
+        .unwrap_err()
+    };
+    assert!(judge_documents(&base, &placed).unwrap().satisfied);
+
+    // (JSON pointer of the problem, its replacement, the error)
+    let far = 1_i64 << 40;
+    let problems = [
+        ("/blocks/0/variants/0/bbox/x1", json!(0),
+         "problem: blocks[0].variants[0].bbox: needs x0 < x1 and y0 < y1"),
+        ("/blocks/0/variants/0/bbox/y1", json!(far),
+         "problem: blocks[0].variants[0].bbox.y1: 1099511627776 is outside -1073741824..=1073741824"),
+        ("/blocks/0/variants/0/pins", json!([{"name": "g", "x": 1, "y": far}]),
+         "problem: blocks[0].variants[0].pins[0].y: 1099511627776 is outside -1073741824..=1073741824"),
+        ("/blocks/0/variants/1/pins", json!([{"name": "g", "x": 1, "y": 1}, {"name": "g", "x": 2, "y": 2}]),
+         "problem: blocks[0].variants[1].pins[1].name: duplicate \"g\""),
+        ("/blocks/0/variants/0/variant_id", json!(""),
+         "problem: blocks[0].variants[0].variant_id: must not be empty"),
+        ("/blocks/0/variants/1/variant_id", json!("x"),
+         "problem: blocks[0].variants[1].variant_id: duplicate \"x\""),
+        ("/blocks/0/variants/0/params", json!(7),
+         "problem: blocks[0].variants[0].params: must be an object"),
+        ("/blocks/0/bbox", json!({"x0": 0, "y0": 0, "x1": 9, "y1": 9}),
+         "problem: blocks[0].bbox: is not allowed with variants; each variant has its own"),
+        ("/blocks/0/pins", json!([{"name": "g", "x": 0, "y": 0}]),
+         "problem: blocks[0].pins: belong to the variants of a block that has them"),
+        ("/blocks/3", json!({"id": "d"}),
+         "problem: blocks[3]: needs bbox, or a nonempty variants"),
+        ("/blocks/3", json!({"id": "d", "variants": []}),
+         "problem: blocks[3]: needs bbox, or a nonempty variants"),
+    ];
+    for (pointer, replacement, expected) in problems {
+        let mut problem = base.clone();
+        set(&mut problem, pointer, replacement);
+        assert_eq!(
+            judge_documents(&problem, &placed).unwrap_err(),
+            expected,
+            "{pointer}"
+        );
+    }
+
+    // A pair is both rigid or both of variants, with the same ids to share.
+    let pair = |blocks: [Json; 2]| {
+        json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": blocks,
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "pairs": [{"a": "a", "b": "b"}]}],
+        })
+    };
+    let plan = layout_plan(&["a", "b"]);
+    let mixed = pair([varied("a", &shapes), block("b", 10, 8)]);
+    assert_eq!(
+        place_error(&mixed, &plan),
+        "problem: symmetry_axes[0].pairs[0]: \"a\" and \"b\" are both rigid or both have variants"
+    );
+    let apart = pair([varied("a", &shapes), varied("b", &[("x", 10, 8)])]);
+    assert_eq!(
+        place_error(&apart, &plan),
+        "problem: symmetry_axes[0].pairs[0].b: has no variant \"y\", which \"a\" offers"
+    );
+    let extra = pair([
+        varied("a", &[("x", 10, 8)]),
+        varied("b", &[("x", 10, 8), ("z", 10, 8)]),
+    ]);
+    assert_eq!(
+        place_error(&extra, &plan),
+        "problem: symmetry_axes[0].pairs[0].a: has no variant \"z\", which \"b\" offers"
+    );
+
+    // A net names a pin, so every variant of the block offers it.
+    let plan = layout_plan(&["a", "b", "c", "d"]);
+    let mut problem = base.clone();
+    let net =
+        json!([{"name": "n", "pins": [{"block": "a", "pin": "g"}, {"block": "c", "pin": "g"}]}]);
+    problem["nets"] = net.clone();
+    assert_eq!(
+        place_error(&problem, &plan),
+        "problem: nets[0].pins[0].pin: block \"a\" has no pin \"g\" in variant \"x\""
+    );
+    for block in [0, 2] {
+        problem["blocks"][block]["variants"][0]["pins"] = json!([{"name": "g", "x": 1, "y": 1}]);
+    }
+    assert_eq!(
+        place_error(&problem, &plan),
+        "problem: nets[0].pins[0].pin: block \"a\" has no pin \"g\" in variant \"y\""
+    );
+
+    // (JSON pointer of the placement, its replacement, the error)
+    let selections = [
+        (
+            "/blocks/0/variant_id",
+            json!("nope"),
+            "placement: blocks[0].variant_id: block \"a\" has no variant \"nope\"",
+        ),
+        (
+            "/blocks/3/variant_id",
+            json!("x"),
+            "placement: blocks[3].variant_id: block \"d\" has no variants",
+        ),
+    ];
+    for (pointer, replacement, expected) in selections {
+        let mut placement = placed.clone();
+        set(&mut placement, pointer, replacement);
+        assert_eq!(
+            judge_documents(&base, &placement).unwrap_err(),
+            expected,
+            "{pointer}"
+        );
+    }
+    // An explicit null is not an omitted selection.
+    let mut null = placed.clone();
+    set(&mut null, "/blocks/0/variant_id", json!(null));
+    let error = Placement::from_json(&null.to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("placement: blocks[0].variant_id: invalid type: null, expected a string"),
+        "{error}"
+    );
+    let mut silent = placed.clone();
+    silent["blocks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("variant_id");
+    assert_eq!(
+        judge_documents(&base, &silent).unwrap_err(),
+        "placement: blocks[0].variant_id: block \"a\" needs a variant_id"
+    );
+}
+
+// ---- The exact search against an independent enumeration of its domain ----
+
+#[derive(Clone)]
+struct RefShape {
+    bbox: Rect,
+    pins: BTreeMap<String, Pair>,
+    variant: Option<String>,
+}
+
+impl RefShape {
+    fn size(&self) -> Pair {
+        (self.bbox.2 - self.bbox.0, self.bbox.3 - self.bbox.1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefItem {
+    Block(usize),
+    Island(usize),
+}
+
+struct RefIsland {
+    vertical: bool,
+    pairs: Vec<(usize, usize)>,
+    selfs: Vec<usize>,
+}
+
+/// The documented search domain, written from `docs/formats.md` and sharing
+/// no code with the placer. Every variant choice with every sequence pair
+/// is packed by the longest-chain rule, judged by the checker and ranked by
+/// the documented objective; the first placement of the least objective wins.
+struct Domain {
+    problem: Problem,
+    plan: LayoutPlan,
+    document: Json,
+    ids: Vec<String>,
+    /// Each block's shapes; a pair's two lists run in parallel over the
+    /// shapes both offer at one size.
+    shapes: Vec<Vec<RefShape>>,
+    islands: Vec<RefIsland>,
+    items: Vec<RefItem>,
+    min_spacing: i64,
+    spacings: BTreeMap<(usize, usize), i64>,
+    groups: Vec<Vec<usize>>,
+    nets: Vec<Vec<(usize, String)>>,
+    /// Weight of one unit of wirelength: the mean extent of every shape.
+    wire_weight: i128,
+    best: Option<(i128, Placement)>,
+}
+
+/// Every ordering of `0..n`, as a dictionary lists them.
+fn orderings(n: usize) -> Vec<Vec<usize>> {
+    fn extend(prefix: &[usize], left: &[usize], out: &mut Vec<Vec<usize>>) {
+        if left.is_empty() {
+            out.push(prefix.to_vec());
+            return;
+        }
+        for (i, &first) in left.iter().enumerate() {
+            let mut prefix = prefix.to_vec();
+            prefix.push(first);
+            let mut left = left.to_vec();
+            left.remove(i);
+            extend(&prefix, &left, out);
+        }
+    }
+    let mut out = Vec::new();
+    extend(&[], &(0..n).collect::<Vec<_>>(), &mut out);
+    out
+}
+
+/// Counts the indices up through their lengths, the last one fastest; false
+/// once they have all wrapped around.
+fn advance(index: &mut [usize], lengths: &[usize]) -> bool {
+    for (i, &len) in index.iter_mut().zip(lengths).rev() {
+        if *i + 1 < len {
+            *i += 1;
+            return true;
+        }
+        *i = 0;
+    }
+    false
+}
+
+/// A local point, oriented about the origin.
+fn spun(point: Pair, facing: Orientation) -> Pair {
+    match facing {
+        Orientation::None => point,
+        Orientation::MirrorX => (-point.0, point.1),
+        Orientation::MirrorY => (point.0, -point.1),
+        Orientation::Rotate180 => (-point.0, -point.1),
+    }
+}
+
+impl Domain {
+    fn new(problem: &Json, plan: &Json) -> Self {
+        let show = |e: InputError| e.to_string();
+        let typed = Problem::from_json(&problem.to_string())
+            .map_err(show)
+            .unwrap();
+        let typed_plan = LayoutPlan::from_json(&plan.to_string())
+            .map_err(show)
+            .unwrap();
+        let blocks = problem["blocks"].as_array().unwrap();
+        let ids: Vec<String> = blocks
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_owned())
+            .collect();
+        let of = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        let coordinate = |shape: &Json, field: &str| shape["bbox"][field].as_i64().unwrap();
+        let read = |shape: &Json| RefShape {
+            bbox: (
+                coordinate(shape, "x0"),
+                coordinate(shape, "y0"),
+                coordinate(shape, "x1"),
+                coordinate(shape, "y1"),
+            ),
+            pins: shape["pins"]
+                .as_array()
+                .map(|pins| {
+                    pins.iter()
+                        .map(|p| {
+                            (
+                                p["name"].as_str().unwrap().to_owned(),
+                                (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            variant: shape["variant_id"].as_str().map(str::to_owned),
+        };
+        let has_variants = |b: usize| {
+            blocks[b]["variants"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        };
+        let mut shapes: Vec<Vec<RefShape>> = (0..ids.len())
+            .map(|b| {
+                if has_variants(b) {
+                    blocks[b]["variants"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(read)
+                        .collect()
+                } else {
+                    vec![read(&blocks[b])]
+                }
+            })
+            .collect();
+        let axes = problem["symmetry_axes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut islands = Vec::new();
+        let mut paired = vec![false; ids.len()];
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for axis in &axes {
+            let pairs: Vec<(usize, usize)> = axis["pairs"]
+                .as_array()
+                .map(|ps| {
+                    ps.iter()
+                        .map(|p| (of(p["a"].as_str().unwrap()), of(p["b"].as_str().unwrap())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selfs: Vec<usize> = axis["self_symmetric"]
+                .as_array()
+                .map(|ss| ss.iter().map(|s| of(s.as_str().unwrap())).collect())
+                .unwrap_or_default();
+            for &(a, b) in &pairs {
+                // Only a shape both offer at one size can mirror: keep those,
+                // in the order of the first block's.
+                let kept: Vec<(RefShape, RefShape)> = shapes[a]
+                    .iter()
+                    .filter_map(|mine| {
+                        let yours = shapes[b].iter().find(|yours| {
+                            yours.variant == mine.variant && yours.size() == mine.size()
+                        })?;
+                        Some((mine.clone(), yours.clone()))
+                    })
+                    .collect();
+                let (mine, yours): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+                shapes[a] = mine;
+                shapes[b] = yours;
+                if has_variants(a) {
+                    groups.push(vec![a, b]);
+                }
+                paired[a] = true;
+                paired[b] = true;
+            }
+            islands.push(RefIsland {
+                vertical: axis["axis"] == "vertical",
+                pairs,
+                selfs,
+            });
+        }
+        for (b, &paired) in paired.iter().enumerate() {
+            if has_variants(b) && !paired {
+                groups.push(vec![b]);
+            }
+        }
+        let in_island = |b: usize| {
+            islands.iter().any(|island| {
+                island.selfs.contains(&b) || island.pairs.iter().any(|&(a, c)| a == b || c == b)
+            })
+        };
+        let items: Vec<RefItem> = (0..ids.len())
+            .filter(|&b| !in_island(b))
+            .map(RefItem::Block)
+            .chain((0..islands.len()).map(RefItem::Island))
+            .collect();
+        let min_spacing = problem["min_spacing"].as_i64().unwrap_or(0);
+        let spacings = problem["spacings"]
+            .as_array()
+            .map(|ss| {
+                ss.iter()
+                    .map(|s| {
+                        let a = of(s["a"].as_str().unwrap());
+                        let b = of(s["b"].as_str().unwrap());
+                        ((a.min(b), a.max(b)), s["min"].as_i64().unwrap())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let nets = problem["nets"]
+            .as_array()
+            .map(|ns| {
+                ns.iter()
+                    .map(|net| {
+                        net["pins"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|p| {
+                                (
+                                    of(p["block"].as_str().unwrap()),
+                                    p["pin"].as_str().unwrap().to_owned(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extents: i128 = shapes
+            .iter()
+            .flatten()
+            .map(|s| (s.size().0 + s.size().1) as i128)
+            .sum();
+        let count: i128 = shapes.iter().map(|s| s.len() as i128).sum();
+        Domain {
+            problem: typed,
+            plan: typed_plan,
+            document: problem.clone(),
+            ids,
+            shapes,
+            islands,
+            items,
+            min_spacing,
+            spacings,
+            groups,
+            nets,
+            wire_weight: (extents / (2 * count)).max(1),
+            best: None,
+        }
+    }
+
+    /// The least objective over the legal candidates, with the first
+    /// placement that has it; none when no candidate is legal.
+    fn search(mut self) -> Option<(i128, Placement)> {
+        let lengths: Vec<usize> =
+            [self.items.len(); 2]
+                .into_iter()
+                .chain(self.islands.iter().flat_map(|island| {
+                    [island.pairs.len() + island.selfs.len(), island.pairs.len()]
+                }))
+                .collect();
+        let tables: Vec<Vec<Vec<usize>>> = lengths.iter().map(|&n| orderings(n)).collect();
+        let sizes: Vec<usize> = tables.iter().map(Vec::len).collect();
+        let counts: Vec<usize> = self
+            .groups
+            .iter()
+            .map(|g| self.shapes[g[0]].len())
+            .collect();
+        let mut choice = vec![0; counts.len()];
+        loop {
+            let mut index = vec![0; tables.len()];
+            loop {
+                let picked: Vec<&[usize]> = tables
+                    .iter()
+                    .zip(&index)
+                    .map(|(table, &i)| table[i].as_slice())
+                    .collect();
+                let (placement, objective) = self.candidate(&choice, &picked);
+                // Only a candidate that would win needs the checker's verdict.
+                let wins = self.best.as_ref().is_none_or(|(o, _)| objective < *o);
+                if wins
+                    && check(&self.problem, &self.plan, &placement)
+                        .unwrap()
+                        .satisfied
+                {
+                    self.best = Some((objective, placement));
+                }
+                if !advance(&mut index, &sizes) {
+                    break;
+                }
+            }
+            if !advance(&mut choice, &counts) {
+                break;
+            }
+        }
+        self.best
+    }
+
+    /// Packs one candidate of the domain by the longest-chain rule and
+    /// measures it: the placement, and `area + w * wirelength`.
+    fn candidate(&self, choice: &[usize], picked: &[&[usize]]) -> (Placement, i128) {
+        let n = self.ids.len();
+        let mut selected = vec![0; n];
+        for (group, &c) in self.groups.iter().zip(choice) {
+            for &b in group {
+                selected[b] = c;
+            }
+        }
+        let shape = |b: usize| &self.shapes[b][selected[b]];
+        let pair_gap = |a: usize, b: usize| {
+            self.spacings
+                .get(&(a.min(b), a.max(b)))
+                .copied()
+                .unwrap_or(self.min_spacing)
+        };
+
+        // The half of each island on one side of its axis, in doubled units
+        // across the axis: the pair items come first, then the centred ones.
+        let halves: Vec<(Vec<i64>, Vec<i64>, i64, i64)> = self
+            .islands
+            .iter()
+            .enumerate()
+            .map(|(k, island)| {
+                let (across, rank) = (picked[2 + 2 * k], picked[3 + 2 * k]);
+                let pairs = island.pairs.len();
+                let count = pairs + island.selfs.len();
+                let extent = |item: usize| {
+                    let (w, h) = if item < pairs {
+                        shape(island.pairs[item].0).size()
+                    } else {
+                        shape(island.selfs[item - pairs]).size()
+                    };
+                    match (island.vertical, item < pairs) {
+                        (true, true) => (2 * w, h),
+                        (true, false) => (w, h),
+                        (false, true) => (2 * h, w),
+                        (false, false) => (h, w),
+                    }
+                };
+                let sizes: Vec<Pair> = (0..count).map(extent).collect();
+                let members: Vec<usize> = island
+                    .pairs
+                    .iter()
+                    .flat_map(|&(a, b)| [a, b])
+                    .chain(island.selfs.iter().copied())
+                    .collect();
+                // Members that are not a pair keep the largest of their spacings.
+                let mut outer = 0;
+                for (i, &a) in members.iter().enumerate() {
+                    for &b in &members[i + 1..] {
+                        if !island.pairs.contains(&(a, b)) && !island.pairs.contains(&(b, a)) {
+                            outer = outer.max(pair_gap(a, b));
+                        }
+                    }
+                }
+                let base: Vec<i64> = island
+                    .pairs
+                    .iter()
+                    .map(|&(a, b)| {
+                        pair_gap(a, b).max(if island.selfs.is_empty() {
+                            outer
+                        } else {
+                            2 * outer
+                        })
+                    })
+                    .chain(vec![0; island.selfs.len()])
+                    .collect();
+                // The second sequence: what follows a centred block in the
+                // first comes before it, and the pair items in between keep
+                // the order of their ranks.
+                let mut second: Vec<usize> = Vec::new();
+                let mut between: Vec<usize> = Vec::new();
+                for &item in across.iter().rev() {
+                    if item < pairs {
+                        between.push(item);
+                    } else {
+                        between.sort_by_key(|&i| rank[i]);
+                        second.append(&mut between);
+                        second.push(item);
+                    }
+                }
+                between.sort_by_key(|&i| rank[i]);
+                second.append(&mut between);
+                let row = |item: usize| second.iter().position(|&i| i == item).unwrap();
+                // Items are pushed toward the axis: one that precedes
+                // another in both sequences lies farther out than it.
+                let mut near = base;
+                let mut along = vec![0; count];
+                for position in (0..count).rev() {
+                    let i = across[position];
+                    for &j in &across[position + 1..] {
+                        if row(j) > row(i) {
+                            near[i] = near[i].max(near[j] + sizes[j].0 + 2 * outer);
+                        }
+                    }
+                }
+                for position in 0..count {
+                    let j = across[position];
+                    for &i in &across[..position] {
+                        if row(i) > row(j) {
+                            along[j] = along[j].max(along[i] + sizes[i].1 + outer);
+                        }
+                    }
+                }
+                let mut width = (0..count).map(|i| near[i] + sizes[i].0).max().unwrap_or(0);
+                let length = (0..count).map(|i| along[i] + sizes[i].1).max().unwrap_or(0);
+                // A centred block fixes the parity of the axis position.
+                let parity = island.selfs.first().map_or(width, |&s| {
+                    let (w, h) = shape(s).size();
+                    if island.vertical {
+                        w
+                    } else {
+                        h
+                    }
+                }) % 2;
+                for near_item in &mut near[..pairs] {
+                    *near_item += (*near_item + parity) % 2;
+                }
+                width += (width + parity) % 2;
+                (near, along, width, length)
+            })
+            .collect();
+
+        // The floorplan of blocks and islands.
+        let item_size = |item: RefItem| match item {
+            RefItem::Block(b) => shape(b).size(),
+            RefItem::Island(k) => {
+                let (_, _, width, length) = halves[k];
+                if self.islands[k].vertical {
+                    (width, length)
+                } else {
+                    (length, width)
+                }
+            }
+        };
+        let item_gap = |i: RefItem, j: RefItem| {
+            let members = |item: RefItem| -> Vec<usize> {
+                match item {
+                    RefItem::Block(b) => vec![b],
+                    RefItem::Island(k) => {
+                        let island = &self.islands[k];
+                        island
+                            .pairs
+                            .iter()
+                            .flat_map(|&(a, b)| [a, b])
+                            .chain(island.selfs.iter().copied())
+                            .collect()
+                    }
+                }
+            };
+            match (i, j) {
+                (RefItem::Block(a), RefItem::Block(b)) => pair_gap(a, b),
+                _ => members(i)
+                    .into_iter()
+                    .flat_map(|a| members(j).into_iter().map(move |b| (a, b)))
+                    .map(|(a, b)| pair_gap(a, b))
+                    .max()
+                    .unwrap_or(0),
+            }
+        };
+        let (first, second) = (picked[0], picked[1]);
+        let column = |item: usize| second.iter().position(|&i| i == item).unwrap();
+        let mut at = vec![(0i64, 0i64); self.items.len()];
+        for (position, &j) in first.iter().enumerate() {
+            let (mut left, mut below) = (0, 0);
+            for &i in &first[..position] {
+                let (w, h) = item_size(self.items[i]);
+                if column(i) < column(j) {
+                    left = left.max(at[i].0 + w + item_gap(self.items[i], self.items[j]));
+                } else {
+                    below = below.max(at[i].1 + h + item_gap(self.items[i], self.items[j]));
+                }
+            }
+            at[j] = (left, below);
+        }
+
+        // Where every block goes.
+        let mut origin = vec![(0i64, 0i64); n];
+        let mut facing = vec![Orientation::None; n];
+        let mut twice = vec![0i64; self.islands.len()];
+        for (k, island) in self.islands.iter().enumerate() {
+            let item = self
+                .items
+                .iter()
+                .position(|item| *item == RefItem::Island(k))
+                .unwrap();
+            let (px, py) = at[item];
+            let (near, along, width) = (&halves[k].0, &halves[k].1, halves[k].2);
+            let t = if island.vertical { 2 * px } else { 2 * py } + width;
+            twice[k] = t;
+            for (i, &(a, b)) in island.pairs.iter().enumerate() {
+                let (w, h) = shape(a).size();
+                if island.vertical {
+                    let x0 = (t - near[i] - 2 * w) / 2;
+                    origin[a] = (x0 - shape(a).bbox.0, py + along[i] - shape(a).bbox.1);
+                    origin[b] = (
+                        t - (x0 + w) + shape(b).bbox.2,
+                        py + along[i] - shape(b).bbox.1,
+                    );
+                    facing[b] = Orientation::MirrorX;
+                } else {
+                    let y0 = (t - near[i] - 2 * h) / 2;
+                    origin[a] = (px + along[i] - shape(a).bbox.0, y0 - shape(a).bbox.1);
+                    origin[b] = (
+                        px + along[i] - shape(b).bbox.0,
+                        t - (y0 + h) + shape(b).bbox.3,
+                    );
+                    facing[b] = Orientation::MirrorY;
+                }
+            }
+            for (s, &b) in island.selfs.iter().enumerate() {
+                let (w, h) = shape(b).size();
+                let ahead = along[island.pairs.len() + s];
+                if island.vertical {
+                    let x0 = (t - w) / 2;
+                    origin[b] = (x0 - shape(b).bbox.0, py + ahead - shape(b).bbox.1);
+                } else {
+                    let y0 = (t - h) / 2;
+                    origin[b] = (px + ahead - shape(b).bbox.0, y0 - shape(b).bbox.1);
+                }
+            }
+        }
+        for (item, &place) in self.items.iter().zip(&at) {
+            if let &RefItem::Block(b) = item {
+                origin[b] = (place.0 - shape(b).bbox.0, place.1 - shape(b).bbox.1);
+            }
+        }
+
+        let rect = |b: usize| {
+            let (x0, y0) = spun((shape(b).bbox.0, shape(b).bbox.1), facing[b]);
+            let (x1, y1) = spun((shape(b).bbox.2, shape(b).bbox.3), facing[b]);
+            let (dx, dy) = origin[b];
+            (
+                x0.min(x1) + dx,
+                y0.min(y1) + dy,
+                x0.max(x1) + dx,
+                y0.max(y1) + dy,
+            )
+        };
+        let bounds = (0..n)
+            .map(rect)
+            .fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |b, r| {
+                (b.0.min(r.0), b.1.min(r.1), b.2.max(r.2), b.3.max(r.3))
+            });
+        // The lower-left corner of everything goes to the outline's, or to
+        // the origin.
+        let (dx, dy) = match self.document["outline"].as_object() {
+            Some(outline) => (
+                outline["x0"].as_i64().unwrap() - bounds.0,
+                outline["y0"].as_i64().unwrap() - bounds.1,
+            ),
+            None => (-bounds.0, -bounds.1),
+        };
+        let placement = Placement {
+            schema: analog_pcell::PLACEMENT_SCHEMA.to_owned(),
+            dbu_nm: self.document["dbu_nm"].as_i64().unwrap(),
+            blocks: (0..n)
+                .map(|b| analog_pcell::PlacedBlock {
+                    id: self.ids[b].clone(),
+                    x: origin[b].0 + dx,
+                    y: origin[b].1 + dy,
+                    orientation: facing[b],
+                    variant_id: shape(b).variant.clone(),
+                })
+                .collect(),
+            axes: self
+                .islands
+                .iter()
+                .enumerate()
+                .map(|(k, island)| analog_pcell::AxisPosition {
+                    id: self.document["symmetry_axes"][k]["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    twice_position: twice[k] + if island.vertical { 2 * dx } else { 2 * dy },
+                })
+                .collect(),
+        };
+        let area = (bounds.2 - bounds.0) * (bounds.3 - bounds.1);
+        let hpwl: i128 = self
+            .nets
+            .iter()
+            .map(|net| {
+                let points: Vec<Pair> = net
+                    .iter()
+                    .map(|&(b, ref name)| {
+                        let (x, y) = spun(shape(b).pins[name], facing[b]);
+                        (x + origin[b].0 + dx, y + origin[b].1 + dy)
+                    })
+                    .collect();
+                let span = |pick: fn(Pair) -> i64| -> i64 {
+                    let values: Vec<i64> = points.iter().map(|&p| pick(p)).collect();
+                    values.iter().max().unwrap() - values.iter().min().unwrap()
+                };
+                i128::from(span(|p| p.0) + span(|p| p.1))
+            })
+            .sum();
+        (placement, i128::from(area) + self.wire_weight * hpwl)
+    }
+}
+
+/// The placer's exact result is the enumeration's: the same placement, as
+/// the first candidate of the least objective, or no legal candidate on
+/// either side.
+fn matches_enumeration(name: &str, problem: &Json, plan: &Json) {
+    let report = solve(problem, plan, 7, 20_000);
+    let reference = Domain::new(problem, plan).search();
+    match (&report.outcome, reference) {
+        (Outcome::Placed { placement, .. }, Some((_, expected))) => {
+            assert_eq!(report.moves_used, 0, "{name}: moves");
+            assert_eq!(placement, &expected, "{name}: placement");
+        }
+        (Outcome::Exhausted { .. }, None) => {}
+        (got, expected) => panic!("{name}: {got:?} against {expected:?}"),
+    }
+}
+
+/// The block with these pins on every shape it may take.
+fn pinned(mut block: Json, pins: Json) -> Json {
+    match block.get_mut("variants").and_then(Json::as_array_mut) {
+        Some(variants) => variants.iter_mut().for_each(|v| v["pins"] = pins.clone()),
+        None => block["pins"] = pins,
+    }
+    block
+}
+
+#[test]
+fn the_exact_search_matches_an_independent_enumeration_of_its_domain() {
+    // Three blocks of two shapes each.
+    let (problem, plan) = problem_of(
+        vec![
+            varied("a", &[("square", 10, 10), ("long", 20, 5)]),
+            varied("b", &[("tall", 5, 20), ("square", 10, 10)]),
+            varied("c", &[("flat", 16, 4), ("box", 8, 8)]),
+        ],
+        json!({}),
+    );
+    matches_enumeration("three blocks", &problem, &plan);
+    let report = solve(&problem, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    audited(&problem, &plan, placement, &metrics);
+
+    // A matched pair whose members list their shapes in different orders,
+    // two centred blocks that share only an odd extent, two more blocks of
+    // shapes and a rigid one, joined by two nets.
+    let plan = layout_plan(&["p", "q", "s", "w", "r", "t", "u"]);
+    let gate = json!([{"name": "g", "x": 1, "y": 1}]);
+    let drain = json!([{"name": "d", "x": 0, "y": 0}]);
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [
+            pinned(varied("p", &[("tall", 6, 12), ("wide", 12, 6)]), gate.clone()),
+            pinned(varied("q", &[("wide", 12, 6), ("tall", 6, 12)]), gate.clone()),
+            varied("s", &[("even", 8, 6), ("odd", 9, 6)]),
+            varied("w", &[("odd", 5, 7)]),
+            pinned(varied("r", &[("sq", 5, 5), ("flat", 9, 3)]), drain.clone()),
+            pinned(varied("t", &[("bar", 3, 9), ("sq", 5, 5)]), drain.clone()),
+            pinned(block("u", 12, 7), json!([{"name": "g", "x": 0, "y": 3}, {"name": "d", "x": 12, "y": 3}])),
+        ],
+        "min_spacing": 3,
+        "spacings": [{"a": "p", "b": "q", "min": 4}],
+        "symmetry_axes": [{"id": "ax", "axis": "vertical",
+                           "pairs": [{"a": "p", "b": "q"}], "self_symmetric": ["s", "w"]}],
+        "nets": [{"name": "gate", "pins": [{"block": "u", "pin": "g"}, {"block": "p", "pin": "g"}]},
+                 {"name": "drain", "pins": [{"block": "r", "pin": "d"}, {"block": "u", "pin": "d"}, {"block": "t", "pin": "d"}]}],
+    });
+    matches_enumeration("a pair, two centred blocks and nets", &problem, &plan);
+    let report = solve(&problem, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    audited(&problem, &plan, placement, &metrics);
+    // The axis can only be exact for both centred blocks on a half unit.
+    assert_eq!(
+        selected_ids(&problem, placement),
+        [
+            ("p", Some("tall")),
+            ("q", Some("tall")),
+            ("s", Some("odd")),
+            ("w", Some("odd")),
+            ("r", Some("sq")),
+            ("t", Some("sq")),
+            ("u", None),
+        ]
+    );
+    assert_eq!(placement.axes[0].twice_position % 2, 1);
+
+    // Five blocks, of two to four shapes; then four blocks of two to four
+    // shapes that must also clear a keep-out inside an outline.
+    let (five, plan) = problem_of(
+        vec![
+            varied(
+                "a",
+                &[("v0", 10, 10), ("v1", 6, 12), ("v2", 12, 6), ("v3", 8, 9)],
+            ),
+            varied("b", &[("tall", 5, 14), ("flat", 14, 5)]),
+            block("c", 7, 7),
+            block("d", 10, 10),
+            block("e", 6, 8),
+        ],
+        json!({"min_spacing": 2}),
+    );
+    matches_enumeration("five blocks", &five, &plan);
+    let report = solve(&five, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    audited(&five, &plan, placement, &metrics);
+
+    let shapes: Vec<(&str, i64, i64)> = vec![("a", 9, 6), ("b", 5, 11), ("c", 11, 5), ("d", 7, 7)];
+    let (outlined, plan) = problem_of(
+        vec![
+            varied("a", &shapes),
+            varied("b", &shapes),
+            varied("c", &shapes[..2]),
+            varied("d", &shapes[2..]),
+        ],
+        json!({
+            "outline": {"x0": 0, "y0": 0, "x1": 34, "y1": 30},
+            "keep_outs": [{"id": "pad", "rect": {"x0": 14, "y0": 0, "x1": 20, "y1": 6}}],
+        }),
+    );
+    matches_enumeration("four blocks in an outline", &outlined, &plan);
+    let report = solve(&outlined, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    audited(&outlined, &plan, placement, &metrics);
+}
+
+#[test]
+fn the_first_shapes_may_be_unpackable_while_others_fit() {
+    // `big` and `wide`, the first shapes, cannot lie with the rigid block in
+    // the outline; `small` and `tiny` can.
+    let (problem, plan) = problem_of(
+        vec![
+            varied("a", &[("big", 10, 10), ("small", 4, 4)]),
+            block("b", 6, 6),
+            varied("c", &[("wide", 12, 8), ("tiny", 2, 2)]),
+        ],
+        json!({"min_spacing": 0, "outline": {"x0": 0, "y0": 0, "x1": 12, "y1": 12}}),
+    );
+    matches_enumeration("unpackable first shapes", &problem, &plan);
+    let report = solve(&problem, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    assert_eq!(
+        selected_ids(&problem, placement),
+        [("a", Some("small")), ("b", None), ("c", Some("tiny"))]
+    );
+    assert_eq!(metrics.area, 60);
+    audited(&problem, &plan, placement, &metrics);
+
+    // A budget cannot help what no candidate satisfies: the enumeration
+    // finds no legal candidate either, and the outcome is the exhausted one.
+    let (problem, plan) = problem_of(
+        vec![varied("a", &[("square", 10, 10)]), block("b", 5, 5)],
+        json!({"outline": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}}),
+    );
+    assert!(Domain::new(&problem, &plan).search().is_none());
+    let report = solve(&problem, &plan, 7, 20_000);
+    assert_eq!(report.moves_used, 0);
+    assert_eq!(
+        report.outcome,
+        Outcome::Exhausted {
+            broken: vec![Kind::Outline]
+        }
+    );
+}
+
+/// The OTA-style baseline of the issue: a mirrored pair and a centred tail on
+/// one axis, as rigid 10 x 8 and 8 x 10 boxes.
+fn rigid_ota() -> (Json, Json) {
+    problem_of(
+        vec![
+            block("left", 10, 8),
+            block("right", 10, 8),
+            block("tail", 8, 10),
+        ],
+        json!({
+            "min_spacing": 0,
+            "symmetry_axes": [{"id": "diff", "axis": "vertical",
+                               "pairs": [{"a": "left", "b": "right"}], "self_symmetric": ["tail"]}],
+        }),
+    )
+}
+
+#[test]
+fn a_flat_tail_and_a_short_pair_beat_the_rigid_baseline() {
+    // The report is pinned, and repeats: the exact search makes no moves.
+    let case = fixtures().join("place/variant/problem.json");
+    let first = place_command(case.to_str().unwrap(), &["--seed", "7", "--moves", "20000"]);
+    let again = place_command(case.to_str().unwrap(), &["--seed", "0", "--moves", "0"]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(first.stdout, read("place/variant/report.json").as_bytes());
+    let report: Json = serde_json::from_slice(&first.stdout).unwrap();
+    let budgetless: Json = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(report["moves_used"], 0);
+    assert_eq!(
+        report["outcome"]["placement"],
+        budgetless["outcome"]["placement"]
+    );
+
+    let (problem, plan) = (json_of("place/variant/problem.json"), json_of("plan.json"));
+    let report = solve(&problem, &plan, 7, 20_000);
+    let (placement, metrics) = varied_outcome(&report);
+    audited(&problem, &plan, placement, &metrics);
+    matches_enumeration("the pair and the tail", &problem, &plan);
+    assert_eq!(metrics.area, 240);
+    assert_eq!((metrics.dead.numerator, metrics.dead.denominator), (0, 1));
+    assert_eq!(
+        (metrics.packed.numerator, metrics.packed.denominator),
+        (1, 1)
+    );
+
+    // The same blocks as rigid boxes, enumerated under the same packing
+    // rules. Both boxes are centred on the axis, so they can only be
+    // stacked, which takes at least 20 x 18: the placer and the enumeration
+    // agree on 360. Even the weaker bound of the issue, 280, is clear of the
+    // variant placement.
+    let (rigid, rigid_plan) = rigid_ota();
+    let (objective, _) = Domain::new(&rigid, &rigid_plan).search().expect("legal");
+    assert_eq!(objective, 360);
+    let (_, rigid_area, _, rigid_dead_space) = placed(&solve(&rigid, &rigid_plan, 7, 20_000));
+    assert_eq!((rigid_area, rigid_dead_space), (360, 120));
+    assert!(
+        metrics.area < 280 && 280 <= objective,
+        "{} against {objective}",
+        metrics.area
+    );
+}
+
+#[test]
+fn the_proofs_over_variants_do_not_search() {
+    let plan = layout_plan(&["a", "b"]);
+    let pair = |a: &[(&str, i64, i64)], b: &[(&str, i64, i64)]| {
+        json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [varied("a", a), varied("b", b)],
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "pairs": [{"a": "a", "b": "b"}]}],
+        })
+    };
+    let size = Cause::PairSize {
+        axis: "ax".into(),
+        a: "a".into(),
+        b: "b".into(),
+    };
+    let report = solve(&pair(&[("x", 10, 8)], &[("x", 10, 9)]), &plan, 1, 5000);
+    assert_eq!(report.moves_used, 0);
+    assert_eq!(
+        report.outcome,
+        Outcome::Infeasible {
+            cause: size.clone()
+        }
+    );
+    // One shape of the pair has another size; the one they share is used.
+    let report = solve(
+        &pair(&[("x", 10, 9), ("y", 10, 8)], &[("x", 10, 8), ("y", 10, 8)]),
+        &plan,
+        1,
+        5000,
+    );
+    let (placement, ..) = varied_outcome(&report);
+    assert_eq!(
+        selected_ids(
+            &pair(&[("x", 10, 9), ("y", 10, 8)], &[("x", 10, 8), ("y", 10, 8)]),
+            placement
+        ),
+        [("a", Some("y")), ("b", Some("y"))]
+    );
+
+    let plan = layout_plan(&["s", "w"]);
+    let centred = |s: &[(&str, i64, i64)], w: &[(&str, i64, i64)]| {
+        json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [varied("s", s), varied("w", w)],
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "self_symmetric": ["s", "w"]}],
+        })
+    };
+    let apart = centred(&[("even", 8, 6)], &[("odd", 5, 7)]);
+    let report = solve(&apart, &plan, 1, 5000);
+    assert_eq!(report.moves_used, 0);
+    assert_eq!(
+        report.outcome,
+        Outcome::Infeasible {
+            cause: Cause::Parity { axis: "ax".into() }
+        }
+    );
+    // Only the odd shape of `s` goes with `w`, so both take an odd one.
+    let alike = centred(&[("even", 8, 6), ("odd", 9, 6)], &[("odd", 5, 7)]);
+    let report = solve(&alike, &plan, 1, 5000);
+    let (placement, ..) = varied_outcome(&report);
+    assert_eq!(
+        selected_ids(&alike, placement),
+        [("s", Some("odd")), ("w", Some("odd"))]
+    );
+    assert_eq!(placement.axes[0].twice_position % 2, 1);
+
+    let (problem, plan) = problem_of(
+        vec![
+            varied("a", &[("wide", 20, 5), ("tall", 5, 20)]),
+            block("b", 2, 2),
+        ],
+        json!({"outline": {"x0": 0, "y0": 0, "x1": 12, "y1": 12}}),
+    );
+    let report = solve(&problem, &plan, 1, 5000);
+    assert_eq!(report.moves_used, 0);
+    assert_eq!(
+        report.outcome,
+        Outcome::Infeasible {
+            cause: Cause::NoLegalPosition { block: "a".into() }
+        }
+    );
+}
+
+#[test]
+fn a_large_variant_domain_is_annealed_and_its_report_is_pinned() {
+    let case = fixtures().join("place/variant/seeded.json");
+    let first = place_command(case.to_str().unwrap(), &["--seed", "7", "--moves", "20000"]);
+    let second = place_command(case.to_str().unwrap(), &["--seed", "7", "--moves", "20000"]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(
+        String::from_utf8(first.stdout).unwrap(),
+        read("place/variant/seeded-report.json")
+    );
+
+    let problem = json_of("place/variant/seeded.json");
+    let plan = json_of("plan-seeded.json");
+    for seed in [0, 1, 2, 7] {
+        let report = solve(&problem, &plan, seed, 20_000);
+        // Seven items exceed the exact domain, so the moves were spent.
+        assert!(report.moves_used > 0, "{seed}");
+        assert!(report.moves_used <= 20_000);
+        let (placement, metrics) = varied_outcome(&report);
+        // The outline admits only the flat pair and the quad tail, which are
+        // not the first shapes: the seeded search changed them.
+        assert_eq!(
+            selected_ids(&problem, placement),
+            [
+                ("left", Some("flat")),
+                ("right", Some("flat")),
+                ("tail", Some("quad")),
+                ("a", None),
+                ("b", None),
+                ("c", None),
+                ("d", None),
+                ("e", None)
+            ],
+            "{seed}"
+        );
+        audited(&problem, &plan, placement, &metrics);
     }
 }

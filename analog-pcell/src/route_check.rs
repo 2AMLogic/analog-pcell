@@ -240,11 +240,11 @@ pub fn check_routes(
         .map(|(i, n)| (n.name.as_str(), i))
         .collect();
 
-    let boxes: Vec<Quad> = problem
-        .blocks
+    let boxes: Vec<Quad> = resolved
+        .shapes
         .iter()
         .zip(&resolved.placed)
-        .map(|(block, at)| placed(&block.bbox, at))
+        .map(|(shape, at)| placed(shape.bbox, at))
         .collect();
     let block_obstructs: Vec<Vec<usize>> = problem
         .blocks
@@ -259,12 +259,12 @@ pub fn check_routes(
                 .collect()
         })
         .collect();
-    let block_pins: Vec<Vec<(i64, i64, usize)>> = problem
-        .blocks
+    let block_pins: Vec<Vec<(i64, i64, usize)>> = resolved
+        .shapes
         .iter()
         .zip(&resolved.placed)
-        .map(|(block, at)| {
-            block
+        .map(|(shape, at)| {
+            shape
                 .pins
                 .iter()
                 .filter_map(|pin| {
@@ -280,7 +280,7 @@ pub fn check_routes(
     for (net, n) in problem.nets.iter().enumerate() {
         for p in &n.pins {
             let b = resolved.blocks[p.block.as_str()];
-            let pin = problem.blocks[b]
+            let pin = resolved.shapes[b]
                 .pins
                 .iter()
                 .find(|q| q.name == p.pin)

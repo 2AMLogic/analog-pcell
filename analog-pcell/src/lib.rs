@@ -56,8 +56,8 @@ pub use error::{Document, InputError};
 pub use model::{
     Alignment, Axis, AxisPosition, Block, DeviceGroup, Edge, KeepOut, Layer, LayoutPlan, Net,
     NetPair, NetPin, Orientation, Pair, Pin, PlacedBlock, Placement, Point, Problem,
-    ProximityGroup, Rect, Route, Routes, Routing, RoutingGrid, Segment, Spacing, SymmetryAxis, Via,
-    MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+    ProximityGroup, Rect, Route, Routes, Routing, RoutingGrid, Segment, Spacing, SymmetryAxis,
+    Variant, Via, MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
 pub use pattern::{
     measure, pattern, Device as PatternDevice, DeviceReport, Dummies, Fraction, Measurements,
@@ -65,7 +65,10 @@ pub use pattern::{
     Report as PatternReport, Rows as PatternRows, Search, DUMMY, EMPTY, MAX_CELLS, MAX_DEVICES,
     MAX_EXACT_STEPS, MAX_PAIRS, MAX_UNITS, PATTERN_REQUEST_SCHEMA, PATTERN_SCHEMA,
 };
-pub use place::{place, Cause, Options, Outcome, Report as PlaceReport, Status, PLACE_SCHEMA};
+pub use place::{
+    place, Cause, Options, Outcome, Report as PlaceReport, Status, MAX_EXACT_CANDIDATES,
+    PLACE_SCHEMA,
+};
 pub use route::{
     route, Asymmetry, Cause as RouteCause, Length, NetReport, Outcome as RouteOutcome, PairReport,
     Report as RouteReport, Status as RouteStatus, MAX_GRID_NODES, MAX_NOT_ROUTED, MAX_ROUTE_NETS,

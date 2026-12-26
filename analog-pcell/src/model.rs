@@ -54,17 +54,44 @@ json_object! {
 }
 
 json_object! {
-    /// The footprint of one layout-plan device group.
+    /// One caller-supplied shape of a block, among which a placement chooses.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Variant {
+        /// Unique within the block.
+        pub variant_id: String,
+        /// Bounding box in the block's local frame.
+        pub bbox: Rect,
+        /// Pin positions in the same frame.
+        #[serde(default)]
+        pub pins: Vec<Pin>,
+        /// The generator parameters that drew this shape. Metadata: it is
+        /// kept so that a caller can recover them from the selected `variant_id`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub params: Option<serde_json::Value>,
+    }
+}
+
+json_object! {
+    /// The footprint of one layout-plan device group: its own, or a list of
+    /// variants a placement selects from.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     #[serde(deny_unknown_fields)]
     pub struct Block {
         /// A `device_groups[].id` of the layout plan.
         pub id: String,
-        /// Bounding box in the block's local frame.
-        pub bbox: Rect,
+        /// Bounding box in the block's local frame. Present exactly when `variants` is empty.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub bbox: Option<Rect>,
         /// Pin positions.
         #[serde(default)]
         pub pins: Vec<Pin>,
+        /// Shapes the block may take instead of `bbox` and `pins`; empty for a rigid block.
+        #[serialize(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
+        pub variants: Vec<Variant>,
         /// Routing layers the block draws on, so no wire may cross its
         /// bounding box there. Needed for every block when the problem
         /// routes, as an empty list when it draws on neither; absent otherwise.
@@ -72,6 +99,16 @@ json_object! {
         #[serde(default, deserialize_with = "present")]
         pub obstructs: Option<Vec<String>>,
     }
+}
+
+/// The geometry a block takes in one placement: a rigid block's own, or
+/// that of its selected variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shape<'a> {
+    /// The bounding box, in the block's local frame.
+    pub bbox: &'a Rect,
+    /// The pins, in the same frame.
+    pub pins: &'a [Pin],
 }
 
 json_object! {
@@ -296,7 +333,8 @@ json_object! {
         pub dbu_nm: i64,
         /// Path of the layout plan, relative to this document.
         pub layout_plan: String,
-        /// One footprint per layout-plan device group.
+        /// One entry per layout-plan device group: a rigid footprint, or the
+        /// variants a placement selects from.
         pub blocks: Vec<Block>,
         /// Required gap between any two blocks.
         #[serde(default)]
@@ -360,6 +398,11 @@ json_object! {
         /// Orientation.
         #[serde(default)]
         pub orientation: Orientation,
+        /// The `variant_id` of the shape the block takes. Required for a
+        /// block with `variants`; an error on a rigid block.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub variant_id: Option<String>,
     }
 }
 

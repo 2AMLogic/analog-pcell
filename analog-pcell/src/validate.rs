@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Document, InputError};
 use crate::model::{
-    LayoutPlan, PlacedBlock, Placement, Problem, Rect, Routes, MAX_COORDINATE, PLACEMENT_SCHEMA,
-    PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+    Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Shape, MAX_COORDINATE,
+    PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
 use crate::route::{MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
@@ -15,11 +15,43 @@ pub(crate) struct Resolved<'a> {
     pub blocks: BTreeMap<&'a str, usize>,
     /// Placement of each block, in problem order.
     pub placed: Vec<&'a PlacedBlock>,
+    /// The geometry each block takes, in problem order.
+    pub shapes: Vec<Shape<'a>>,
     /// Doubled position of each axis, in problem order.
     pub axes: Vec<i64>,
 }
 
 type Result<T> = std::result::Result<T, InputError>;
+
+/// Every shape a block may take: its own when rigid, otherwise each of its
+/// variants, in `variants` order.
+fn shapes_of(block: &Block) -> impl Iterator<Item = (Rect, &[Pin])> {
+    let own = block.bbox.map(|bbox| (bbox, block.pins.as_slice()));
+    own.into_iter()
+        .chain(block.variants.iter().map(|v| (v.bbox, v.pins.as_slice())))
+}
+
+/// The JSON path of shape `s` of `blocks[i]`: the block's own fields when
+/// it is rigid, and the variant's otherwise.
+fn shape_path(i: usize, block: &Block, s: usize) -> String {
+    if block.variants.is_empty() {
+        format!("blocks[{i}]")
+    } else {
+        format!("blocks[{i}].variants[{s}]")
+    }
+}
+
+/// Every pin of every shape the block may take, with the JSON path of the pin.
+fn pins_of<'p>(i: usize, block: &'p Block) -> impl Iterator<Item = (String, &'p Pin)> + 'p {
+    shapes_of(block)
+        .enumerate()
+        .flat_map(move |(s, (_, pins))| {
+            let shape = shape_path(i, block, s);
+            pins.iter()
+                .enumerate()
+                .map(move |(j, pin)| (format!("{shape}.pins[{j}]"), pin))
+        })
+}
 
 /// Error builder bound to one document.
 #[derive(Clone, Copy)]
@@ -169,13 +201,43 @@ fn resolve_problem<'a>(
                 format!("unknown layout-plan device group \"{}\"", block.id),
             );
         }
-        doc.rect(&block.bbox, &format!("blocks[{i}].bbox"))?;
-        let mut pins = BTreeSet::new();
-        for (j, pin) in block.pins.iter().enumerate() {
-            let at = |field: &str| format!("blocks[{i}].pins[{j}].{field}");
-            doc.unique(&mut pins, &pin.name, || at("name"))?;
-            doc.coordinate(pin.x, || at("x"))?;
-            doc.coordinate(pin.y, || at("y"))?;
+        let rigid = block.variants.is_empty();
+        if rigid {
+            if block.bbox.is_none() {
+                return doc.fail(format!("blocks[{i}]"), "needs bbox, or a nonempty variants");
+            }
+        } else {
+            if block.bbox.is_some() {
+                return doc.fail(
+                    format!("blocks[{i}].bbox"),
+                    "is not allowed with variants; each variant has its own",
+                );
+            }
+            if !block.pins.is_empty() {
+                return doc.fail(
+                    format!("blocks[{i}].pins"),
+                    "belong to the variants of a block that has them",
+                );
+            }
+            let mut variant_ids = BTreeSet::new();
+            for (s, variant) in block.variants.iter().enumerate() {
+                let at = |field: &str| format!("blocks[{i}].variants[{s}].{field}");
+                doc.unique(&mut variant_ids, &variant.variant_id, || at("variant_id"))?;
+                if variant.params.as_ref().is_some_and(|p| !p.is_object()) {
+                    return doc.fail(at("params"), "must be an object");
+                }
+            }
+        }
+        for (s, (bbox, pins)) in shapes_of(block).enumerate() {
+            let shape = shape_path(i, block, s);
+            doc.rect(&bbox, &format!("{shape}.bbox"))?;
+            let mut names = BTreeSet::new();
+            for (j, pin) in pins.iter().enumerate() {
+                let at = |field: &str| format!("{shape}.pins[{j}].{field}");
+                doc.unique(&mut names, &pin.name, || at("name"))?;
+                doc.coordinate(pin.x, || at("x"))?;
+                doc.coordinate(pin.y, || at("y"))?;
+            }
         }
         blocks.insert(block.id.as_str(), i);
     }
@@ -208,10 +270,44 @@ fn resolve_problem<'a>(
         }
         let mut used = BTreeSet::new();
         for (j, pair) in axis.pairs.iter().enumerate() {
+            let at = |field: &str| format!("symmetry_axes[{i}].pairs[{j}].{field}");
             for (field, id) in [("a", &pair.a), ("b", &pair.b)] {
-                let at = || format!("symmetry_axes[{i}].pairs[{j}].{field}");
-                doc.block(&blocks, id, at)?;
-                doc.unique(&mut used, id, at)?;
+                doc.block(&blocks, id, || at(field))?;
+                doc.unique(&mut used, id, || at(field))?;
+            }
+            // The pair selects one variant for both, so both offer the same ones.
+            for (mine, others, field, named) in [
+                (&pair.a, &pair.b, "b", &pair.a),
+                (&pair.b, &pair.a, "a", &pair.b),
+            ] {
+                let (mine, others) = (
+                    &problem.blocks[blocks[mine.as_str()]],
+                    &problem.blocks[blocks[others.as_str()]],
+                );
+                if mine.variants.is_empty() != others.variants.is_empty() {
+                    return doc.fail(
+                        format!("symmetry_axes[{i}].pairs[{j}]"),
+                        format!(
+                            "\"{}\" and \"{}\" are both rigid or both have variants",
+                            pair.a, pair.b
+                        ),
+                    );
+                }
+                for variant in &mine.variants {
+                    if !others
+                        .variants
+                        .iter()
+                        .any(|v| v.variant_id == variant.variant_id)
+                    {
+                        return doc.fail(
+                            at(field),
+                            format!(
+                                "has no variant \"{}\", which \"{}\" offers",
+                                variant.variant_id, named
+                            ),
+                        );
+                    }
+                }
             }
         }
         for (j, id) in axis.self_symmetric.iter().enumerate() {
@@ -261,11 +357,18 @@ fn resolve_problem<'a>(
         for (j, pin) in net.pins.iter().enumerate() {
             let at = |field: &str| format!("nets[{i}].pins[{j}].{field}");
             let block = doc.block(&blocks, &pin.block, || at("block"))?;
-            if !problem.blocks[block].pins.iter().any(|p| p.name == pin.pin) {
-                return doc.fail(
-                    at("pin"),
-                    format!("block \"{}\" has no pin \"{}\"", pin.block, pin.pin),
-                );
+            // A net names a pin, so every shape the block may take offers it.
+            for (s, (_, pins)) in shapes_of(&problem.blocks[block]).enumerate() {
+                if !pins.iter().any(|p| p.name == pin.pin) {
+                    let mut message = format!("block \"{}\" has no pin \"{}\"", pin.block, pin.pin);
+                    if !problem.blocks[block].variants.is_empty() {
+                        message.push_str(&format!(
+                            " in variant \"{}\"",
+                            problem.blocks[block].variants[s].variant_id
+                        ));
+                    }
+                    return doc.fail(at("pin"), message);
+                }
             }
             if !wired.insert((block, pin.pin.as_str())) {
                 return doc.fail(
@@ -294,9 +397,9 @@ fn resolve_routing(
             if block.obstructs.is_some() {
                 return doc.fail(format!("blocks[{i}].obstructs"), "needs routing");
             }
-            for (j, pin) in block.pins.iter().enumerate() {
+            for (path, pin) in pins_of(i, block) {
                 if pin.layer.is_some() {
-                    return doc.fail(format!("blocks[{i}].pins[{j}].layer"), "needs routing");
+                    return doc.fail(format!("{path}.layer"), "needs routing");
                 }
             }
         }
@@ -353,11 +456,11 @@ fn resolve_routing(
             }
             doc.unique(&mut seen, id, at)?;
         }
-        for (j, pin) in block.pins.iter().enumerate() {
+        for (path, pin) in pins_of(i, block) {
             if let Some(layer) = &pin.layer {
                 if !layers.contains(layer.as_str()) {
                     return doc.fail(
-                        format!("blocks[{i}].pins[{j}].layer"),
+                        format!("{path}.layer"),
                         format!("unknown routing layer \"{layer}\""),
                     );
                 }
@@ -366,16 +469,22 @@ fn resolve_routing(
     }
     for (i, net) in problem.nets.iter().enumerate() {
         for (j, p) in net.pins.iter().enumerate() {
-            let pin = &problem.blocks[blocks[p.block.as_str()]]
-                .pins
-                .iter()
-                .find(|q| q.name == p.pin)
-                .expect("validated above");
-            if pin.layer.is_none() {
-                return doc.fail(
-                    format!("nets[{i}].pins[{j}]"),
-                    format!("pin \"{}\" of block \"{}\" has no layer", p.pin, p.block),
-                );
+            let block = &problem.blocks[blocks[p.block.as_str()]];
+            // Validation above guarantees the pin in every shape of the block.
+            for (s, (_, pins)) in shapes_of(block).enumerate() {
+                let pin = pins
+                    .iter()
+                    .find(|q| q.name == p.pin)
+                    .expect("validated above");
+                if pin.layer.is_none() {
+                    let mut message =
+                        format!("pin \"{}\" of block \"{}\" has no layer", p.pin, p.block);
+                    if !block.variants.is_empty() {
+                        message
+                            .push_str(&format!(" in variant \"{}\"", block.variants[s].variant_id));
+                    }
+                    return doc.fail(format!("nets[{i}].pins[{j}]"), message);
+                }
             }
         }
     }
@@ -475,7 +584,7 @@ pub(crate) fn resolve_routes(problem: &Problem, routes: &Routes) -> Result<()> {
 }
 
 pub(crate) fn resolve_placement<'a>(
-    problem: &Problem,
+    problem: &'a Problem,
     placement: &'a Placement,
     blocks: BTreeMap<&'a str, usize>,
 ) -> Result<Resolved<'a>> {
@@ -488,6 +597,7 @@ pub(crate) fn resolve_placement<'a>(
     }
 
     let mut placed = vec![None; problem.blocks.len()];
+    let mut shapes: Vec<Option<Shape>> = vec![None; problem.blocks.len()];
     for (i, p) in placement.blocks.iter().enumerate() {
         let at = |field: &str| format!("blocks[{i}].{field}");
         let index = doc.block(&blocks, &p.id, || at("id"))?;
@@ -496,15 +606,58 @@ pub(crate) fn resolve_placement<'a>(
         }
         doc.coordinate(p.x, || at("x"))?;
         doc.coordinate(p.y, || at("y"))?;
+        // The block's geometry: its own when rigid, otherwise that of the
+        // variant it selects, which it must name and which must exist.
+        let block = &problem.blocks[index];
+        let of_variant = |selected: &str| -> Result<Shape> {
+            block
+                .variants
+                .iter()
+                .find(|v| v.variant_id == selected)
+                .map(|v| Shape {
+                    bbox: &v.bbox,
+                    pins: v.pins.as_slice(),
+                })
+                .ok_or_else(|| {
+                    InputError::new(
+                        Document::Placement,
+                        at("variant_id"),
+                        format!("block \"{}\" has no variant \"{selected}\"", p.id),
+                    )
+                })
+        };
+        let shape = match (&block.bbox, &p.variant_id) {
+            (Some(bbox), None) => Some(Shape {
+                bbox,
+                pins: block.pins.as_slice(),
+            }),
+            (Some(_), Some(_)) => {
+                return doc.fail(
+                    at("variant_id"),
+                    format!("block \"{}\" has no variants", p.id),
+                )
+            }
+            (None, None) => {
+                return doc.fail(
+                    at("variant_id"),
+                    format!("block \"{}\" needs a variant_id", p.id),
+                )
+            }
+            (None, Some(selected)) => Some(of_variant(selected)?),
+        };
+        shapes[index] = shape;
     }
-    let placed = placed
+    let (placed, shapes): (Vec<_>, Vec<_>) = placed
         .into_iter()
+        .zip(shapes)
         .zip(&problem.blocks)
-        .map(|(p, block)| match p {
-            Some(p) => Ok(p),
-            None => doc.fail("blocks", format!("block \"{}\" is not placed", block.id)),
+        .map(|((p, shape), block)| match (p, shape) {
+            (Some(p), Some(shape)) => Ok((p, shape)),
+            _ => doc.fail("blocks", format!("block \"{}\" is not placed", block.id)),
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
 
     let axis_index: BTreeMap<&str, usize> = problem
         .symmetry_axes
@@ -535,6 +688,7 @@ pub(crate) fn resolve_placement<'a>(
     Ok(Resolved {
         blocks,
         placed,
+        shapes,
         axes,
     })
 }

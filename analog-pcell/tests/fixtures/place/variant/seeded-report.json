@@ -1,0 +1,91 @@
+{
+  "schema": "analog-pcell.place/1",
+  "seed": 7,
+  "moves": 20000,
+  "moves_used": 2670,
+  "outcome": {
+    "status": "placed",
+    "placement": {
+      "schema": "analog-pcell.placement/1",
+      "dbu_nm": 1,
+      "blocks": [
+        {
+          "id": "left",
+          "x": 0,
+          "y": 0,
+          "orientation": "none",
+          "variant_id": "flat"
+        },
+        {
+          "id": "right",
+          "x": 22,
+          "y": 0,
+          "orientation": "mirror_x",
+          "variant_id": "flat"
+        },
+        {
+          "id": "tail",
+          "x": 8,
+          "y": 16,
+          "orientation": "none",
+          "variant_id": "quad"
+        },
+        {
+          "id": "a",
+          "x": 0,
+          "y": 17,
+          "orientation": "none"
+        },
+        {
+          "id": "b",
+          "x": 8,
+          "y": 10,
+          "orientation": "none"
+        },
+        {
+          "id": "c",
+          "x": 20,
+          "y": 10,
+          "orientation": "none"
+        },
+        {
+          "id": "d",
+          "x": 18,
+          "y": 22,
+          "orientation": "none"
+        },
+        {
+          "id": "e",
+          "x": 0,
+          "y": 10,
+          "orientation": "none"
+        }
+      ],
+      "axes": [
+        {
+          "id": "diff",
+          "twice_position": 22
+        }
+      ]
+    },
+    "area": 672,
+    "wirelength": 9,
+    "dead_space": 271,
+    "dead_space_fraction": {
+      "numerator": 271,
+      "denominator": 672
+    },
+    "packing_efficiency": {
+      "numerator": 401,
+      "denominator": 672
+    },
+    "check": {
+      "schema": "analog-pcell.check/1",
+      "satisfied": true,
+      "violation_count": 0,
+      "max_violations": 100,
+      "violations": [],
+      "unchecked": []
+    }
+  }
+}
