@@ -1,0 +1,119 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "../plan.json",
+  "blocks": [
+    {
+      "id": "left",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "pins": [
+        {
+          "name": "G",
+          "x": 10,
+          "y": 25
+        },
+        {
+          "name": "D",
+          "x": 90,
+          "y": 25
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "pins": [
+        {
+          "name": "G",
+          "x": 10,
+          "y": 25
+        },
+        {
+          "name": "D",
+          "x": 90,
+          "y": 25
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 80,
+        "y1": 40
+      },
+      "pins": [
+        {
+          "name": "D",
+          "x": 40,
+          "y": 40
+        }
+      ]
+    }
+  ],
+  "min_spacing": 20,
+  "symmetry_axes": [
+    {
+      "id": "diff",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "left",
+          "b": "right"
+        }
+      ],
+      "self_symmetric": [
+        "tail"
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "gates",
+      "pins": [
+        {
+          "block": "left",
+          "pin": "G"
+        },
+        {
+          "block": "right",
+          "pin": "G"
+        }
+      ]
+    },
+    {
+      "name": "drains",
+      "pins": [
+        {
+          "block": "left",
+          "pin": "D"
+        },
+        {
+          "block": "right",
+          "pin": "D"
+        },
+        {
+          "block": "tail",
+          "pin": "D"
+        }
+      ]
+    }
+  ],
+  "outline": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 400,
+    "y1": 400
+  }
+}

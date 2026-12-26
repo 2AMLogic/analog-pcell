@@ -176,6 +176,30 @@ json_object! {
 }
 
 json_object! {
+    /// A block pin that belongs to a net.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct NetPin {
+        /// The block.
+        pub block: String,
+        /// The name of one of its pins.
+        pub pin: String,
+    }
+}
+
+json_object! {
+    /// Pins wired together. The placer measures their half-perimeter wirelength.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Net {
+        /// Unique among nets.
+        pub name: String,
+        /// At least two; a pin is on at most one net.
+        pub pins: Vec<NetPin>,
+    }
+}
+
+json_object! {
     /// What a solver needs beyond the layout plan's matching intent.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -206,6 +230,13 @@ json_object! {
         /// Keep-out regions.
         #[serde(default)]
         pub keep_outs: Vec<KeepOut>,
+        /// The rectangle every block must lie inside, in the placed frame.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub outline: Option<Rect>,
+        /// Nets, for wirelength. No check uses them.
+        #[serde(default)]
+        pub nets: Vec<Net>,
     }
 }
 

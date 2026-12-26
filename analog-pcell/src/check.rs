@@ -27,6 +27,8 @@ pub enum Kind {
     Alignment,
     /// A block covers part of a keep-out.
     KeepOut,
+    /// A block lies partly outside the outline.
+    Outline,
 }
 
 /// What `measured` and `required` are. Lengths are in database units.
@@ -53,6 +55,8 @@ pub enum Quantity {
     EdgePosition,
     /// Doubled coordinate of an aligned centre.
     TwiceCenterPosition,
+    /// Area of a block outside the outline, in square database units.
+    OutsideArea,
 }
 
 /// How `measured` must relate to `required`.
@@ -82,7 +86,7 @@ pub enum Value {
 pub struct Violation {
     /// What kind of constraint.
     pub kind: Kind,
-    /// Its id; absent for overlap and spacing.
+    /// Its id; absent for overlap, spacing and outline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraint: Option<String>,
     /// The blocks involved.
@@ -117,6 +121,7 @@ pub struct Report {
 #[derive(Default)]
 struct Found {
     count: u64,
+    kinds: Vec<Kind>,
     listed: Vec<Violation>,
 }
 
@@ -133,6 +138,10 @@ impl Found {
         required: Value,
     ) {
         self.count += 1;
+        // Each kind is checked in one pass, including after the detail limit.
+        if self.kinds.last() != Some(&kind) {
+            self.kinds.push(kind);
+        }
         if self.listed.len() < MAX_VIOLATIONS {
             self.listed.push(Violation {
                 kind,
@@ -242,6 +251,15 @@ pub fn check(
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, InputError> {
+    check_with_kinds(problem, plan, placement).map(|(report, _)| report)
+}
+
+/// Also returns every broken kind in checker order for the placer's summary.
+pub(crate) fn check_with_kinds(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+) -> Result<(Report, Vec<Kind>), InputError> {
     let resolved = resolve(problem, plan, placement)?;
     let rects: Vec<Rect> = problem
         .blocks
@@ -256,6 +274,7 @@ pub fn check(
     proximity(problem, &resolved, &rects, &mut found);
     alignment(problem, &resolved, &rects, &mut found);
     keep_outs(problem, &rects, &mut found);
+    outline(problem, &rects, &mut found);
 
     let mut unchecked = Vec::new();
     if !plan.rows.is_empty() {
@@ -268,14 +287,15 @@ pub fn check(
         unchecked.push("layout_plan.device_groups.orientation");
     }
 
-    Ok(Report {
+    let report = Report {
         schema: REPORT_SCHEMA,
         satisfied: found.count == 0,
         violation_count: found.count,
         max_violations: MAX_VIOLATIONS,
         violations: found.listed,
         unchecked,
-    })
+    };
+    Ok((report, found.kinds))
 }
 
 /// Overlap for every pair, then spacing for every pair. The two are separate
@@ -461,6 +481,27 @@ fn keep_outs(problem: &Problem, rects: &[Rect], found: &mut Found) {
                     Value::Integer(0),
                 );
             }
+        }
+    }
+}
+
+fn outline(problem: &Problem, rects: &[Rect], found: &mut Found) {
+    let Some(outline) = &problem.outline else {
+        return;
+    };
+    for (block, &rect) in problem.blocks.iter().zip(rects) {
+        let inside = overlap_area(rect, *outline);
+        let outside = (rect.x1 - rect.x0) * (rect.y1 - rect.y0) - inside;
+        if outside > 0 {
+            found.add(
+                Kind::Outline,
+                None,
+                &[&block.id],
+                Quantity::OutsideArea,
+                Value::Integer(outside),
+                Relation::Equal,
+                Value::Integer(0),
+            );
         }
     }
 }

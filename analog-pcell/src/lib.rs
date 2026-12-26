@@ -1,8 +1,9 @@
 //! `analog-pcell`: clean-room MIT Rust constraint-driven analog placement and routing planner.
 //!
-//! This crate currently holds the placement problem and placement documents and
-//! the checker that judges one against the other. The documents and every
-//! measurement are defined in `docs/formats.md` in the repository.
+//! This crate currently holds the placement problem and placement documents,
+//! the checker that judges one against the other, and a symmetry-aware placer
+//! that searches for a placement. The documents and every measurement are
+//! defined in `docs/formats.md` in the repository.
 //!
 //! ```
 //! # use analog_pcell::{check, LayoutPlan, Placement, Problem};
@@ -22,6 +23,7 @@
 mod check;
 mod error;
 mod model;
+mod place;
 mod shape;
 mod validate;
 
@@ -30,7 +32,8 @@ pub use check::{
 };
 pub use error::{Document, InputError};
 pub use model::{
-    Alignment, Axis, AxisPosition, Block, DeviceGroup, Edge, KeepOut, LayoutPlan, Orientation,
-    Pair, Pin, PlacedBlock, Placement, Problem, ProximityGroup, Rect, Spacing, SymmetryAxis,
-    MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA,
+    Alignment, Axis, AxisPosition, Block, DeviceGroup, Edge, KeepOut, LayoutPlan, Net, NetPin,
+    Orientation, Pair, Pin, PlacedBlock, Placement, Problem, ProximityGroup, Rect, Spacing,
+    SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA,
 };
+pub use place::{place, Cause, Options, Outcome, Report as PlaceReport, Status, PLACE_SCHEMA};

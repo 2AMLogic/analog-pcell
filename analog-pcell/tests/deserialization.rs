@@ -23,7 +23,7 @@ fn document_readers_agree_on_objects_and_positional_arrays() {
     check_document(
         Problem::from_json,
         include_str!("fixtures/symmetry/problem.json"),
-        r#"["analog-pcell.problem/1",1,"plan.json",[],0,[],[],[],[],[]]"#,
+        r#"["analog-pcell.problem/1",1,"plan.json",[],0,[],[],[],[],[],null,[]]"#,
     );
     check_document(
         Placement::from_json,
@@ -93,5 +93,19 @@ fn optional_plan_strings_distinguish_omission_from_null() {
         assert_eq!(error.path, path);
         assert!(error.message.contains("expected a string"), "{error}");
         assert!(serde_json::from_reader::<_, LayoutPlan>(text.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn a_saved_problem_reads_back_with_and_without_an_outline() {
+    for (text, outlined) in [
+        (include_str!("fixtures/symmetry/problem.json"), false),
+        (include_str!("fixtures/outline/problem.json"), true),
+    ] {
+        let problem = Problem::from_json(text).unwrap();
+        assert_eq!(problem.outline.is_some(), outlined);
+        let saved = serde_json::to_string(&problem).unwrap();
+        assert_eq!(saved.contains(r#""outline""#), outlined);
+        assert_eq!(Problem::from_json(&saved).unwrap(), problem);
     }
 }

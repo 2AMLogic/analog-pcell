@@ -25,7 +25,8 @@ pub(crate) fn object<'de, T: Deserialize<'de>, D: Deserializer<'de>>(de: D) -> R
 }
 
 /// Declare the public fields once and let derive handle their defaults and
-/// unknown-field policy inside the map visitor.
+/// unknown-field policy inside the map visitor. A field's `serde` rule applies
+/// to the reader; a `serialize` rule, written before it, to the writer.
 macro_rules! json_object {
     (
         $(#[doc = $doc:literal])*
@@ -34,6 +35,7 @@ macro_rules! json_object {
         pub struct $name:ident {
             $(
                 $(#[doc = $field_doc:literal])*
+                $(#[serialize($($write:tt)*)])?
                 $(#[serde($($rule:tt)*)])?
                 pub $field:ident: $ty:ty,
             )*
@@ -44,6 +46,7 @@ macro_rules! json_object {
         pub struct $name {
             $(
                 $(#[doc = $field_doc])*
+                $(#[serde($($write)*)])?
                 pub $field: $ty,
             )*
         }
