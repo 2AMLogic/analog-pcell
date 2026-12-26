@@ -445,16 +445,16 @@ device's units:
 
 For two devices the offset is the centroid of the first less that of the
 second, and the quadratic residual is the difference of their `quadratic`
-terms. A pair's `squared` is the squared length of its offset: the largest
-residual over every unit linear gradient `(a, b)` with `a² + b² = 1`, since
-the difference of the two devices' means is `a·dx + b·dy`. Its
-`quadratic_squared` is the sum of the squares of its three quadratic terms:
-likewise the largest residual over every unit quadratic field
-`a·x² + b·xy + c·y²` with `a² + b² + c² = 1`. In a 2×2 cross-coupled pattern
+terms. A pair's `squared` is the squared length of its offset, in pitch²: the
+square of the largest residual over every unit linear gradient `(a, b)` with
+`a² + b² = 1`, since the difference of the two devices' means is
+`a·dx + b·dy`. Its `quadratic_squared` is the sum of the squares of its three
+quadratic terms, in pitch⁴: likewise the square of the largest residual over
+every unit quadratic field `a·x² + b·xy + c·y²` with `a² + b² + c² = 1`. In a 2×2 cross-coupled pattern
 `AB` over `BA`, `x²` and `y²` cancel between the devices and `xy` does not.
 
 Every value is a fraction `{numerator, denominator}` in lowest terms with a
-positive denominator, in pitches or square pitches, so "exactly zero" is a
+positive denominator, in pitches to the power its definition gives, so "exactly zero" is a
 statement about integers. A pattern's `offset` is the largest `squared` over
 its pairs, its `quadratic` the largest `quadratic_squared`; both are 0 for a
 single device. Its `dispersion` is the largest dispersion of a device.
@@ -557,7 +557,7 @@ report; the whole of it is in
 | `max_exact_steps` | The limit that chose the method: the ways to place the units times the cells, 20 000 000. |
 | `pattern` | `rows` and `columns` with the dummies, and `matrix`: one string per row from the top, a device's mark, `#` or `.` in every cell. |
 | `offset` | The largest squared centroid offset between two devices, in square pitches. |
-| `quadratic` | The largest squared quadratic residual between two devices. |
+| `quadratic` | The largest squared quadratic residual between two devices, in pitch⁴. |
 | `dispersion` | The largest dispersion of a device. |
 | `devices[]` | The devices in request order: `id`, `mark`, `units`, `centroid`, `dispersion` and `quadratic` as defined above. At most 62. |
 | `pairs[]` | Every pair of devices, `a` before `b` in request order: the `offset` of `a` less `b`, its `squared` length, the difference `quadratic` of `a` less `b` and its `quadratic_squared`. At most 1891. |

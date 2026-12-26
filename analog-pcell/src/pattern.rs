@@ -189,7 +189,29 @@ impl PartialOrd for Fraction {
 
 impl Ord for Fraction {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.numerator * other.denominator).cmp(&(other.numerator * self.denominator))
+        compare(
+            (self.numerator, self.denominator),
+            (other.numerator, other.denominator),
+        )
+    }
+}
+
+/// Orders two fractions `(numerator, denominator)` with positive
+/// denominators, without forming their cross products, which can exceed
+/// `i128` at the array limits. The integer parts are compared, then the
+/// reciprocals of what is left, as in Euclid's algorithm.
+fn compare((mut a, mut b): (i128, i128), (mut c, mut d): (i128, i128)) -> Ordering {
+    loop {
+        let whole = a.div_euclid(b).cmp(&c.div_euclid(d));
+        if whole != Ordering::Equal {
+            return whole;
+        }
+        let (r, s) = (a.rem_euclid(b), c.rem_euclid(d));
+        if r == 0 || s == 0 {
+            return r.cmp(&s);
+        }
+        // r / b < s / d exactly when d / s < b / r.
+        (a, b, c, d) = (d, s, b, r);
     }
 }
 
@@ -240,11 +262,11 @@ pub struct PairMismatch {
     pub b: String,
     /// Centroid of `a` less centroid of `b`.
     pub offset: Offset,
-    /// Squared length of `offset`.
+    /// Squared length of `offset`, in square pitches.
     pub squared: Fraction,
     /// Quadratic residual of `a` less that of `b`.
     pub quadratic: Moments,
-    /// Sum of the squares of `quadratic`.
+    /// Sum of the squares of `quadratic`, in pitches to the fourth.
     pub quadratic_squared: Fraction,
 }
 
@@ -254,7 +276,8 @@ pub struct Measurements {
     /// Largest `squared` offset between two devices, in square pitches; 0
     /// with one device.
     pub offset: Fraction,
-    /// Largest `quadratic_squared` between two devices; 0 with one device.
+    /// Largest `quadratic_squared` between two devices, in pitches to the
+    /// fourth; 0 with one device.
     pub quadratic: Fraction,
     /// Largest dispersion of a device.
     pub dispersion: Fraction,
@@ -312,7 +335,7 @@ impl Ratio {
 
 impl PartialEq for Ratio {
     fn eq(&self, other: &Self) -> bool {
-        self.num * other.den == other.num * self.den
+        self.cmp(other) == Ordering::Equal
     }
 }
 
@@ -326,7 +349,7 @@ impl PartialOrd for Ratio {
 
 impl Ord for Ratio {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.num * other.den).cmp(&(other.num * self.den))
+        compare((self.num, self.den), (other.num, other.den))
     }
 }
 
@@ -421,6 +444,20 @@ fn dispersion(sums: Sums, n: usize) -> Ratio {
     let (x, y) = (sums.x as i128, sums.y as i128);
     let n = n as i128;
     Ratio::new((sums.xx + sums.yy) as i128 * n - x * x - y * y, 4 * n * n)
+}
+
+/// A key no pattern of these devices can beat. Offsets and quadratic
+/// residuals are not negative. The dispersion of `n` units is the sum of the
+/// squared distances of its `n * (n - 1) / 2` pairs of units over `n^2`, and
+/// two units are at least one pitch apart, so it is at least
+/// `(n - 1) / 2n`.
+fn lower_bound(counts: &[usize]) -> Key {
+    let n = counts.iter().copied().max().unwrap_or(1) as i128;
+    Key {
+        offset: Ratio::zero(),
+        quadratic: Ratio::zero(),
+        dispersion: Ratio::new(n - 1, 2 * n),
+    }
 }
 
 /// The key of a pattern from its devices' sums.
@@ -781,8 +818,14 @@ pub fn pattern(request: &PatternRequest, options: &Options) -> Result<Report, In
     let mut counts = devices.clone();
     counts.push(0);
     let mut best: Option<Candidate> = None;
+    let bound = lower_bound(&devices);
     for rows in request.rows.min..=request.rows.max {
         let columns = total.div_ceil(rows);
+        // A later array replaces the best only by ranking strictly before it.
+        let floor = (bound, rows * columns, rows, columns);
+        if best.as_ref().is_some_and(|b| floor >= b.rank()) {
+            continue;
+        }
         counts[devices.len()] = rows * columns - total;
         let method = match options.search {
             Search::Auto if steps(&counts) <= MAX_EXACT_STEPS => Method::Exact,
@@ -859,6 +902,26 @@ mod tests {
                 denominator: 1
             }
         );
+    }
+
+    #[test]
+    fn fractions_compare_exactly_where_cross_products_overflow() {
+        let big = i128::MAX;
+        // (n - 1) / n grows with n.
+        let (less, more) = ((big - 2, big - 1), (big - 1, big));
+        assert_eq!(super::compare(less, more), Ordering::Less);
+        assert_eq!(super::compare(more, less), Ordering::Greater);
+        assert_eq!(super::compare(more, more), Ordering::Equal);
+        assert_eq!(
+            super::compare((-more.0, more.1), (-less.0, less.1)),
+            Ordering::Less
+        );
+        // Every pair of small fractions agrees with cross multiplication.
+        for (a, b) in (-9..=9).flat_map(|a| (1..=9).map(move |b| (a, b))) {
+            for (c, d) in (-9..=9).flat_map(|c| (1..=9).map(move |d| (c, d))) {
+                assert_eq!(super::compare((a, b), (c, d)), (a * d).cmp(&(c * b)));
+            }
+        }
     }
 
     #[test]

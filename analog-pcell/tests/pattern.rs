@@ -1023,3 +1023,43 @@ impl Brute {
         }
     }
 }
+
+#[test]
+fn the_largest_values_are_right_at_the_array_limits() {
+    let request = request(&[("a", 2047), ("b", 1023), ("c", 1025)], (4096, 4096));
+    let bands = [
+        (255, "BB"),
+        (1, ".B"),
+        (1024, ".."),
+        (256, "CC"),
+        (1023, "AA"),
+        (1, "AC"),
+        (256, "CC"),
+        (1024, ".."),
+        (256, "BB"),
+    ];
+    let matrix: Vec<&str> = bands
+        .iter()
+        .flat_map(|&(n, row)| std::iter::repeat_n(row, n))
+        .collect();
+    let measured = judged(&request, &matrix);
+    let [ab, ac, bc] = &measured.pairs[..] else {
+        panic!("three pairs");
+    };
+    assert_eq!(measured.quadratic, ab.quadratic_squared);
+    assert!(ab.quadratic_squared > ac.quadratic_squared);
+    assert!(ab.quadratic_squared > bc.quadratic_squared);
+    // About 13.00 and 10.74 million million.
+    let whole = |f: Fraction| f.numerator / f.denominator / 1_000_000_000_000;
+    assert_eq!(whole(ab.quadratic_squared), 12);
+    assert_eq!(whole(bc.quadratic_squared), 10);
+}
+
+#[test]
+fn row_counts_that_cannot_beat_the_best_are_not_searched() {
+    // Searching every shape of these would take minutes.
+    for (units, matrix) in [(1, "A"), (2, "AA")] {
+        let report = generate(&request(&[("a", units)], (1, MAX_UNITS)), Search::Auto);
+        assert_eq!(text(&report), matrix);
+    }
+}
