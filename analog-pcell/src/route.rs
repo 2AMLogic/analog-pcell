@@ -855,7 +855,7 @@ impl Pins {
         for (n, net) in problem.nets.iter().enumerate() {
             for (k, p) in net.pins.iter().enumerate() {
                 let b = resolved.blocks[p.block.as_str()];
-                let pin = problem.blocks[b]
+                let pin = resolved.shapes[b]
                     .pins
                     .iter()
                     .find(|q| q.name == p.pin)
@@ -942,7 +942,7 @@ impl<'a> Board<'a> {
         grid: Grid,
     ) -> Self {
         let pin_nodes = |block: usize, layer: usize| -> Vec<usize> {
-            problem.blocks[block]
+            resolved.shapes[block]
                 .pins
                 .iter()
                 .filter(|pin| {
@@ -977,7 +977,7 @@ impl<'a> Board<'a> {
             }
             for (b, block) in problem.blocks.iter().enumerate() {
                 let pad = |layer: usize| 2 * grid.spacing[layer];
-                let box_d = doubled(placed(block.bbox, resolved.placed[b]));
+                let box_d = doubled(placed(*resolved.shapes[b].bbox, resolved.placed[b]));
                 for (layer, routing_layer) in routing.layers.iter().enumerate() {
                     if !block
                         .obstructs

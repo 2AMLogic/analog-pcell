@@ -1,0 +1,61 @@
+{
+  "schema": "analog-pcell.place/1",
+  "seed": 7,
+  "moves": 20000,
+  "moves_used": 0,
+  "outcome": {
+    "status": "placed",
+    "placement": {
+      "schema": "analog-pcell.placement/1",
+      "dbu_nm": 1,
+      "blocks": [
+        {
+          "id": "left",
+          "x": 0,
+          "y": 0,
+          "orientation": "none",
+          "variant_id": "f2"
+        },
+        {
+          "id": "right",
+          "x": 20,
+          "y": 0,
+          "orientation": "mirror_x",
+          "variant_id": "f2"
+        },
+        {
+          "id": "tail",
+          "x": 0,
+          "y": 8,
+          "orientation": "none",
+          "variant_id": "m4"
+        }
+      ],
+      "axes": [
+        {
+          "id": "diff",
+          "twice_position": 20
+        }
+      ]
+    },
+    "area": 240,
+    "wirelength": 0,
+    "dead_space": 0,
+    "dead_space_fraction": {
+      "numerator": 0,
+      "denominator": 1
+    },
+    "packing_efficiency": {
+      "numerator": 1,
+      "denominator": 1
+    },
+    "check": {
+      "schema": "analog-pcell.check/1",
+      "satisfied": true,
+      "violation_count": 0,
+      "max_violations": 100,
+      "violations": [],
+      "unchecked": []
+    }
+  }
+}

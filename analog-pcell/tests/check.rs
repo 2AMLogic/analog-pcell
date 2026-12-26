@@ -193,22 +193,22 @@ fn an_overlapping_pair_also_breaks_a_positive_spacing() {
             .violations
             .iter()
             .filter(|v| v.blocks == pair)
-            .map(|v| (v.kind, v.measured, v.required))
+            .map(|v| (v.kind, v.measured.clone(), v.required.clone()))
             .collect();
         found
     };
     let area = (
         Kind::Overlap,
-        overlap.violations[0].measured,
+        overlap.violations[0].measured.clone(),
         Value::Integer(0),
     );
     let gap = (Kind::Spacing, Value::Integer(0), Value::Integer(20));
 
     problem["spacings"] = json!([{"a": pair[0], "b": pair[1], "min": 20}]);
-    assert_eq!(kinds(&problem), [area, gap]);
+    assert_eq!(kinds(&problem), [area.clone(), gap.clone()]);
     problem["min_spacing"] = json!(20);
     problem["spacings"] = json!([]);
-    assert_eq!(kinds(&problem), [area, gap]);
+    assert_eq!(kinds(&problem), [area.clone(), gap]);
     problem["spacings"] = json!([{"a": pair[0], "b": pair[1], "min": 0}]);
     assert_eq!(kinds(&problem), [area]);
 }
@@ -228,9 +228,9 @@ fn a_block_outside_the_outline_reports_the_area_outside() {
     assert_eq!(
         (
             outside.quantity,
-            outside.measured,
+            outside.measured.clone(),
             outside.relation,
-            outside.required
+            outside.required.clone()
         ),
         (
             Quantity::OutsideArea,
@@ -547,4 +547,108 @@ fn unreadable_input_and_bad_usage_exit_2() {
         .output()
         .unwrap();
     assert_eq!(usage.status.code(), Some(2));
+}
+
+/// A pair of two shapes of one size, and a centred block of two widths: a
+/// passing problem, plan and placement to mutate.
+fn variant_case() -> (Json, Json, Json) {
+    let shapes = json!([
+        {"variant_id": "x", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 8}},
+        {"variant_id": "y", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 8}}
+    ]);
+    (
+        json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [
+                {"id": "a", "variants": shapes},
+                {"id": "b", "variants": shapes},
+                {"id": "s", "variants": [
+                    {"variant_id": "wide", "bbox": {"x0": 0, "y0": 0, "x1": 8, "y1": 10}},
+                    {"variant_id": "narrow", "bbox": {"x0": 0, "y0": 0, "x1": 6, "y1": 10}}
+                ]}
+            ],
+            "symmetry_axes": [{"id": "diff", "axis": "vertical",
+                               "pairs": [{"a": "a", "b": "b"}], "self_symmetric": ["s"]}],
+        }),
+        json!({"device_groups": [{"id": "a"}, {"id": "b"}, {"id": "s"}]}),
+        json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": 0, "y": 0, "variant_id": "x"},
+                       {"id": "b", "x": 20, "y": 0, "orientation": "mirror_x", "variant_id": "x"},
+                       {"id": "s", "x": 6, "y": 20, "variant_id": "wide"}],
+            "axes": [{"id": "diff", "twice_position": 20}],
+        }),
+    )
+}
+
+#[test]
+fn a_pair_selects_one_variant_twice_and_is_still_held_to_the_mirror() {
+    let (problem, plan, mut placement) = variant_case();
+    assert!(evaluate(&problem, &plan, &placement).unwrap().satisfied);
+
+    // The two shapes have the same size: only the ids differ.
+    placement["blocks"][1]["variant_id"] = json!("y");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 1);
+    assert_eq!(
+        serde_json::to_value(&report.violations[0]).unwrap(),
+        json!({
+            "kind": "symmetry", "constraint": "diff", "blocks": ["a", "b"],
+            "quantity": "variant", "measured": "y", "relation": "equal", "required": "x"
+        })
+    );
+    placement["blocks"][0]["variant_id"] = json!("y");
+    placement["blocks"][1]["variant_id"] = json!("x");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violations[0].measured, Value::Variant("x".into()));
+    assert_eq!(report.violations[0].required, Value::Variant("y".into()));
+
+    // One id is not enough: the mirror checks still hold, after the id.
+    placement["blocks"][1]["x"] = json!(21);
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 2);
+    assert_eq!(report.violations[0].quantity, Quantity::Variant);
+    assert_eq!(report.violations[1].quantity, Quantity::TwiceCenterSum);
+    placement["blocks"][0]["variant_id"] = json!("x");
+    placement["blocks"][1]["variant_id"] = json!("x");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 1);
+    assert_eq!(report.violations[0].quantity, Quantity::TwiceCenterSum);
+
+    // The same box, not mirrored.
+    placement["blocks"][1]["x"] = json!(10);
+    placement["blocks"][1]["orientation"] = json!("none");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 1);
+    assert_eq!(report.violations[0].quantity, Quantity::Orientation);
+
+    // A centred block is judged by the shape it selects.
+    placement["blocks"][1]["x"] = json!(20);
+    placement["blocks"][1]["orientation"] = json!("mirror_x");
+    placement["blocks"][2]["variant_id"] = json!("narrow");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert_eq!(report.violation_count, 1);
+    assert_eq!(report.violations[0].quantity, Quantity::TwiceCenter);
+    assert_eq!(report.violations[0].measured, Value::Integer(18));
+    assert_eq!(report.violations[0].required, Value::Integer(20));
+    placement["blocks"][2]["x"] = json!(7);
+    assert!(evaluate(&problem, &plan, &placement).unwrap().satisfied);
+
+    // And so is overlap. With the pair spread to the axis position, the
+    // narrow shape clears it by a unit; the wide one does not.
+    placement["blocks"][0]["x"] = json!(-3);
+    placement["blocks"][1]["x"] = json!(23);
+    placement["blocks"][2]["x"] = json!(7);
+    placement["blocks"][2]["y"] = json!(0);
+    assert!(evaluate(&problem, &plan, &placement).unwrap().satisfied);
+    placement["blocks"][2]["x"] = json!(6);
+    placement["blocks"][2]["variant_id"] = json!("wide");
+    let report = evaluate(&problem, &plan, &placement).unwrap();
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.kind == Kind::Overlap && v.blocks == ["a", "s"]),
+        "{report:?}"
+    );
 }

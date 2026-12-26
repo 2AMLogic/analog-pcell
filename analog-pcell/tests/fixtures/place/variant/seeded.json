@@ -1,0 +1,43 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "../../plan-seeded.json",
+  "blocks": [
+    {
+      "id": "left",
+      "variants": [
+        { "variant_id": "square", "bbox": { "x0": 0, "y0": 0, "x1": 20, "y1": 20 }, "params": { "fingers": 1} },
+        { "variant_id": "flat", "bbox": { "x0": 0, "y0": 0, "x1": 10, "y1": 8 }, "params": { "fingers": 2 } }
+      ]
+    },
+    {
+      "id": "right",
+      "variants": [
+        { "variant_id": "square", "bbox": { "x0": 0, "y0": 0, "x1": 20, "y1": 20 }, "params": { "fingers": 1 } },
+        { "variant_id": "flat", "bbox": { "x0": 0, "y0": 0, "x1": 10, "y1": 8 }, "params": { "fingers": 2 } }
+      ]
+    },
+    {
+      "id": "tail",
+      "variants": [
+        { "variant_id": "single", "bbox": { "x0": 0, "y0": 0, "x1": 30, "y1": 30 }, "params": { "multiplier": 1 },
+          "pins": [{ "name": "D", "x": 15, "y": 15 }] },
+        { "variant_id": "quad", "bbox": { "x0": 0, "y0": 0, "x1": 8, "y1": 8 }, "params": { "multiplier": 4 },
+          "pins": [{ "name": "D", "x": 0, "y": 0 }] }
+      ]
+    },
+    { "id": "a", "bbox": { "x0": 0, "y0": 0, "x1": 6, "y1": 6 }, "pins": [{ "name": "G", "x": 0, "y": 0 }] },
+    { "id": "b", "bbox": { "x0": 0, "y0": 0, "x1": 10, "y1": 4 } },
+    { "id": "c", "bbox": { "x0": 0, "y0": 0, "x1": 4, "y1": 10 } },
+    { "id": "d", "bbox": { "x0": 0, "y0": 0, "x1": 6, "y1": 6 } },
+    { "id": "e", "bbox": { "x0": 0, "y0": 0, "x1": 5, "y1": 5 } }
+  ],
+  "min_spacing": 2,
+  "symmetry_axes": [
+    { "id": "diff", "axis": "vertical", "pairs": [{ "a": "left", "b": "right" }] }
+  ],
+  "nets": [
+    { "name": "drain", "pins": [{ "block": "tail", "pin": "D" }, { "block": "a", "pin": "G" }] }
+  ],
+  "outline": { "x0": 0, "y0": 0, "x1": 40, "y1": 40 }
+}

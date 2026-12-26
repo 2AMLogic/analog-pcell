@@ -34,6 +34,11 @@ Complete examples are in
 - Records, including each document itself, must be JSON objects, and `axis`,
   `edge`, `orientation` and `dummies` must be strings. Positional arrays and
   tagged objects are errors.
+- A block is **rigid** or **variant-bearing**. A rigid block has `bbox` and
+  may have `pins`. A variant-bearing block has a nonempty `variants` list and
+  neither `bbox` nor `pins` of its own: a placement selects one of its
+  shapes, which supplies the whole box and every pin. A block with both
+  `bbox` and `variants`, or with `pins` and `variants`, is an error.
 - Unknown fields in the problem, placement and pattern request documents are
   errors. Errors name
   the document and the JSON path, for example
@@ -52,14 +57,19 @@ Complete examples are in
 | `schema` | yes | `"analog-pcell.problem/1"` |
 | `dbu_nm` | yes | Database unit in nanometres, at least 1. |
 | `layout_plan` | yes | Path of the layout plan, relative to the problem file. |
-| `blocks[]` | yes | Exactly one per `device_groups[].id` of the plan. |
+| `blocks[]` | yes | Exactly one per `device_groups[].id` of the plan: a rigid footprint, or the shapes a placement selects from. |
 | `blocks[].id` | yes | The device group id. |
-| `blocks[].bbox` | yes | `{x0, y0, x1, y1}` in the block's local frame, with `x0 < x1` and `y0 < y1`. It need not start at `(0, 0)`. |
-| `blocks[].obstructs[]` | when `routing` is present | Routing layers the block draws on. A wire on one of them may not enter the block's bounding box, kept that layer's `spacing` away from it. `[]` when the block draws on neither; absent otherwise. |
-| `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
+| `blocks[].bbox` | when `variants` is absent | `{x0, y0, x1, y1}` in the block's local frame, with `x0 < x1` and `y0 < y1`. It need not start at `(0, 0)`. A rigid block has this and no `variants`; a block with `variants` has none of its own. |
+| `blocks[].variants[]` | no | The shapes a block may take in place of `bbox` and `pins`. A nonempty list makes the block variant-bearing, and every placement entry for it then names one. A present, empty list is a rigid block and needs `bbox`. |
+| `blocks[].variants[].variant_id` | yes | Nonempty, and unique within the block. A placement names it to select the shape. |
+| `blocks[].variants[].bbox` | yes | As `blocks[].bbox`, for this shape. |
+| `blocks[].variants[].pins[]` | no | As `blocks[].pins[]`, for this shape. Nets name pins, so every variant of a block offers every pin a net names on it, with its `layer` when `routing` is present. |
+| `blocks[].variants[].params` | no | The generator parameters that drew the shape, as a JSON object. Metadata: nothing reads it. The selected `variant_id` lets a caller recover it from the problem. |
+| `blocks[].obstructs[]` | when `routing` is present | Routing layers the block draws on. A wire on one of them may not enter the block's bounding box, kept that layer's `spacing` away. `[]` when the block draws on neither; absent otherwise. The box is that of the selected shape. |
+| `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame, for a rigid block only. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
 | `min_spacing` | no (0) | Required gap between any two blocks. |
 | `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. |
-| `symmetry_axes[]` | no | `{id, axis, pairs, self_symmetric}`. `axis` is `"vertical"` or `"horizontal"`; `pairs` is a list of `{a, b}`; `self_symmetric` is a list of block ids. A block appears at most once per axis. |
+| `symmetry_axes[]` | no | `{id, axis, pairs, self_symmetric}`. `axis` is `"vertical"` or `"horizontal"`; `pairs` is a list of `{a, b}`; `self_symmetric` is a list of block ids. A block appears at most once per axis. The two blocks of a pair are both rigid or both variant-bearing, with the same set of `variant_id`s: a pair selects one shape for both. |
 | `proximity_groups[]` | no | `{id, blocks, max_gap}` with at least two blocks. |
 | `alignments[]` | no | `{id, edge, blocks}` with at least two blocks. `edge` is `left`, `right`, `bottom`, `top`, `center_x` or `center_y`. |
 | `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block. |
@@ -77,12 +87,14 @@ Complete examples are in
 | --- | --- | --- |
 | `schema` | yes | `"analog-pcell.placement/1"` |
 | `dbu_nm` | yes | Must equal the problem's. |
-| `blocks[]` | yes | `{id, x, y, orientation}` for every block, once. |
+| `blocks[]` | yes | `{id, x, y, orientation, variant_id}` for every block, once. |
+| `blocks[].variant_id` | for a variant-bearing block | The `variant_id` of the shape the block takes; it must be one of the block's. An error on a rigid block. An explicit `null` is not an omission. |
 | `axes[]` | when the problem has axes | `{id, twice_position}` for every symmetry axis, once. |
 
 `orientation` is `none` (default), `mirror_x` (negate x), `mirror_y` (negate y)
 or `rotate_180`, as in `klt gen-compose`. A block is oriented about its local
-`(0, 0)` and then translated by `(x, y)`.
+`(0, 0)` and then translated by `(x, y)`. A variant-bearing block is
+oriented about the local origin of the shape it selects, the same way.
 
 `twice_position` is twice the axis coordinate, so that an axis on a half
 database unit is exact. The axis position is part of the placement because a
@@ -91,13 +103,13 @@ would only move the implied axis.
 
 ## Checks
 
-All checks use each block's placed bounding box.
+All checks use each block's placed bounding box: for a variant-bearing block, that of the shape its entry selects.
 
 | Kind | Rule | `quantity` |
 | --- | --- | --- |
 | `overlap` | No two blocks share area. Touching edges or corners is not overlap. | `overlap_area` |
 | `spacing` | The gap is at least the pair's minimum. The gap is the larger of the horizontal and vertical separations, 0 when touching. It never exceeds the Euclidean distance, so it is the stricter rule at corners. An overlapping pair has a gap of 0, so with a positive minimum it is reported as both `overlap` and `spacing`; with a minimum of 0, as `overlap` only. | `gap` |
-| `symmetry`, pair | For a vertical axis: the doubled x centres of `a` and `b` sum to `2 * twice_position`; their y centres, widths and heights are equal; and `b` is oriented as the mirror image of `a`. A horizontal axis swaps x and y. | `twice_center_sum`, `twice_center_offset`, `width_difference`, `height_difference`, `orientation` |
+| `symmetry`, pair | The two blocks select the same `variant_id`: `measured` is the id `b` selects and `required` the id `a` does, both as strings; a rigid pair selects nothing and has no `variant` entry. Then, for a vertical axis: the doubled x centres of `a` and `b` sum to `2 * twice_position`; their y centres, widths and heights are equal; and `b` is oriented as the mirror image of `a`. A horizontal axis swaps x and y. | `variant`, `twice_center_sum`, `twice_center_offset`, `width_difference`, `height_difference`, `orientation` |
 | `symmetry`, self | The doubled centre across the axis equals `twice_position`. Any orientation is allowed. | `twice_center` |
 | `proximity` | The gap (as for `spacing`) between every two members is at most `max_gap`. | `gap` |
 | `alignment` | Every block's named edge or centre is on the same line as the first block's. Centres are compared doubled. | `edge_position`, `twice_center_position` |
@@ -168,7 +180,7 @@ one report. `--seed` defaults to 0 and `--moves`, the move budget, to 10 000.
 
 | Status | Meaning | Other fields |
 | --- | --- | --- |
-| `placed` | A placement the checker found satisfied. | `placement`, `area`, `wirelength`, `dead_space`, `check` |
+| `placed` | A placement the checker found satisfied. | `placement`, `area`, `wirelength`, `dead_space`, `check`; and, when a block has variants, `dead_space_fraction`, `packing_efficiency` |
 | `infeasible` | Proved, without searching, that no placement satisfies the problem. | `cause` |
 | `exhausted` | The search stopped before every constraint was met. No placement is returned. | `broken`, all kinds of constraint the best candidate still broke, in checker order even beyond the detail limit |
 | `unsupported` | A constraint is outside the placer's model or the best candidate exceeds a document limit. | `cause` |
@@ -176,20 +188,30 @@ one report. `--seed` defaults to 0 and `--moves`, the move budget, to 10 000.
 `area` is the area of the bounding box of every block, in square database
 units; `dead_space` is that less the area of the blocks; `wirelength` is the
 sum over nets of the half-perimeter of the bounding box of the net's pins,
-each oriented with its block. `check` is the full `analog-pcell.check/1`
-report on `placement`. `moves_used` is at most `moves`: the search also stops
+each oriented with its block. A variant-bearing block counts, and its pins
+are read, by the shape its entry selects. When the problem has a
+variant-bearing block the outcome also carries two fractions, each
+`{numerator, denominator}` in lowest terms with a positive denominator:
+`dead_space_fraction` is `dead_space / area`, and `packing_efficiency` is the
+area of the selected shapes over `area`. A rigid problem reports neither, and
+its report is unchanged. The placement carries each selected `variant_id`,
+with which a caller recovers the generator `params` from the problem.
+
+`check` is the full `analog-pcell.check/1` report on `placement`. `moves_used` is at most `moves`: the search also stops
 after an eighth of the budget without a new best. An empty floorplan uses
 zero moves and passes through the checker. The same problem, seed and
 budget give the same bytes on every platform: the search uses integer
-arithmetic only.
+arithmetic only. When a block has variants and the domain below is within
+the work bound, the search is exact instead: it makes no moves, `moves_used`
+is `0`, and `moves` does not bound it.
 
 A `cause` is `{kind, ...}` with one of these kinds:
 
 | Kind | Proof | Fields |
 | --- | --- | --- |
-| `no_legal_position` | The problem has an outline, and no orientation of the block fits inside it without covering a keep-out. The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. | `block` |
-| `pair_size` | The two blocks of a pair differ in width or height, so their boxes can never mirror. | `axis`, `a`, `b` |
-| `parity` | The self-symmetric blocks of the axis differ in the parity of their extent across it, so no axis position is exact for all of them. | `axis` |
+| `no_legal_position` | The problem has an outline, and no orientation of any shape of the block fits inside it without covering a keep-out. The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. | `block` |
+| `pair_size` | The two blocks of the pair share no variant of one width and height, so their boxes can never mirror. | `axis`, `a`, `b` |
+| `parity` | No choice of shapes gives the self-symmetric blocks of the axis one parity of extent across it, so no axis position is exact for all of them. | `axis` |
 | `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
 | `coordinate_range` | The best candidate cannot be translated to keep every block origin within ±2^30 and every doubled axis within ±2^31, or a metric of the checker-approved placement exceeds the signed 64-bit report range. This describes the candidate only. (`unsupported`) | none |
 
@@ -213,7 +235,52 @@ A `cause` is `{kind, ...}` with one of these kinds:
 - **Without an outline, keep-outs never make a problem infeasible**: there is
   always room farther out, and the search only pays for them.
 - **Blocks are not rotated.** A block keeps orientation `none`, except the
-  second block of a pair, which takes the mirrored orientation. Pins follow.
+  second block of a pair, which takes the mirrored orientation. Pins follow,
+  those of the selected shape when the block has variants.
+
+### Variants and the exact search
+
+A block with `variants` is **variant-bearing**. Its shapes, and those of the
+other variant-bearing blocks, are selected by the search:
+
+- **Groups.** Each pair with variants is one group: its two blocks select the
+  same `variant_id` and take the same orientation rule as a rigid pair. A
+  variant counts for a pair only when both blocks offer it at one width and
+  height; the group's shapes follow the order of `a`'s `variants`. Every
+  other variant-bearing block, paired or centred or free, is a group of its
+  own. The groups are ordered: each axis's pairs in axis then pair order,
+  then the remaining variant-bearing blocks in block order.
+- **Domain.** Every way the groups have of selecting a shape, with every
+  sequence pair of the floorplan and of each island half, as the seeded
+  search moves them. With `n` items (the blocks in no axis, and one per
+  axis), `m` half-items of an axis (its pairs and its centred blocks) and
+  `p` pairs on it, the work is `(n!)² × ∏(m! × p!) × ∏(shapes per group)`
+  candidates. A selection under which the centred blocks of an axis differ
+  in the parity of their extent across it has no legal candidate, since no
+  axis position centres all of them, and is skipped.
+- **Work bound.** At most 1 048 576 candidates (`MAX_EXACT_CANDIDATES`).
+  Within it every candidate is measured and the best is returned, whatever
+  `moves` says: `moves_used` is `0`. Beyond it the seeded search runs, with
+  a change of a group's shape among its moves. A problem with no
+  variant-bearing block always takes the seeded search, and its report is
+  unchanged.
+- **Objective.** One for the whole run, so that every selection is compared
+  alike: the penalty first, then `area + w × wirelength`, where `w` is the
+  mean over every shape a block may take of `(width + height) / 2`, rounded
+  down and at least 1. For a rigid problem this is the mean block extent, as
+  before.
+- **Tie-break.** The first candidate of the least cost wins. Candidates run
+  with the groups' selections outermost, the last group's shape varying
+  fastest; then the floorplan's `x` sequence and its `y` sequence; then, for
+  each axis in order, the half's sequence across the axis and the ranks of
+  its pair items, the last varying fastest. Each sequence runs through its
+  permutations in lexicographic order, the plain order first. The whole
+  placement is not nudged: it is translated as every candidate is, its
+  lower-left corner to the outline's, or to the origin.
+- **Outcome.** The checker judges the best candidate as for the seeded
+  search: `placed`, or `exhausted` with `broken` naming what it still broke.
+  The proofs of `pair_size`, `parity` and `no_legal_position` consider every
+  shape a block may take before anything is searched.
 
 ## Routing
 
@@ -228,7 +295,8 @@ it. Each breach is an input error that names its path.
 
 **Obstacles.** A wire or via may not meet a keep-out on any layer. A block
 that lists a layer in `obstructs` keeps wires on that layer `spacing` away
-from its bounding box, except that its own pins on that layer remain
+from its bounding box, that of its selected shape when it has variants,
+except that its own pins on that layer remain
 reachable, and only as a point: the route must leave such a pin through a
 via. A pin that lies inside another block's widened box on its layer is not
 reachable, so blocks with pins that close need a `spacing` of 0 on it. Pins count as squares of their layer's wire width and belong to their

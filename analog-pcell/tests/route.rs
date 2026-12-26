@@ -1312,3 +1312,108 @@ fn the_command_exits_by_outcome() {
         .unwrap()
         .contains("route --problem <file>"));
 }
+
+#[test]
+fn routing_and_its_checker_follow_the_selected_shape() {
+    // `dev` is a short box with its pin near its left edge, or a long one
+    // with the pin farther right: the selection moves a net's endpoint and
+    // widens the obstacle.
+    let pin = |name: &str, x: i64, y: i64| json!({"name": name, "x": x, "y": y, "layer": "m1"});
+    let dev = json!({
+        "id": "dev", "obstructs": ["m1"],
+        "variants": [
+            {"variant_id": "short", "bbox": {"x0": 0, "y0": 0, "x1": 20, "y1": 40},
+             "pins": [pin("P", 10, 30)]},
+            {"variant_id": "long", "bbox": {"x0": 0, "y0": 0, "x1": 60, "y1": 40},
+             "pins": [pin("P", 50, 30)]}
+        ]
+    });
+    let box_of = |id: &str, pins: &[Json]| {
+        json!({"id": id, "bbox": {"x0": 0, "y0": 0, "x1": 20, "y1": 40},
+               "obstructs": ["m1"], "pins": pins})
+    };
+    let (problem, plan) = small(
+        vec![
+            dev,
+            box_of("cap", &[pin("P", 10, 10), pin("Q", 10, 30)]),
+            box_of("far", &[pin("Q", 10, 10)]),
+        ],
+        json!({
+            "outline": {"x0": 0, "y0": 0, "x1": 110, "y1": 240},
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "self_symmetric": ["cap"]}],
+            "nets": [
+                {"name": "u", "pins": [{"block": "dev", "pin": "P"}, {"block": "cap", "pin": "P"}]},
+                {"name": "v", "pins": [{"block": "cap", "pin": "Q"}, {"block": "far", "pin": "Q"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[json!({"a": "u", "b": "v", "axis": "ax"})])
+        }),
+    );
+    let placement = |variant: &str| {
+        json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "dev", "x": 0, "y": 0, "variant_id": variant},
+                       {"id": "cap", "x": 80, "y": 0},
+                       {"id": "far", "x": 0, "y": 200}],
+            "axes": [{"id": "ax", "twice_position": 180}]
+        })
+    };
+    let short = solve_with(&problem, &plan, &placement("short"));
+    let long = solve_with(&problem, &plan, &placement("long"));
+    for report in [&short, &long] {
+        assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+    }
+    // A pin on the layer its block draws on is left through a via, so each
+    // route records where the selected pin is.
+    let vias = |report: &RouteReport| net(routed(report).0, "u").vias.clone();
+    assert!(
+        vias(&short).contains(&Point { x: 10, y: 30 }),
+        "{:?}",
+        vias(&short)
+    );
+    assert!(
+        vias(&long).contains(&Point { x: 50, y: 30 }),
+        "{:?}",
+        vias(&long)
+    );
+    assert_ne!(vias(&short), vias(&long));
+
+    // The routes drawn for the short box do not serve the long one: the pin
+    // has moved, and the old via now sits inside the box.
+    let drawn = serde_json::to_value(routed(&short).0).unwrap();
+    let verdict = judge_with(&problem, &plan, &placement("long"), &drawn).unwrap();
+    assert!(!verdict.satisfied);
+    let defects = &verdict.defects;
+    assert!(
+        defects
+            .iter()
+            .any(|d| matches!(d, Defect::Open { ref net, .. } if net == "u"))
+            && defects.iter().any(|d| matches!(
+                d,
+                Defect::Obstructed { ref net, ref block, .. } if net == "u" && block == "dev"
+            )),
+        "{verdict:?}"
+    );
+
+    // A hand-drawn wire clear of the short box on the layer it draws on is
+    // inside the long one.
+    let wire = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "v", "vias": [],
+         "segments": [{"layer": "m1", "x0": 40, "y0": 30, "x1": 60, "y1": 30}]}
+    ]});
+    let clear = judge_with(&problem, &plan, &placement("short"), &wire).unwrap();
+    let blocked = judge_with(&problem, &plan, &placement("long"), &wire).unwrap();
+    assert!(
+        !clear
+            .defects
+            .iter()
+            .any(|d| matches!(d, Defect::Obstructed { .. })),
+        "{clear:?}"
+    );
+    assert!(
+        blocked.defects.iter().any(|d| matches!(
+            d,
+            Defect::Obstructed { ref net, ref block, .. } if net == "v" && block == "dev"
+        )),
+        "{blocked:?}"
+    );
+}

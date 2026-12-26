@@ -1,0 +1,60 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "../../plan.json",
+  "blocks": [
+    {
+      "id": "left",
+      "variants": [
+        {
+          "variant_id": "f2",
+          "bbox": { "x0": 0, "y0": 0, "x1": 10, "y1": 8 },
+          "params": { "fingers": 2 }
+        },
+        {
+          "variant_id": "f4",
+          "bbox": { "x0": 0, "y0": 0, "x1": 5, "y1": 16 },
+          "params": { "fingers": 4 }
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "variants": [
+        {
+          "variant_id": "f4",
+          "bbox": { "x0": 0, "y0": 0, "x1": 5, "y1": 16 },
+          "params": { "fingers": 4 }
+        },
+        {
+          "variant_id": "f2",
+          "bbox": { "x0": 0, "y0": 0, "x1": 10, "y1": 8 },
+          "params": { "fingers": 2 }
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "variants": [
+        {
+          "variant_id": "m1",
+          "bbox": { "x0": 0, "y0": 0, "x1": 8, "y1": 10 },
+          "params": { "multiplier": 1 }
+        },
+        {
+          "variant_id": "m4",
+          "bbox": { "x0": 0, "y0": 0, "x1": 20, "y1": 4 },
+          "params": { "multiplier": 4 }
+        }
+      ]
+    }
+  ],
+  "symmetry_axes": [
+    {
+      "id": "diff",
+      "axis": "vertical",
+      "pairs": [{ "a": "left", "b": "right" }],
+      "self_symmetric": ["tail"]
+    }
+  ]
+}

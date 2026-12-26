@@ -142,3 +142,42 @@ fn a_saved_problem_reads_back_with_and_without_an_outline() {
         assert_eq!(Problem::from_json(&saved).unwrap(), problem);
     }
 }
+
+#[test]
+fn a_problem_with_variants_and_its_placement_read_back() {
+    let problem = Problem::from_json(include_str!("fixtures/place/variant/problem.json")).unwrap();
+    let left = &problem.blocks[0];
+    assert_eq!(left.bbox, None);
+    assert_eq!(left.variants.len(), 2);
+    assert_eq!(left.variants[0].variant_id, "f2");
+    assert_eq!(
+        left.variants[0].params,
+        Some(serde_json::json!({"fingers": 2}))
+    );
+    assert!(left.variants[1].bbox.x0 < left.variants[1].bbox.x1);
+    let saved = serde_json::to_string(&problem).unwrap();
+    assert!(!saved.contains("\"bbox\":null"), "{saved}");
+    assert!(saved.contains(r#""variants""#));
+    assert_eq!(Problem::from_json(&saved).unwrap(), problem);
+    assert_eq!(
+        serde_json::from_reader::<_, Problem>(saved.as_bytes()).unwrap(),
+        problem
+    );
+
+    // The rigid plan of the same fixture reads back with neither field.
+    let rigid = Problem::from_json(include_str!("fixtures/place/problem.json")).unwrap();
+    let saved = serde_json::to_string(&rigid).unwrap();
+    assert!(!saved.contains("\"variants\""), "{saved}");
+
+    let text = r#"{"schema":"analog-pcell.placement/1","dbu_nm":1,
+        "blocks":[{"id":"left","x":0,"y":0,"variant_id":"f2"},
+                  {"id":"right","x":20,"y":0,"orientation":"mirror_x","variant_id":"f2"},
+                  {"id":"tail","x":0,"y":8}],"axes":[]}"#;
+    let placement = Placement::from_json(text).unwrap();
+    assert_eq!(placement.blocks[0].variant_id.as_deref(), Some("f2"));
+    assert_eq!(placement.blocks[2].variant_id, None);
+    let saved = serde_json::to_string(&placement).unwrap();
+    assert!(saved.contains("\"variant_id\""));
+    assert!(!saved.contains("\"variant_id\":null"), "{saved}");
+    assert_eq!(Placement::from_json(&saved).unwrap(), placement);
+}

@@ -18,7 +18,18 @@
 //! every pair is mirrored in integer database units and every self-symmetric
 //! block is centred to the unit. The half's second sequence is derived from
 //! its first so that nothing is ever nearer the axis than a self-symmetric
-//! block: the code is symmetric-feasible by construction.
+//! block: the code is symmetry-feasible by construction.
+//!
+//! A block may offer variants, a finite set of caller-supplied shapes in
+//! place of the continuous shape curve of the slicing-floorplan literature.
+//! Which one it takes is part of the search: a candidate is measured with
+//! the shapes it selects, and the two blocks of a pair select the same
+//! variant. The domain is every variant choice with every sequence pair of
+//! the floorplan and of each island half. When it holds at most
+//! [`MAX_EXACT_CANDIDATES`] candidates, all of them are measured and the
+//! best is returned, so the random search plays no part. A larger domain is
+//! annealed, with a change of variant among the moves. The domain, the
+//! objective and the tie-break are stated in `docs/formats.md`.
 //!
 //! Keep-outs, the outline, proximity and alignment are not structural. They
 //! are a penalty the search minimises before area and wirelength, and the
@@ -37,9 +48,10 @@ use crate::check::check_with_kinds;
 use crate::error::InputError;
 use crate::geometry::{orient, orient_point};
 use crate::model::{
-    Axis, AxisPosition, Edge, LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect,
-    SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
+    Axis, AxisPosition, Block, Edge, LayoutPlan, Orientation, Pin, PlacedBlock, Placement, Problem,
+    Rect, SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
 };
+use crate::pattern::Fraction;
 use crate::validate;
 use crate::{Kind, Report as CheckReport};
 
@@ -50,6 +62,11 @@ mod random;
 
 /// Schema identifier of the report.
 pub const PLACE_SCHEMA: &str = "analog-pcell.place/1";
+/// Most candidates the exact search measures, when a block has variants.
+/// A candidate is one variant choice with one sequence pair of the floorplan
+/// and of each island half. A problem with a larger domain is left to the
+/// seeded search.
+pub const MAX_EXACT_CANDIDATES: u128 = 1 << 20;
 /// Temperature steps; each is three quarters of the one before.
 const COOLING_STAGES: u64 = 50;
 /// The search stops after this fraction of the budget without a new best.
@@ -67,7 +84,8 @@ const ORIENTATIONS: [Orientation; 4] = [
 pub struct Options {
     /// Seed of the random sequence.
     pub seed: u64,
-    /// Most moves the search may make.
+    /// Most moves the seeded search may make. It does not bound the exact
+    /// search.
     pub moves: u64,
 }
 
@@ -89,12 +107,14 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cause {
-    /// No orientation of the block fits in the outline without covering a keep-out.
+    /// The problem has an outline, and no orientation of any shape of the
+    /// block fits inside it without covering a keep-out.
     NoLegalPosition {
         /// The block.
         block: String,
     },
-    /// The blocks of the pair differ in width or height, so no placement mirrors one onto the other.
+    /// The two blocks of the pair share no variant of one width and height,
+    /// so their boxes can never mirror.
     PairSize {
         /// The symmetry axis.
         axis: String,
@@ -103,7 +123,8 @@ pub enum Cause {
         /// The other.
         b: String,
     },
-    /// The self-symmetric blocks of the axis differ in the parity of their extent across it, so no axis position centres all of them.
+    /// No choice of variants gives the self-symmetric blocks of the axis one
+    /// parity of extent across it, so no axis position is exact for all of them.
     Parity {
         /// The symmetry axis.
         axis: String,
@@ -120,6 +141,11 @@ pub enum Cause {
 }
 
 /// The result of a search.
+///
+/// The `placed` variant carries the whole placement and the checker's report;
+/// one is built per run and never held in bulk, so its size over the others
+/// is accepted rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
@@ -133,6 +159,13 @@ pub enum Outcome {
         wirelength: i64,
         /// `area` less the area of the blocks.
         dead_space: i64,
+        /// `dead_space / area`, in lowest terms. Present when a block has variants.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dead_space_fraction: Option<Fraction>,
+        /// The area of the selected shapes over `area`, in lowest terms.
+        /// Present when a block has variants.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        packing_efficiency: Option<Fraction>,
         /// The checker's verdict on `placement`.
         check: CheckReport,
     },
@@ -174,7 +207,8 @@ pub struct Report {
     pub seed: u64,
     /// The move budget the search was given.
     pub moves: u64,
-    /// Moves the search made, at most `moves`.
+    /// Moves the seeded search made, at most `moves`. Zero when the exact
+    /// search ran, when nothing was searched, or when a proof was returned.
     pub moves_used: u64,
     /// What it found.
     pub outcome: Outcome,
@@ -183,12 +217,14 @@ pub struct Report {
 /// Searches for a placement of every block that the checker finds satisfied.
 ///
 /// Overlap, spacing and symmetry hold for every candidate by construction.
-/// Infeasible is returned only when proved: a pair whose blocks differ in
-/// size, self-symmetric blocks that cannot share an exact axis position, or,
-/// given an outline, a block that no orientation fits into it clear of every
-/// keep-out. Without an outline there is always room farther out, so keep-outs
-/// then only raise the cost. A search that runs out of moves is `Exhausted`,
-/// never `Infeasible`.
+/// Infeasible is returned only when proved: a pair whose blocks share no
+/// variant of one size, self-symmetric blocks that cannot share an exact
+/// axis position whatever variants they take, or, given an outline, a block
+/// no shape of which fits into it clear of every keep-out. Without an
+/// outline there is always room farther out, so keep-outs then only raise
+/// the cost. A seeded search that runs out of moves is `Exhausted`, never
+/// `Infeasible`. A problem with variants whose domain is within
+/// [`MAX_EXACT_CANDIDATES`] is searched exactly, whatever the move budget.
 pub fn place(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -207,43 +243,11 @@ pub fn place(
         return Ok(report(0, outcome));
     }
 
-    let mut rng = Rng::new(options.seed);
-    let mut current = model.initial_state();
-    let mut current_eval = evaluate(&model, &current);
-    let mut temperature = current_eval.cost.objective.max(1);
-    let mut best = current.clone();
-    let mut best_cost = current_eval.cost;
-    let stage = (options.moves / COOLING_STAGES).max(1);
-    let stall = (options.moves / STALL_DIVISOR).max(1);
-    let mut since_best = 0;
-    let mut moves_used = 0;
-    while moves_used < options.moves && !model.items.is_empty() {
-        if moves_used > 0 && moves_used % stage == 0 {
-            temperature = (temperature * 3 / 4).max(1);
-        }
-        let movement = propose(&model, &mut current, &mut rng);
-        let trial = evaluate(&model, &current);
-        let accepted = trial.cost <= current_eval.cost
-            || (rng.next() >> 32)
-                < exp_neg(trial.cost.rise(current_eval.cost, model.big), temperature);
-        moves_used += 1;
-        if accepted {
-            let improved = trial.cost < best_cost;
-            best_cost = best_cost.min(trial.cost);
-            current_eval = trial;
-            if improved {
-                best = current.clone();
-                since_best = 0;
-                continue;
-            }
-        } else {
-            undo(&mut current, movement);
-        }
-        since_best += 1;
-        if since_best >= stall {
-            break;
-        }
-    }
+    let (best, moves_used) = if model.exact() {
+        (exhaustive(&model), 0)
+    } else {
+        anneal(&model, options)
+    };
 
     let found = evaluate(&model, &best);
     if found.out_of_range {
@@ -251,7 +255,8 @@ pub fn place(
         let cause = Cause::CoordinateRange;
         return Ok(report(moves_used, Outcome::Unsupported { cause }));
     }
-    let resolved = validate::resolve_placement(problem, &found.placement, index)?;
+    let placement = document(&model, &best, &found);
+    let resolved = validate::resolve_placement(problem, &placement, index)?;
     let (verdict, broken) = check_with_kinds(problem, plan, &resolved);
     let outcome = if verdict.satisfied {
         let (Ok(area), Ok(wirelength), Ok(dead_space)) = (
@@ -262,17 +267,40 @@ pub fn place(
             let cause = Cause::CoordinateRange;
             return Ok(report(moves_used, Outcome::Unsupported { cause }));
         };
+        // The fractions describe a placement that selected its shapes. A
+        // rigid problem keeps its report.
+        let selected = (!model.groups.is_empty()).then(|| {
+            (
+                fraction(found.dead_space, found.area),
+                fraction(found.area - found.dead_space, found.area),
+            )
+        });
         Outcome::Placed {
-            placement: found.placement,
+            placement,
             area,
             wirelength,
             dead_space,
+            dead_space_fraction: selected.map(|(dead, _)| dead),
+            packing_efficiency: selected.map(|(_, packed)| packed),
             check: verdict,
         }
     } else {
         Outcome::Exhausted { broken }
     };
     Ok(report(moves_used, outcome))
+}
+
+/// `num / den` in lowest terms, for `num >= 0` and `den > 0`.
+fn fraction(num: i128, den: i128) -> Fraction {
+    let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let gcd = a.max(1) as i128;
+    Fraction {
+        numerator: num / gcd,
+        denominator: den / gcd,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,20 +316,41 @@ struct Island {
     pairs: Vec<(usize, usize)>,
     selfs: Vec<usize>,
     members: Vec<usize>,
-    /// Extent of each half-item across the axis, doubled, and along it. The
-    /// pair items come first, then the self-symmetric ones.
-    sizes: Vec<(i64, i64)>,
-    /// Least distance of each half-item from the axis, doubled.
+    /// Least distance of each half-item from the axis, doubled. The pair
+    /// items come first, then the self-symmetric ones.
     base: Vec<i64>,
     /// Spacing held between any two members that are not a pair.
     outer: i64,
 }
 
+/// One shape a block may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Footprint {
+    bbox: Rect,
+    /// The pins, by name in the order of the block's first shape, so that
+    /// a net's pin has one index whatever shape is selected.
+    pins: Vec<Pin>,
+    /// The index of the variant in `block.variants`; absent for a rigid block.
+    variant: Option<usize>,
+}
+
 /// The problem as the placer sees it.
 struct Model<'a> {
     problem: &'a Problem,
-    blocks: Vec<Rect>,
-    block_area: i128,
+    /// Each block's shapes: its `bbox` alone when rigid; for a block with
+    /// variants, each of them; for a pair, only the shapes both blocks offer
+    /// at one width and height, in the order of `a`'s variants. A pair's two
+    /// lists are parallel, so one index selects a shape of each.
+    shapes: Vec<Vec<Footprint>>,
+    /// Each pair with variants, in axis then pair order, then each other
+    /// block with variants in block order. Its blocks share one index into
+    /// their shapes. Empty for a rigid problem.
+    groups: Vec<Vec<usize>>,
+    /// The entries of `groups` with more than one shape.
+    movable: Vec<usize>,
+    /// The first pair whose blocks share no shape of one size, as
+    /// `(axis, a, b)` by index.
+    mismatched: Option<(usize, usize, usize)>,
     spacings: BTreeMap<(usize, usize), i64>,
     min_spacing: i64,
     items: Vec<Item>,
@@ -310,18 +359,20 @@ struct Model<'a> {
     keep_outs: Vec<Rect>,
     proximity: Vec<(Vec<usize>, i64)>,
     alignments: Vec<(Edge, Vec<usize>)>,
-    /// For each net, its pins as `(block, local x, local y)`.
-    nets: Vec<Vec<(usize, i64, i64)>>,
+    /// For each net, its pins as `(block, index into the block's shape pins)`.
+    nets: Vec<Vec<(usize, usize)>>,
     /// Weight of one unit of wirelength, in square database units.
     wire_weight: i128,
     /// Annealing weight of one unit of penalty; larger than any area and
-    /// wirelength. Candidates are ranked by [`Cost`], which does not use it.
+    /// wirelength of any selection. Candidates are ranked by [`Cost`], which
+    /// does not use it.
     big: i128,
     /// Largest nudge of the whole placement, in database units.
     nudge: i64,
 }
 
-/// The search's state: the sequence pairs and a translation of the whole.
+/// The search's state: the sequence pairs, the selected shapes and a
+/// translation of the whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
     x: Vec<usize>,
@@ -329,6 +380,9 @@ struct State {
     /// For each island, its sequence across the axis and the rank of each
     /// pair item along it.
     halves: Vec<(Vec<usize>, Vec<usize>)>,
+    /// The shape each block takes, as an index into its entry in `shapes`.
+    /// A pair's two blocks share one.
+    chosen: Vec<usize>,
     shift: (i64, i64),
 }
 
@@ -349,13 +403,20 @@ impl Cost {
     }
 }
 
+/// One candidate, measured. Its placement document is written once, for the
+/// best.
 struct Evaluation {
     cost: Cost,
-    placement: Placement,
+    origins: Vec<(i64, i64)>,
+    facings: Vec<Orientation>,
+    /// Doubled coordinate of each axis, before the translation.
+    twice: Vec<i64>,
+    /// The translation added to every origin and axis.
+    at: (i64, i64),
     area: i128,
     wirelength: i128,
     dead_space: i128,
-    /// Some coordinate of `placement` is beyond what a document may hold.
+    /// Some coordinate of the placement is beyond what a document may hold.
     out_of_range: bool,
 }
 
@@ -363,6 +424,8 @@ struct Evaluation {
 enum Movement {
     Top(usize, usize, bool),
     Island(usize, usize, usize, bool),
+    /// A group took another shape; the index is its shape before the move.
+    Shape(usize, usize),
     Nudge(i64, i64),
     /// A move with nothing to change.
     Stay,
@@ -454,10 +517,132 @@ fn mentions(axis: &SymmetryAxis, id: &str) -> bool {
     axis.pairs.iter().any(|p| p.a == id || p.b == id) || axis.self_symmetric.iter().any(|s| s == id)
 }
 
+/// `n!`, saturating.
+fn factorial(n: usize) -> u128 {
+    (1..=n).fold(1u128, |a, k| a.saturating_mul(k as u128))
+}
+
+/// Every permutation of `0..n`, in lexicographic order; the first is `0..n`.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    let mut all = vec![(0..n).collect::<Vec<usize>>()];
+    while let Some(mut next) = all.last().cloned() {
+        if !next_permutation(&mut next) {
+            break;
+        }
+        all.push(next);
+    }
+    all
+}
+
+/// Rewrites `p` as the next permutation in lexicographic order, and says
+/// whether there was one.
+fn next_permutation(p: &mut [usize]) -> bool {
+    let Some(k) = (0..p.len().saturating_sub(1))
+        .rev()
+        .find(|&k| p[k] < p[k + 1])
+    else {
+        return false;
+    };
+    let l = (k + 1..p.len())
+        .rev()
+        .find(|&l| p[k] < p[l])
+        .expect("p[k + 1] qualifies");
+    p.swap(k, l);
+    p[k + 1..].reverse();
+    true
+}
+
+/// The shapes of a block, each with the index of the variant it is. The pins
+/// follow the first shape's order by name: a pin the first shape has and
+/// another lacks is on no net, and keeps the first's coordinates, which are
+/// never read.
+fn footprints(block: &Block) -> Vec<Footprint> {
+    if let Some(bbox) = block.bbox {
+        return vec![Footprint {
+            bbox,
+            pins: block.pins.clone(),
+            variant: None,
+        }];
+    }
+    let first = &block.variants[0].pins;
+    block
+        .variants
+        .iter()
+        .enumerate()
+        .map(|(v, variant)| Footprint {
+            bbox: variant.bbox,
+            pins: first
+                .iter()
+                .map(|pin| {
+                    variant
+                        .pins
+                        .iter()
+                        .find(|q| q.name == pin.name)
+                        .unwrap_or(pin)
+                        .clone()
+                })
+                .collect(),
+            variant: Some(v),
+        })
+        .collect()
+}
+
+/// The variant a shape selects, by id; equal for two rigid shapes.
+fn variant_of<'a>(problem: &'a Problem, block: usize, shape: &Footprint) -> Option<&'a str> {
+    shape
+        .variant
+        .map(|v| problem.blocks[block].variants[v].variant_id.as_str())
+}
+
 impl<'a> Model<'a> {
     fn new(problem: &'a Problem, index: &BTreeMap<&str, usize>) -> Self {
         let of = |id: &str| index[id];
-        let blocks: Vec<Rect> = problem.blocks.iter().map(|b| b.bbox).collect();
+        let mut shapes: Vec<Vec<Footprint>> = problem.blocks.iter().map(footprints).collect();
+        let mut mismatched = None;
+        // A pair mirrors one shape onto the other, so it keeps the shapes both
+        // blocks offer at one width and height, in the order of `a`'s. None
+        // shared is a proof, recorded here and returned by `prove`.
+        for (k, axis) in problem.symmetry_axes.iter().enumerate() {
+            for pair in &axis.pairs {
+                let (a, b) = (of(&pair.a), of(&pair.b));
+                let size = |f: &Footprint| (width(f.bbox), height(f.bbox));
+                let shared: Vec<(Footprint, Footprint)> = shapes[a]
+                    .iter()
+                    .filter_map(|fa| {
+                        let fb = shapes[b].iter().find(|fb| {
+                            variant_of(problem, b, fb) == variant_of(problem, a, fa)
+                                && size(fb) == size(fa)
+                        })?;
+                        Some((fa.clone(), fb.clone()))
+                    })
+                    .collect();
+                if shared.is_empty() {
+                    mismatched = mismatched.or(Some((k, a, b)));
+                    continue;
+                }
+                let (mine, yours): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
+                shapes[a] = mine;
+                shapes[b] = yours;
+            }
+        }
+        let mut grouped = vec![false; shapes.len()];
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for axis in &problem.symmetry_axes {
+            for pair in &axis.pairs {
+                let (a, b) = (of(&pair.a), of(&pair.b));
+                if !problem.blocks[a].variants.is_empty() {
+                    groups.push(vec![a, b]);
+                    grouped[a] = true;
+                    grouped[b] = true;
+                }
+            }
+        }
+        for (b, block) in problem.blocks.iter().enumerate() {
+            if !block.variants.is_empty() && !grouped[b] {
+                groups.push(vec![b]);
+            }
+        }
+
         let spacings: BTreeMap<(usize, usize), i64> = problem
             .spacings
             .iter()
@@ -468,7 +653,7 @@ impl<'a> Model<'a> {
             .collect();
         let min_spacing = problem.min_spacing;
 
-        let mut island_of = vec![None; blocks.len()];
+        let mut island_of = vec![None; shapes.len()];
         let islands: Vec<Island> = problem
             .symmetry_axes
             .iter()
@@ -507,32 +692,17 @@ impl<'a> Model<'a> {
                     })
                     .chain(selfs.iter().map(|_| 0))
                     .collect();
-                let size = |b: usize, doubled: bool| {
-                    let (w, h) = (width(blocks[b]), height(blocks[b]));
-                    match (axis.axis, doubled) {
-                        (Axis::Vertical, true) => (2 * w, h),
-                        (Axis::Vertical, false) => (w, h),
-                        (Axis::Horizontal, true) => (2 * h, w),
-                        (Axis::Horizontal, false) => (h, w),
-                    }
-                };
-                let sizes = pairs
-                    .iter()
-                    .map(|&(a, _)| size(a, true))
-                    .chain(selfs.iter().map(|&s| size(s, false)))
-                    .collect();
                 Island {
                     axis: axis.axis,
                     pairs,
                     selfs,
                     members,
-                    sizes,
                     base,
                     outer,
                 }
             })
             .collect();
-        let items: Vec<Item> = (0..blocks.len())
+        let items: Vec<Item> = (0..shapes.len())
             .filter(|b| island_of[*b].is_none())
             .map(Item::Block)
             .chain((0..islands.len()).map(Item::Island))
@@ -548,49 +718,56 @@ impl<'a> Model<'a> {
             .iter()
             .map(|a| (a.edge, a.blocks.iter().map(|id| of(id)).collect()))
             .collect();
-        let nets: Vec<Vec<(usize, i64, i64)>> = problem
+        let nets: Vec<Vec<(usize, usize)>> = problem
             .nets
             .iter()
             .map(|net| {
                 net.pins
                     .iter()
-                    .filter_map(|p| {
+                    .map(|p| {
                         let b = of(&p.block);
-                        problem.blocks[b]
+                        let k = shapes[b][0]
                             .pins
                             .iter()
-                            .find(|q| q.name == p.pin)
-                            .map(|pin| (b, pin.x, pin.y))
+                            .position(|q| q.name == p.pin)
+                            .expect("validated");
+                        (b, k)
                     })
                     .collect()
             })
             .collect();
 
-        let count = blocks.len() as i128;
         let max_spacing = spacings
             .values()
             .copied()
             .chain([min_spacing])
             .max()
             .unwrap_or(0);
-        let span: i128 = blocks
+        // The widest and the tallest shape of each block, so that the bounds
+        // below hold whatever the selection.
+        let bound = |measure: fn(Rect) -> i64| -> Vec<i64> {
+            shapes
+                .iter()
+                .map(|s| s.iter().map(|f| measure(f.bbox)).max().unwrap_or(0))
+                .collect()
+        };
+        let (widest, tallest) = (bound(width), bound(height));
+        let span: i128 = widest.iter().map(|&w| (w + max_spacing) as i128).sum();
+        let rise: i128 = tallest.iter().map(|&h| (h + max_spacing) as i128).sum();
+        // The mean extent over every shape a block may take, so that the
+        // weight is one number for a run and every selection is compared alike.
+        let extents: i128 = shapes
             .iter()
-            .map(|r| (width(*r) + max_spacing) as i128)
+            .flatten()
+            .map(|f| i128::from(width(f.bbox) + height(f.bbox)))
             .sum();
-        let rise: i128 = blocks
-            .iter()
-            .map(|r| (height(*r) + max_spacing) as i128)
-            .sum();
-        let mean_extent = if count == 0 {
+        let shape_count: i128 = shapes.iter().map(|s| s.len() as i128).sum();
+        let mean_extent = if shape_count == 0 {
             0
         } else {
-            blocks
-                .iter()
-                .map(|r| (width(*r) + height(*r)) as i128)
-                .sum::<i128>()
-                / (2 * count)
+            extents / (2 * shape_count)
         };
-        let wire_weight = (mean_extent).max(1);
+        let wire_weight = mean_extent.max(1);
         let pins: i128 = nets.iter().map(|net| net.len() as i128).sum();
         let big = 4i128
             .saturating_mul(span)
@@ -602,17 +779,23 @@ impl<'a> Model<'a> {
                     .saturating_mul(pins.saturating_add(1)),
             )
             .saturating_add(1);
-        let nudge = blocks
+        let nudge = widest
             .iter()
-            .map(|r| width(*r).max(height(*r)))
+            .zip(&tallest)
+            .map(|(&w, &h)| w.max(h))
             .max()
             .unwrap_or(1)
             .max(1);
 
+        let movable: Vec<usize> = (0..groups.len())
+            .filter(|&g| shapes[groups[g][0]].len() > 1)
+            .collect();
         Model {
             problem,
-            block_area: blocks.iter().map(|&r| i128::from(area_of(r))).sum(),
-            blocks,
+            shapes,
+            groups,
+            movable,
+            mismatched,
             spacings,
             min_spacing,
             items,
@@ -666,7 +849,79 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Extent of each half-item across the axis, doubled, and along it, for
+    /// the selected shapes `blocks`. The pair items come first, then the
+    /// self-symmetric ones.
+    fn sizes(&self, blocks: &[Rect], island: &Island) -> Vec<(i64, i64)> {
+        let size = |b: usize, doubled: bool| {
+            let (w, h) = (width(blocks[b]), height(blocks[b]));
+            match (island.axis, doubled) {
+                (Axis::Vertical, true) => (2 * w, h),
+                (Axis::Vertical, false) => (w, h),
+                (Axis::Horizontal, true) => (2 * h, w),
+                (Axis::Horizontal, false) => (h, w),
+            }
+        };
+        island
+            .pairs
+            .iter()
+            .map(|&(a, _)| size(a, true))
+            .chain(island.selfs.iter().map(|&s| size(s, false)))
+            .collect()
+    }
+
+    /// The parities of extent across the axis that the self-symmetric blocks
+    /// of the island can take all at once.
+    fn common_parities(&self, island: &Island) -> BTreeSet<i64> {
+        let mut common: Option<BTreeSet<i64>> = None;
+        for &s in &island.selfs {
+            let parities: BTreeSet<i64> = self.shapes[s]
+                .iter()
+                .map(|f| extent(f.bbox, island.axis) % 2)
+                .collect();
+            common = Some(match common {
+                None => parities,
+                Some(c) => c.intersection(&parities).copied().collect(),
+            });
+        }
+        common.unwrap_or_default()
+    }
+
+    /// Whether, with these shapes, the self-symmetric blocks of every island
+    /// have one parity of extent across its axis, so that one axis position
+    /// centres all of them.
+    fn centred(&self, state: &State) -> bool {
+        self.islands.iter().all(|island| {
+            let parity = |&s: &usize| extent(self.shapes[s][state.chosen[s]].bbox, island.axis) % 2;
+            let mut parities = island.selfs.iter().map(parity);
+            parities
+                .next()
+                .is_none_or(|first| parities.all(|p| p == first))
+        })
+    }
+
+    /// The state every search starts from: the plain sequences and each
+    /// block's first shape, except that the centred blocks of an island take
+    /// the first parity they can share.
     fn initial_state(&self) -> State {
+        let mut chosen = vec![0; self.shapes.len()];
+        for island in &self.islands {
+            let common = self.common_parities(island);
+            let Some(&first) = island.selfs.first() else {
+                continue;
+            };
+            let parity = self.shapes[first]
+                .iter()
+                .map(|f| extent(f.bbox, island.axis) % 2)
+                .find(|p| common.contains(p))
+                .expect("proved feasible");
+            for &s in &island.selfs {
+                chosen[s] = self.shapes[s]
+                    .iter()
+                    .position(|f| extent(f.bbox, island.axis) % 2 == parity)
+                    .expect("proved feasible");
+            }
+        }
         State {
             x: (0..self.items.len()).collect(),
             y: (0..self.items.len()).collect(),
@@ -675,22 +930,24 @@ impl<'a> Model<'a> {
                 .iter()
                 .map(|island| {
                     (
-                        (0..island.sizes.len()).collect(),
+                        (0..island.pairs.len() + island.selfs.len()).collect(),
                         (0..island.pairs.len()).collect(),
                     )
                 })
                 .collect(),
+            chosen,
             shift: (0, 0),
         }
     }
 
-    /// Positions the members of island `k`, whose item is at `at`, and returns
-    /// the doubled coordinate of its axis.
+    /// Positions the members of island `k`, of selected shapes `blocks`, whose
+    /// item is at `at`, and returns the doubled coordinate of its axis.
     fn fill_island(
         &self,
         k: usize,
         half: &packing::Half,
         at: (i64, i64),
+        blocks: &[Rect],
         origins: &mut [(i64, i64)],
         facings: &mut [Orientation],
     ) -> i64 {
@@ -704,20 +961,20 @@ impl<'a> Model<'a> {
             let (near, along) = (half.near[i], half.along[i]);
             match island.axis {
                 Axis::Vertical => {
-                    let x0 = (twice - near - 2 * width(self.blocks[a])) / 2;
-                    origins[a] = (x0 - self.blocks[a].x0, py + along - self.blocks[a].y0);
+                    let x0 = (twice - near - 2 * width(blocks[a])) / 2;
+                    origins[a] = (x0 - blocks[a].x0, py + along - blocks[a].y0);
                     origins[b] = (
-                        twice - (x0 + width(self.blocks[a])) + self.blocks[b].x1,
-                        py + along - self.blocks[b].y0,
+                        twice - (x0 + width(blocks[a])) + blocks[b].x1,
+                        py + along - blocks[b].y0,
                     );
                     facings[b] = mirrored(facings[a], Axis::Vertical);
                 }
                 Axis::Horizontal => {
-                    let y0 = (twice - near - 2 * height(self.blocks[a])) / 2;
-                    origins[a] = (px + along - self.blocks[a].x0, y0 - self.blocks[a].y0);
+                    let y0 = (twice - near - 2 * height(blocks[a])) / 2;
+                    origins[a] = (px + along - blocks[a].x0, y0 - blocks[a].y0);
                     origins[b] = (
-                        px + along - self.blocks[b].x0,
-                        twice - (y0 + height(self.blocks[a])) + self.blocks[b].y1,
+                        px + along - blocks[b].x0,
+                        twice - (y0 + height(blocks[a])) + blocks[b].y1,
                     );
                     facings[b] = mirrored(facings[a], Axis::Horizontal);
                 }
@@ -727,19 +984,22 @@ impl<'a> Model<'a> {
             let along = half.along[island.pairs.len() + t];
             match island.axis {
                 Axis::Vertical => {
-                    let x0 = (twice - width(self.blocks[s])) / 2;
-                    origins[s] = (x0 - self.blocks[s].x0, py + along - self.blocks[s].y0);
+                    let x0 = (twice - width(blocks[s])) / 2;
+                    origins[s] = (x0 - blocks[s].x0, py + along - blocks[s].y0);
                 }
                 Axis::Horizontal => {
-                    let y0 = (twice - height(self.blocks[s])) / 2;
-                    origins[s] = (px + along - self.blocks[s].x0, y0 - self.blocks[s].y0);
+                    let y0 = (twice - height(blocks[s])) / 2;
+                    origins[s] = (px + along - blocks[s].x0, y0 - blocks[s].y0);
                 }
             }
         }
         twice
     }
 
-    fn legal_position(&self, b: usize) -> bool {
+    /// Whether some orientation of the shape fits inside the outline without
+    /// covering a keep-out. The left and bottom edges of the legal positions
+    /// are the outline's and the keep-outs', so these are tried exhaustively.
+    fn legal_position(&self, shape: Rect) -> bool {
         let Some(outline) = self.outline else {
             return true;
         };
@@ -747,7 +1007,7 @@ impl<'a> Model<'a> {
             r.x0 >= outline.x0 && r.y0 >= outline.y0 && r.x1 <= outline.x1 && r.y1 <= outline.y1
         };
         ORIENTATIONS.iter().any(|&o| {
-            let local = orient(self.blocks[b], o);
+            let local = orient(shape, o);
             let xs = std::iter::once(outline.x0 - local.x0)
                 .chain(self.keep_outs.iter().map(|k| k.x1 - local.x0));
             let ys = std::iter::once(outline.y0 - local.y0)
@@ -764,26 +1024,20 @@ impl<'a> Model<'a> {
     fn prove(&self) -> Option<Outcome> {
         let name = |b: usize| self.problem.blocks[b].id.clone();
         for (k, axis) in self.problem.symmetry_axes.iter().enumerate() {
-            let island = &self.islands[k];
-            for &(a, b) in &island.pairs {
-                if (width(self.blocks[a]), height(self.blocks[a]))
-                    != (width(self.blocks[b]), height(self.blocks[b]))
-                {
-                    return Some(Outcome::Infeasible {
-                        cause: Cause::PairSize {
-                            axis: axis.id.clone(),
-                            a: name(a),
-                            b: name(b),
-                        },
-                    });
-                }
+            // A pair whose blocks share no shape of one size was recorded in `new`.
+            if let Some((_, a, b)) = self.mismatched.filter(|(j, _, _)| *j == k) {
+                return Some(Outcome::Infeasible {
+                    cause: Cause::PairSize {
+                        axis: axis.id.clone(),
+                        a: name(a),
+                        b: name(b),
+                    },
+                });
             }
-            let parities: BTreeSet<i64> = island
-                .selfs
-                .iter()
-                .map(|&s| extent(self.blocks[s], island.axis) % 2)
-                .collect();
-            if parities.len() > 1 {
+            // Without a centred block every parity is free.
+            if !self.islands[k].selfs.is_empty()
+                && self.common_parities(&self.islands[k]).is_empty()
+            {
                 return Some(Outcome::Infeasible {
                     cause: Cause::Parity {
                         axis: axis.id.clone(),
@@ -792,15 +1046,15 @@ impl<'a> Model<'a> {
             }
         }
         if self.outline.is_some() {
-            for b in 0..self.blocks.len() {
-                if !self.legal_position(b) {
+            for b in 0..self.shapes.len() {
+                if !self.shapes[b].iter().any(|f| self.legal_position(f.bbox)) {
                     return Some(Outcome::Infeasible {
                         cause: Cause::NoLegalPosition { block: name(b) },
                     });
                 }
             }
         }
-        for b in 0..self.blocks.len() {
+        for b in 0..self.shapes.len() {
             let id = &self.problem.blocks[b].id;
             let axes: Vec<String> = self
                 .problem
@@ -820,16 +1074,56 @@ impl<'a> Model<'a> {
         }
         None
     }
+
+    /// The length of every sequence the domain ranges over, in the order the
+    /// exact search enumerates them: the floorplan's `x` and `y`, then each
+    /// island's sequence across its axis and the ranks of its pair items.
+    fn sequences(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.items.len(); 2].into_iter().chain(
+            self.islands
+                .iter()
+                .flat_map(|island| [island.pairs.len() + island.selfs.len(), island.pairs.len()]),
+        )
+    }
+
+    /// How many candidates the exact search measures: every variant choice
+    /// with every sequence pair of the floorplan and of each island half.
+    fn work(&self) -> u128 {
+        self.sequences()
+            .map(factorial)
+            .chain([self.choices()])
+            .fold(1, u128::saturating_mul)
+    }
+
+    /// How many ways the groups can select their shapes, saturating like `factorial`.
+    fn choices(&self) -> u128 {
+        self.groups
+            .iter()
+            .map(|g| self.shapes[g[0]].len() as u128)
+            .fold(1, u128::saturating_mul)
+    }
+
+    /// Whether the exact search runs: a block has variants, and the domain
+    /// is within [`MAX_EXACT_CANDIDATES`].
+    fn exact(&self) -> bool {
+        !self.groups.is_empty() && self.work() <= MAX_EXACT_CANDIDATES
+    }
 }
 
-fn wirelength(model: &Model, origins: &[(i64, i64)], facings: &[Orientation]) -> i128 {
+fn wirelength(
+    model: &Model,
+    state: &State,
+    origins: &[(i64, i64)],
+    facings: &[Orientation],
+) -> i128 {
     model
         .nets
         .iter()
         .map(|net| {
             let mut box_of = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-            for &(b, x, y) in net {
-                let (ox, oy) = orient_point(x, y, facings[b]);
+            for &(b, k) in net {
+                let pin = &model.shapes[b][state.chosen[b]].pins[k];
+                let (ox, oy) = orient_point(pin.x, pin.y, facings[b]);
                 let (x, y) = (ox + origins[b].0, oy + origins[b].1);
                 box_of = (
                     box_of.0.min(x),
@@ -912,10 +1206,13 @@ fn into_range(
     }
 }
 
-/// Packs the state and measures it. The cost is the penalty, then the
-/// bounding-box area and the scaled wirelength.
+/// Packs the state with its selected shapes and measures it. The cost is the
+/// penalty, then the bounding-box area and the scaled wirelength.
 fn evaluate(model: &Model, state: &State) -> Evaluation {
-    let count = model.blocks.len();
+    let count = model.shapes.len();
+    let blocks: Vec<Rect> = (0..count)
+        .map(|b| model.shapes[b][state.chosen[b]].bbox)
+        .collect();
     let halves: Vec<packing::Half> = model
         .islands
         .iter()
@@ -925,7 +1222,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
             let mut half = packing::half(
                 x,
                 &y,
-                &island.sizes,
+                &model.sizes(&blocks, island),
                 &island.base,
                 2 * island.outer,
                 island.outer,
@@ -936,7 +1233,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
             let parity = island
                 .selfs
                 .first()
-                .map_or(half.across, |&s| extent(model.blocks[s], island.axis))
+                .map_or(half.across, |&s| extent(blocks[s], island.axis))
                 % 2;
             for near in &mut half.near[..island.pairs.len()] {
                 *near += (*near + parity) % 2;
@@ -949,7 +1246,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
         .items
         .iter()
         .map(|item| match item {
-            Item::Block(b) => (width(model.blocks[*b]), height(model.blocks[*b])),
+            Item::Block(b) => (width(blocks[*b]), height(blocks[*b])),
             Item::Island(k) => match model.islands[*k].axis {
                 Axis::Vertical => (halves[*k].across, halves[*k].length),
                 Axis::Horizontal => (halves[*k].length, halves[*k].across),
@@ -963,21 +1260,15 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     let mut twice = vec![0; model.islands.len()];
     for (item, &at) in model.items.iter().zip(&positions) {
         match *item {
-            Item::Block(b) => origins[b] = (at.0 - model.blocks[b].x0, at.1 - model.blocks[b].y0),
+            Item::Block(b) => origins[b] = (at.0 - blocks[b].x0, at.1 - blocks[b].y0),
             Item::Island(k) => {
-                twice[k] = model.fill_island(k, &halves[k], at, &mut origins, &mut facings)
+                twice[k] = model.fill_island(k, &halves[k], at, &blocks, &mut origins, &mut facings)
             }
         }
     }
 
     let rects: Vec<Rect> = (0..count)
-        .map(|b| {
-            moved(
-                orient(model.blocks[b], facings[b]),
-                origins[b].0,
-                origins[b].1,
-            )
-        })
+        .map(|b| moved(orient(blocks[b], facings[b]), origins[b].0, origins[b].1))
         .collect();
     let bounds = rects
         .iter()
@@ -994,7 +1285,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     } else {
         i128::from(bounds.2 - bounds.0) * i128::from(bounds.3 - bounds.1)
     };
-    let wirelength = wirelength(model, &origins, &facings);
+    let wirelength = wirelength(model, state, &origins, &facings);
     let (to_x, to_y) = model.outline.map(|o| (o.x0, o.y0)).unwrap_or((0, 0));
     let axes_along = |along: Axis| {
         twice
@@ -1015,21 +1306,44 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     );
     let excess = excess_x as i128 + excess_y as i128;
 
-    let blocks: Vec<PlacedBlock> = (0..count)
+    let block_area: i128 = blocks.iter().map(|&r| i128::from(area_of(r))).sum();
+    let penalty = penalties(model, &rects, dx, dy) + excess;
+    let objective = area.saturating_add(model.wire_weight.saturating_mul(wirelength));
+    Evaluation {
+        cost: Cost { penalty, objective },
+        origins,
+        facings,
+        twice,
+        at: (dx, dy),
+        area,
+        wirelength,
+        dead_space: area - block_area,
+        out_of_range: excess > 0,
+    }
+}
+
+/// The placement document of a measured candidate: where each block goes and
+/// which variant it takes.
+fn document(model: &Model, state: &State, found: &Evaluation) -> Placement {
+    let blocks: Vec<PlacedBlock> = (0..model.shapes.len())
         .map(|b| PlacedBlock {
             id: model.problem.blocks[b].id.clone(),
-            x: origins[b].0 + dx,
-            y: origins[b].1 + dy,
-            orientation: facings[b],
+            x: found.origins[b].0 + found.at.0,
+            y: found.origins[b].1 + found.at.1,
+            orientation: found.facings[b],
+            variant_id: model.shapes[b][state.chosen[b]]
+                .variant
+                .map(|v| model.problem.blocks[b].variants[v].variant_id.clone()),
         })
         .collect();
-    let axes: Vec<AxisPosition> = twice
+    let axes: Vec<AxisPosition> = found
+        .twice
         .iter()
         .zip(&model.problem.symmetry_axes)
         .map(|(&t, axis)| {
             let t = t + match axis.axis {
-                Axis::Vertical => 2 * dx,
-                Axis::Horizontal => 2 * dy,
+                Axis::Vertical => 2 * found.at.0,
+                Axis::Horizontal => 2 * found.at.1,
             };
             AxisPosition {
                 id: axis.id.clone(),
@@ -1037,23 +1351,123 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
             }
         })
         .collect();
-    let placement = Placement {
+    Placement {
         schema: PLACEMENT_SCHEMA.to_owned(),
         dbu_nm: model.problem.dbu_nm,
         blocks,
         axes,
-    };
-
-    let penalty = penalties(model, &rects, dx, dy) + excess;
-    let objective = area.saturating_add(model.wire_weight.saturating_mul(wirelength));
-    Evaluation {
-        cost: Cost { penalty, objective },
-        placement,
-        area,
-        wirelength,
-        dead_space: area - model.block_area,
-        out_of_range: excess > 0,
     }
+}
+
+/// The seeded search: simulated annealing for the move budget. It returns the
+/// best state and the moves it made.
+fn anneal(model: &Model, options: &Options) -> (State, u64) {
+    let mut rng = Rng::new(options.seed);
+    let mut current = model.initial_state();
+    let mut current_eval = evaluate(model, &current);
+    let mut temperature = current_eval.cost.objective.max(1);
+    let mut best = current.clone();
+    let mut best_cost = current_eval.cost;
+    let stage = (options.moves / COOLING_STAGES).max(1);
+    let stall = (options.moves / STALL_DIVISOR).max(1);
+    let mut since_best = 0;
+    let mut moves_used = 0;
+    while moves_used < options.moves && !model.items.is_empty() {
+        if moves_used > 0 && moves_used % stage == 0 {
+            temperature = (temperature * 3 / 4).max(1);
+        }
+        let movement = propose(model, &mut current, &mut rng);
+        let trial = evaluate(model, &current);
+        let accepted = trial.cost <= current_eval.cost
+            || (rng.next() >> 32)
+                < exp_neg(trial.cost.rise(current_eval.cost, model.big), temperature);
+        moves_used += 1;
+        if accepted {
+            let improved = trial.cost < best_cost;
+            best_cost = best_cost.min(trial.cost);
+            current_eval = trial;
+            if improved {
+                best = current.clone();
+                since_best = 0;
+                continue;
+            }
+        } else {
+            undo(model, &mut current, movement);
+        }
+        since_best += 1;
+        if since_best >= stall {
+            break;
+        }
+    }
+    (best, moves_used)
+}
+
+/// The exact search: every candidate of the domain, in the order stated in
+/// `docs/formats.md`. The first with the least cost wins.
+fn exhaustive(model: &Model) -> State {
+    let mut state = model.initial_state();
+    // Every sequence of the domain as the table of its permutations, in the
+    // order of `sequences`. Within a variant choice, the last varies fastest.
+    let tables: Vec<Vec<Vec<usize>>> = model.sequences().map(permutations).collect();
+    let lengths: Vec<usize> = tables.iter().map(Vec::len).collect();
+    let counts: Vec<usize> = model
+        .groups
+        .iter()
+        .map(|g| model.shapes[g[0]].len())
+        .collect();
+    let mut choice = vec![0; counts.len()];
+    let mut index = vec![0; tables.len()];
+    let mut best: Option<(Cost, State)> = None;
+    // The variant choices vary slowest, the last group fastest.
+    loop {
+        for (group, &c) in model.groups.iter().zip(&choice) {
+            for &b in group {
+                state.chosen[b] = c;
+            }
+        }
+        // A choice under which no axis position centres every self-symmetric
+        // block has no legal candidate, whatever the sequences.
+        if model.centred(&state) {
+            index.fill(0);
+            loop {
+                let mut sequence = tables.iter().zip(&index).map(|(t, &i)| &t[i]);
+                state
+                    .x
+                    .clone_from(sequence.next().expect("the floorplan's x"));
+                state
+                    .y
+                    .clone_from(sequence.next().expect("the floorplan's y"));
+                for (x, rank) in &mut state.halves {
+                    x.clone_from(sequence.next().expect("an island's sequence"));
+                    rank.clone_from(sequence.next().expect("its ranks"));
+                }
+                let cost = evaluate(model, &state).cost;
+                if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+                    best = Some((cost, state.clone()));
+                }
+                if !step(&mut index, &lengths) {
+                    break;
+                }
+            }
+        }
+        if !step(&mut choice, &counts) {
+            break;
+        }
+    }
+    best.map_or(state, |(_, best)| best)
+}
+
+/// Advances an index for each length in `lengths` to the next position, the
+/// last index varying fastest, and says whether any position remains.
+fn step(index: &mut [usize], lengths: &[usize]) -> bool {
+    for (i, &len) in index.iter_mut().zip(lengths).rev() {
+        *i += 1;
+        if *i < len {
+            return true;
+        }
+        *i = 0;
+    }
+    false
 }
 
 /// Two distinct positions below `len`, or `(0, 0)` when there are not two.
@@ -1068,7 +1482,8 @@ fn two(rng: &mut Rng, len: usize) -> (usize, usize) {
 
 fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
     let island_moves = if model.islands.is_empty() { 0 } else { 2 };
-    let kinds = 2 + island_moves + usize::from(!model.keep_outs.is_empty());
+    let shape_moves = usize::from(!model.movable.is_empty());
+    let kinds = 2 + island_moves + shape_moves + usize::from(!model.keep_outs.is_empty());
     match rng.below(kinds) {
         0 => {
             let (i, j) = two(rng, state.x.len());
@@ -1096,6 +1511,27 @@ fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
             }
             Movement::Island(k, i, j, across)
         }
+        kind if kind < 2 + island_moves + shape_moves => {
+            // A group with a choice takes another of its shapes at random.
+            let g = model.movable[rng.below(model.movable.len())];
+            let group = &model.groups[g];
+            let count = model.shapes[group[0]].len();
+            let from = state.chosen[group[0]];
+            let other = rng.below(count - 1);
+            let to = if other >= from { other + 1 } else { other };
+            for &b in group {
+                state.chosen[b] = to;
+            }
+            // A shape under which no axis position centres every
+            // self-symmetric block is never legal: the move has nothing to change.
+            if !model.centred(state) {
+                for &b in group {
+                    state.chosen[b] = from;
+                }
+                return Movement::Stay;
+            }
+            Movement::Shape(g, from)
+        }
         _ => {
             let span = (2 * model.nudge + 1) as u64;
             let (dx, dy) = (
@@ -1108,7 +1544,7 @@ fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
     }
 }
 
-fn undo(state: &mut State, movement: Movement) {
+fn undo(model: &Model, state: &mut State, movement: Movement) {
     match movement {
         Movement::Top(i, j, in_y) => {
             if in_y {
@@ -1123,6 +1559,11 @@ fn undo(state: &mut State, movement: Movement) {
                 x.swap(i, j)
             } else {
                 rank.swap(i, j)
+            }
+        }
+        Movement::Shape(g, from) => {
+            for &b in &model.groups[g] {
+                state.chosen[b] = from;
             }
         }
         Movement::Nudge(dx, dy) => state.shift = (state.shift.0 - dx, state.shift.1 - dy),
@@ -1298,5 +1739,188 @@ mod tests {
                 cause: Cause::NoLegalPosition { block: "a".into() }
             }
         );
+    }
+
+    /// A block of `variants`, each `(id, width, height)` from `(0, 0)`.
+    fn varied(id: &str, shapes: &[(&str, i64, i64)]) -> String {
+        let shapes: Vec<String> = shapes
+            .iter()
+            .map(|(v, w, h)| {
+                format!(
+                    "{{\"variant_id\": \"{v}\", \"bbox\": {{\"x0\": 0, \"y0\": 0, \"x1\": {w}, \"y1\": {h}}}}}"
+                )
+            })
+            .collect();
+        format!("{{\"id\": \"{id}\", \"variants\": [{}]}}", shapes.join(","))
+    }
+
+    fn model_of<'p>(problem: &'p Problem, plan: &LayoutPlan) -> Model<'p> {
+        let index = validate::problem_index(problem, plan).unwrap();
+        Model::new(problem, &index)
+    }
+
+    #[test]
+    fn the_helpers_of_the_exact_search_count_and_order_as_documented() {
+        assert_eq!(
+            (0..7).map(factorial).collect::<Vec<_>>(),
+            [1, 1, 2, 6, 24, 120, 720]
+        );
+        assert_eq!(factorial(40), u128::MAX);
+        assert_eq!(permutations(0), [Vec::<usize>::new()]);
+        assert_eq!(permutations(1), [vec![0usize]]);
+        assert_eq!(
+            permutations(3),
+            [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0]
+            ]
+        );
+        assert_eq!(permutations(6).len(), 720);
+
+        let mut index = vec![0, 0, 0];
+        let mut seen = vec![index.clone()];
+        while step(&mut index, &[2, 1, 3]) {
+            seen.push(index.clone());
+        }
+        assert_eq!(
+            seen,
+            [
+                [0, 0, 0],
+                [0, 0, 1],
+                [0, 0, 2],
+                [1, 0, 0],
+                [1, 0, 1],
+                [1, 0, 2]
+            ]
+        );
+
+        let fraction_of = |num, den| fraction(num, den);
+        assert_eq!(
+            fraction_of(265, 666),
+            Fraction {
+                numerator: 265,
+                denominator: 666
+            }
+        );
+        assert_eq!(
+            fraction_of(240, 240),
+            Fraction {
+                numerator: 1,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            fraction_of(0, 240),
+            Fraction {
+                numerator: 0,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            fraction_of(802, 1332),
+            Fraction {
+                numerator: 401,
+                denominator: 666
+            }
+        );
+    }
+
+    #[test]
+    fn the_domain_is_every_choice_with_every_sequence_pair() {
+        // Two free blocks and an island of one pair and one centred block.
+        let plan = layout_plan(&["a", "b", "p", "q", "s"]);
+        let pair = [("x", 6, 10), ("y", 10, 6), ("z", 8, 8)];
+        let problem = Problem::from_json(&format!(
+            "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\",
+              \"blocks\": [{}, {}, {}, {}, {}],
+              \"symmetry_axes\": [{{\"id\": \"ax\", \"axis\": \"vertical\",
+                                   \"pairs\": [{{\"a\": \"p\", \"b\": \"q\"}}],
+                                   \"self_symmetric\": [\"s\"]}}]}}",
+            varied("a", &[("a0", 10, 10), ("a1", 6, 12)]),
+            block("b", 10, 10),
+            varied("p", &pair),
+            varied("q", &pair),
+            varied("s", &[("even", 8, 6), ("odd", 9, 6)])
+        ))
+        .unwrap();
+        let model = model_of(&problem, &plan);
+        assert_eq!(model.sequences().collect::<Vec<_>>(), [3, 3, 2, 1]);
+        assert_eq!(model.choices(), 12);
+        // The sequence pairs, the two orders of the island half and the choices.
+        assert_eq!(model.work(), 36 * 2 * 12);
+        assert!(model.exact());
+        // The pair is one group, in axis order, then the others by block.
+        assert_eq!(model.groups, vec![vec![2, 3], vec![0], vec![4]]);
+        assert_eq!(model.movable, [0, 1, 2]);
+
+        // A rigid problem is never the exact search's.
+        let rigid = Problem::from_json(&format!(
+            "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\",
+              \"blocks\": [{}, {}]}}",
+            block("a", 10, 10),
+            block("b", 10, 10)
+        ))
+        .unwrap();
+        let rigid = model_of(&rigid, &layout_plan(&["a", "b"]));
+        assert_eq!(rigid.work(), 4);
+        assert!(!rigid.exact());
+
+        // Four blocks of many shapes: (4!)^2 * shapes^4 candidates. The
+        // bound lies between six and seven shapes each.
+        let many = |shapes: usize| {
+            let names: Vec<String> = (0..shapes).map(|i| format!("v{i}")).collect();
+            let sizes: Vec<(&str, i64, i64)> = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name.as_str(), 10 + i as i64, 10))
+                .collect();
+            let blocks: Vec<String> = ["a", "b", "c", "d"]
+                .iter()
+                .map(|id| varied(id, &sizes))
+                .collect();
+            format!(
+                "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\", \"blocks\": [{}]}}",
+                blocks.join(",")
+            )
+        };
+        let plan = layout_plan(&["a", "b", "c", "d"]);
+        let text = many(6);
+        let problem = Problem::from_json(&text).unwrap();
+        let within = model_of(&problem, &plan);
+        assert_eq!(within.work(), 576 * 1296);
+        assert!(within.exact());
+        let text = many(7);
+        let problem = Problem::from_json(&text).unwrap();
+        let beyond = model_of(&problem, &plan);
+        assert_eq!(beyond.work(), 576 * 2401);
+        assert!(beyond.work() > MAX_EXACT_CANDIDATES);
+        assert!(!beyond.exact());
+    }
+
+    #[test]
+    fn large_variant_products_cannot_enable_exact_search() {
+        // 2^65 would wrap to zero in usize. 2^129 also exceeds u128.
+        for (count, expected) in [(65, 1u128 << 65), (129, u128::MAX)] {
+            let ids: Vec<_> = (0..count).map(|i| format!("b{i}")).collect();
+            let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+            let plan = layout_plan(&ids);
+            let blocks: Vec<_> = ids
+                .iter()
+                .map(|id| varied(id, &[("a", 10, 6), ("b", 6, 10)]))
+                .collect();
+            let problem = Problem::from_json(&format!(
+                "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\",
+                  \"blocks\": [{}]}}",
+                blocks.join(",")
+            ))
+            .unwrap();
+            let model = model_of(&problem, &plan);
+            assert!(!model.exact());
+            assert_eq!(model.choices(), expected);
+        }
     }
 }

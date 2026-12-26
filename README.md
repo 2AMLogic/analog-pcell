@@ -6,10 +6,11 @@ A from-scratch, MIT-licensed Rust library and CLI that turns an analog netlist a
 problem and placement documents and the checker; a generator of
 common-centroid and interdigitated unit-cell patterns that measures the
 centroid offset, dispersion and gradient residuals of every pattern exactly;
-a symmetry-aware placer over sequence pairs; and a matched-net router that
-mirrors each declared net pair about its axis, reports each net's resistance
-and each pair's mismatch, and has its routes checked by code separate from
-the router.
+a symmetry-aware placer over sequence pairs, which also selects among the
+shapes a block offers and searches small problems exactly; and a matched-net
+router that mirrors each declared net pair about its axis, reports each
+net's resistance and each pair's mismatch, and has its routes checked by
+code separate from the router.
 
 ```sh
 cargo run -p analog-pcell -- check \

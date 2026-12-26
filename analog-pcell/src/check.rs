@@ -51,6 +51,8 @@ pub enum Quantity {
     Orientation,
     /// Doubled centre of a self-symmetric block, across the axis.
     TwiceCenter,
+    /// The `variant_id` the second block of a pair selects, which must be the first's.
+    Variant,
     /// Coordinate of an aligned edge.
     EdgePosition,
     /// Doubled coordinate of an aligned centre.
@@ -72,13 +74,15 @@ pub enum Relation {
 }
 
 /// A measured or required value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Value {
     /// A length, area or coordinate.
     Integer(i64),
     /// An orientation.
     Orientation(Orientation),
+    /// A `variant_id`.
+    Variant(String),
 }
 
 /// One broken constraint.
@@ -243,9 +247,11 @@ fn gap(a: Rect, b: Rect) -> i64 {
 
 /// Judges a placement against every constraint of the problem.
 ///
-/// Returns an error, not a report, when the documents are inconsistent. A plan
-/// whose groups enclose other groups is rejected, because a ring cannot be
-/// judged by its bounding box.
+/// A block with variants is judged by the shape of the variant its entry
+/// selects, and a pair must select the same variant twice. Returns an error,
+/// not a report, when the documents are inconsistent. A plan whose groups
+/// enclose other groups is rejected, because a ring cannot be judged by its
+/// bounding box.
 pub fn check(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -261,11 +267,11 @@ pub(crate) fn check_with_kinds(
     plan: &LayoutPlan,
     resolved: &Resolved<'_>,
 ) -> (Report, Vec<Kind>) {
-    let rects: Vec<Rect> = problem
-        .blocks
+    let rects: Vec<Rect> = resolved
+        .shapes
         .iter()
         .zip(&resolved.placed)
-        .map(|(block, at)| place(block.bbox, at))
+        .map(|(shape, at)| place(*shape.bbox, at))
         .collect();
 
     let mut found = Found::default();
@@ -355,6 +361,23 @@ fn symmetry(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: &
             let i = resolved.blocks[pair.a.as_str()];
             let j = resolved.blocks[pair.b.as_str()];
             let blocks = [pair.a.as_str(), pair.b.as_str()];
+            // Validation makes both rigid or both of variants: the pair selects one shape.
+            if let (Some(a_id), Some(b_id)) = (
+                &resolved.placed[i].variant_id,
+                &resolved.placed[j].variant_id,
+            ) {
+                if a_id != b_id {
+                    found.add(
+                        Kind::Symmetry,
+                        Some(&axis.id),
+                        &blocks,
+                        Quantity::Variant,
+                        Value::Variant(b_id.clone()),
+                        Relation::Equal,
+                        Value::Variant(a_id.clone()),
+                    );
+                }
+            }
             let (a_across, a_along) = split(rects[i]);
             let (b_across, b_along) = split(rects[j]);
             let size = |r: Rect| (r.x1 - r.x0, r.y1 - r.y0);
