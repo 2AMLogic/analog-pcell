@@ -103,12 +103,7 @@ pub(crate) fn resolve<'a>(
     placement: &'a Placement,
 ) -> Result<Resolved<'a>> {
     let blocks = problem_index(problem, plan)?;
-    let (placed, axes) = resolve_placement(problem, placement, &blocks)?;
-    Ok(Resolved {
-        blocks,
-        placed,
-        axes,
-    })
+    resolve_placement(problem, placement, blocks)
 }
 
 /// Validates the plan and the problem, and indexes the problem's blocks.
@@ -469,11 +464,11 @@ pub(crate) fn resolve_routes(problem: &Problem, routes: &Routes) -> Result<()> {
     Ok(())
 }
 
-fn resolve_placement<'a>(
+pub(crate) fn resolve_placement<'a>(
     problem: &Problem,
     placement: &'a Placement,
-    blocks: &BTreeMap<&str, usize>,
-) -> Result<(Vec<&'a PlacedBlock>, Vec<i64>)> {
+    blocks: BTreeMap<&'a str, usize>,
+) -> Result<Resolved<'a>> {
     let doc = In(Document::Placement);
     if placement.schema != PLACEMENT_SCHEMA {
         return doc.fail("schema", format!("expected \"{PLACEMENT_SCHEMA}\""));
@@ -485,7 +480,7 @@ fn resolve_placement<'a>(
     let mut placed = vec![None; problem.blocks.len()];
     for (i, p) in placement.blocks.iter().enumerate() {
         let at = |field: &str| format!("blocks[{i}].{field}");
-        let index = doc.block(blocks, &p.id, || at("id"))?;
+        let index = doc.block(&blocks, &p.id, || at("id"))?;
         if placed[index].replace(p).is_some() {
             return doc.fail(at("id"), format!("duplicate \"{}\"", p.id));
         }
@@ -527,5 +522,9 @@ fn resolve_placement<'a>(
             None => doc.fail("axes", format!("axis \"{}\" has no position", axis.id)),
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok((placed, axes))
+    Ok(Resolved {
+        blocks,
+        placed,
+        axes,
+    })
 }

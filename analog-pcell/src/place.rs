@@ -251,7 +251,8 @@ pub fn place(
         let cause = Cause::CoordinateRange;
         return Ok(report(moves_used, Outcome::Unsupported { cause }));
     }
-    let (verdict, broken) = check_with_kinds(problem, plan, &found.placement)?;
+    let resolved = validate::resolve_placement(problem, &found.placement, index)?;
+    let (verdict, broken) = check_with_kinds(problem, plan, &resolved);
     let outcome = if verdict.satisfied {
         let (Ok(area), Ok(wirelength), Ok(dead_space)) = (
             i64::try_from(found.area),
