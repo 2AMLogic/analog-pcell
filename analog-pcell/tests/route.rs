@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use analog_pcell::{
     check_routes, route, Asymmetry, Defect, InputError, LayoutPlan, NetReport, PairReport, Point,
     Problem, Route, RouteCause, RouteCheckReport, RouteOutcome, RouteReport, RouteStatus, Routes,
-    Segment, ROUTES_SCHEMA, ROUTE_CHECK_SCHEMA, ROUTE_SCHEMA,
+    Segment, MAX_SEGMENTS, MAX_VIAS, ROUTES_SCHEMA, ROUTE_CHECK_SCHEMA, ROUTE_SCHEMA,
 };
 use serde_json::{json, Value as Json};
 
@@ -249,6 +249,26 @@ fn the_report_bytes_are_pinned_and_repeatable() {
         read("report.json")
     );
     assert_eq!(solve(".", PLACED), solve(".", PLACED));
+}
+
+#[test]
+fn choosing_an_interior_grid_node_as_origin_preserves_the_route() {
+    let (mut problem, plan) = case("resistance");
+    let placement = json_of("resistance/placement.json");
+    let expected = solve_with(&problem, &plan, &placement);
+    // The fixture uses (10, 10) and a pitch of 20. Both origins describe
+    // exactly the same lattice, including the pins at its lower edges.
+    problem["routing"]["grid"]["x"] = json!(70);
+    problem["routing"]["grid"]["y"] = json!(50);
+    assert_eq!(solve_with(&problem, &plan, &placement), expected);
+
+    // The pin at (110, 10) still needs room for its full width.
+    problem["outline"]["x1"] = json!(110);
+    let error = judge_error(&problem, &plan, "resistance/placement.json");
+    assert!(
+        error.contains("(110, 10), which is not a routing grid node"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -881,6 +901,23 @@ fn unrouted_nets_are_listed_up_to_the_limit() {
 }
 
 #[test]
+fn zero_spacing_still_requires_a_gap_between_adjacent_tracks() {
+    let (mut problem, plan) = case("resistance");
+    let layer = &mut problem["routing"]["layers"][1];
+    layer["width"] = json!(20);
+    layer["spacing"] = json!(0);
+    let error = judge_error(&problem, &plan, "resistance/placement.json");
+    assert_eq!(
+        error,
+        "problem: routing.grid.pitch: must be at least 21 for layer \"m2\""
+    );
+
+    problem["routing"]["layers"][1]["width"] = json!(19);
+    let report = solve_with(&problem, &plan, &json_of("resistance/placement.json"));
+    assert!(matches!(report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+}
+
+#[test]
 fn route_inputs_are_validated_by_path() {
     let (base, _) = case(".");
     let mut cases: Vec<(Json, &str)> = Vec::new();
@@ -907,7 +944,7 @@ fn route_inputs_are_validated_by_path() {
         (&["routing", "layers", "0", "width"], Some(json!(0)), "problem: routing.layers[0].width: 0 is outside 1..=1073741824"),
         (&["routing", "layers", "1", "sheet_resistance"], Some(json!(-1)), "problem: routing.layers[1].sheet_resistance: -1 is outside 0..=1073741824"),
         (&["routing", "via", "size"], Some(json!(11)), "problem: routing.via.size: 11 is outside 1..=10"),
-        (&["routing", "grid", "pitch"], Some(json!(15)), "problem: routing.grid.pitch: is less than the width plus spacing of layer \"m1\""),
+        (&["routing", "grid", "pitch"], Some(json!(15)), "problem: routing.grid.pitch: must be at least 20 for layer \"m1\""),
         (&["blocks", "0", "obstructs"], None, "problem: blocks[0].obstructs: needed when the problem routes"),
         (&["blocks", "0", "obstructs"], Some(json!(["m3"])), "problem: blocks[0].obstructs[0]: unknown routing layer \"m3\""),
         (&["blocks", "0", "pins", "0", "layer"], Some(json!("m3")), "problem: blocks[0].pins[0].layer: unknown routing layer \"m3\""),
@@ -1022,6 +1059,40 @@ fn routes_documents_are_validated_before_they_are_checked() {
     }
     let error = judge_with(&bare, &plan, &json_of(PLACED), &json_of("open.json")).unwrap_err();
     assert_eq!(error, "problem: routing: needed to check routes");
+}
+
+#[test]
+fn hand_drawn_routes_apply_the_segment_and_via_limits_per_net() {
+    let (problem, plan) = case(".");
+    let (problem, plan) = typed(&problem, &plan);
+    let placement = typed_placement(&json_of(PLACED));
+    let check = |routes: &Routes| check_routes(&problem, &plan, &placement, routes);
+    // The second net keeps the document totals above the per-net limits.
+    let mut routes = Routes::from_json(&read("short.json")).unwrap();
+    routes.nets[0].segments = (0..MAX_SEGMENTS as i64)
+        .map(|x| Segment {
+            layer: "m2".into(),
+            x0: x,
+            x1: x + 1,
+            y0: 20,
+            y1: 20,
+        })
+        .collect();
+    routes.nets[0].vias = (0..MAX_VIAS as i64).map(|x| Point { x, y: 20 }).collect();
+    check(&routes).unwrap();
+
+    let segment = routes.nets[0].segments[0].clone();
+    routes.nets[0].segments.push(segment);
+    assert_eq!(
+        check(&routes).unwrap_err().to_string(),
+        format!("routes: nets[0].segments: at most {MAX_SEGMENTS} segments")
+    );
+    routes.nets[0].segments.pop();
+    routes.nets[0].vias.push(Point { x: 0, y: 20 });
+    assert_eq!(
+        check(&routes).unwrap_err().to_string(),
+        format!("routes: nets[0].vias: at most {MAX_VIAS} vias")
+    );
 }
 
 #[test]

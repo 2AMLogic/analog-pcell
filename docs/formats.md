@@ -64,7 +64,7 @@ Complete examples are in
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
 | `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square. A wire may run in either direction on either layer. |
 | `routing.via` | yes | `{size, resistance}`: the side of the via's square, at most each wire width, and its resistance in milliohms. |
-| `routing.grid` | yes | `{pitch, x, y}`: nodes are at `(x + i * pitch, y + j * pitch)`. `pitch` is at least each layer's `width + spacing`. |
+| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing. |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
 
 ## Placement document (`analog-pcell.placement/1`)
@@ -276,8 +276,9 @@ checker.
 | `nets[].segments[]` | no | `{layer, x0, y0, x1, y1}` in the placed frame: a horizontal or vertical line with `x0 <= x1` and `y0 <= y1`, not a point. The wire has the full `width` of its layer about the line, and no cap beyond its ends. |
 | `nets[].vias[]` | no | `{x, y}`: the centre of a via, a square of `routing.via.size` on both layers. |
 
-A router-made route has at most 4096 segments and 4096 vias; a longer one
-is `document_limit` below.
+Each net may have up to 4096 segments and 4096 vias. The checker rejects a
+routes document that exceeds either limit. The router reports `document_limit`
+if a tree it builds exceeds either limit.
 
 ## Route report (`analog-pcell.route/1`)
 

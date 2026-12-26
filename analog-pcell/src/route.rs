@@ -36,10 +36,10 @@ use crate::validate::{self, Resolved};
 
 /// Schema identifier of the report.
 pub const ROUTE_SCHEMA: &str = "analog-pcell.route/1";
-/// Most nets one problem may pair; the report lists every net of every pair.
-pub const MAX_ROUTE_NETS: usize = 256;
-/// Most pairs one problem may declare, half of [`MAX_ROUTE_NETS`].
-pub const MAX_ROUTE_PAIRS: usize = MAX_ROUTE_NETS / 2;
+/// Most pairs one problem may declare.
+pub const MAX_ROUTE_PAIRS: usize = 128;
+/// Maximum number of paired nets, two per pair allowed by [`MAX_ROUTE_PAIRS`].
+pub const MAX_ROUTE_NETS: usize = 2 * MAX_ROUTE_PAIRS;
 /// Most segments one net's route may have.
 pub const MAX_SEGMENTS: usize = 4096;
 /// Most vias one net's route may have.
@@ -652,14 +652,13 @@ impl Grid {
         let width = [routing.layers[0].width, routing.layers[1].width];
         let spacing = [routing.layers[0].spacing, routing.layers[1].spacing];
         let widest = width[0].max(width[1]);
-        let first = |lo: i64, origin: i64| ceil_div(2 * lo + widest - 2 * origin, 2 * pitch);
-        let last = |hi: i64, origin: i64| (2 * hi - widest - 2 * origin).div_euclid(2 * pitch);
-        let count =
-            |lo: i64, hi: i64, origin: i64| (last(hi, origin) - first(lo, origin) + 1).max(0);
-        let (cols, rows) = (
-            count(outline.x0, outline.x1, gx),
-            count(outline.y0, outline.y1, gy),
-        );
+        let span = |lo: i64, hi: i64, origin: i64| {
+            let first = ceil_div(2 * lo + widest - 2 * origin, 2 * pitch);
+            let last = (2 * hi - widest - 2 * origin).div_euclid(2 * pitch);
+            (origin + first * pitch, (last - first + 1).max(0))
+        };
+        let (x, cols) = span(outline.x0, outline.x1, gx);
+        let (y, rows) = span(outline.y0, outline.y1, gy);
         let nodes = cols.saturating_mul(rows);
         if nodes == 0 {
             return Err(InputError::new(
@@ -682,8 +681,8 @@ impl Grid {
         let per_unit = [per_unit(0), per_unit(1)];
         Ok(Grid {
             pitch,
-            x: gx + pitch * first(outline.x0, gx).max(0),
-            y: gy + pitch * first(outline.y0, gy).max(0),
+            x,
+            y,
             cols,
             rows,
             nodes,

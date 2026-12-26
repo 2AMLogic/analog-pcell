@@ -7,7 +7,7 @@ use crate::model::{
     LayoutPlan, PlacedBlock, Placement, Problem, Rect, Routes, MAX_COORDINATE, PLACEMENT_SCHEMA,
     PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
-use crate::route::MAX_ROUTE_PAIRS;
+use crate::route::{MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
 /// The validated inputs, re-indexed by the problem's block and axis order.
 pub(crate) struct Resolved<'a> {
@@ -308,7 +308,8 @@ fn resolve_routing(
         doc.distance(layer.spacing, || at("spacing"))?;
         doc.distance(layer.sheet_resistance, || at("sheet_resistance"))?;
         narrowest = narrowest.min(layer.width);
-        let rule = (layer.width + layer.spacing, layer.id.as_str());
+        // Touching wires short even when the layer requests zero spacing.
+        let rule = (layer.width + layer.spacing.max(1), layer.id.as_str());
         if rule.0 > widest_rule.0 {
             widest_rule = rule;
         }
@@ -321,8 +322,8 @@ fn resolve_routing(
         return doc.fail(
             "routing.grid.pitch",
             format!(
-                "is less than the width plus spacing of layer \"{}\"",
-                widest_rule.1
+                "must be at least {} for layer \"{}\"",
+                widest_rule.0, widest_rule.1
             ),
         );
     }
@@ -422,6 +423,18 @@ pub(crate) fn resolve_routes(problem: &Problem, routes: &Routes) -> Result<()> {
             return doc.fail(
                 format!("nets[{i}].name"),
                 format!("unknown net \"{}\"", route.name),
+            );
+        }
+        if route.segments.len() > MAX_SEGMENTS {
+            return doc.fail(
+                format!("nets[{i}].segments"),
+                format!("at most {MAX_SEGMENTS} segments"),
+            );
+        }
+        if route.vias.len() > MAX_VIAS {
+            return doc.fail(
+                format!("nets[{i}].vias"),
+                format!("at most {MAX_VIAS} vias"),
             );
         }
         for (j, s) in route.segments.iter().enumerate() {
