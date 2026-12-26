@@ -1,0 +1,23 @@
+{
+  "schema": "klt.layout_plan.request/1",
+  "netlist": {
+    "path": "pair.spice"
+  },
+  "device_groups": [
+    {
+      "id": "left",
+      "devices": [],
+      "generator": "mos_array"
+    },
+    {
+      "id": "right",
+      "devices": [],
+      "generator": "mos_array"
+    },
+    {
+      "id": "tail",
+      "devices": [],
+      "generator": "mos_array"
+    }
+  ]
+}

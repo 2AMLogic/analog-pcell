@@ -1,0 +1,97 @@
+//! Read the published JSON formats as a downstream Rust consumer would.
+
+use analog_pcell::{
+    Axis, Edge, InputError, LayoutPlan, Orientation, Placement, Problem, Rect, PLAN_SCHEMA,
+};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::fmt::Debug;
+
+fn check_document<T: DeserializeOwned + PartialEq + Debug>(
+    parse: fn(&str) -> Result<T, InputError>,
+    valid: &str,
+    positional: &str,
+) {
+    let from_reader: T = serde_json::from_reader(valid.as_bytes()).unwrap();
+    assert_eq!(from_reader, parse(valid).unwrap());
+    assert_eq!(parse(positional).unwrap_err().path, ".");
+    assert!(serde_json::from_reader::<_, T>(positional.as_bytes()).is_err());
+}
+
+#[test]
+fn document_readers_agree_on_objects_and_positional_arrays() {
+    check_document(
+        Problem::from_json,
+        include_str!("fixtures/symmetry/problem.json"),
+        r#"["analog-pcell.problem/1",1,"plan.json",[],0,[],[],[],[],[]]"#,
+    );
+    check_document(
+        Placement::from_json,
+        include_str!("fixtures/symmetry/pass.json"),
+        r#"["analog-pcell.placement/1",1,[{"id":"m","x":0,"y":0}],[]]"#,
+    );
+    check_document(
+        LayoutPlan::from_json,
+        include_str!("fixtures/plan.json"),
+        r#"["klt.layout_plan.request/1",[{"id":"m"}],[],[]]"#,
+    );
+    assert!(serde_json::from_reader::<_, Rect>(b"[0,0,10,10]".as_slice()).is_err());
+}
+
+fn check_enum<T: DeserializeOwned + Serialize + PartialEq + Debug>(value: T, spelling: &str) {
+    let string = format!(r#""{spelling}""#);
+    assert_eq!(serde_json::to_string(&value).unwrap(), string);
+    assert_eq!(
+        serde_json::from_reader::<_, T>(string.as_bytes()).unwrap(),
+        value
+    );
+    let tagged = format!(r#"{{"{spelling}":null}}"#);
+    assert!(serde_json::from_reader::<_, T>(tagged.as_bytes()).is_err());
+}
+
+#[test]
+fn standalone_enums_use_the_documented_strings() {
+    check_enum(Axis::Vertical, "vertical");
+    check_enum(Axis::Horizontal, "horizontal");
+    check_enum(Edge::Left, "left");
+    check_enum(Edge::Right, "right");
+    check_enum(Edge::Bottom, "bottom");
+    check_enum(Edge::Top, "top");
+    check_enum(Edge::CenterX, "center_x");
+    check_enum(Edge::CenterY, "center_y");
+    check_enum(Orientation::None, "none");
+    check_enum(Orientation::MirrorX, "mirror_x");
+    check_enum(Orientation::MirrorY, "mirror_y");
+    check_enum(Orientation::Rotate180, "rotate_180");
+}
+
+#[test]
+fn optional_plan_strings_distinguish_omission_from_null() {
+    let omitted = r#"{"device_groups":[{"id":"m"}]}"#;
+    let declared = r#"{"schema":"klt.layout_plan.request/1","device_groups":[{"id":"m","orientation":"none"}]}"#;
+    for (text, schema, orientation) in [
+        (omitted, None, None),
+        (declared, Some(PLAN_SCHEMA), Some(Orientation::None)),
+    ] {
+        let plan = LayoutPlan::from_json(text).unwrap();
+        assert_eq!(plan.schema.as_deref(), schema);
+        assert_eq!(plan.device_groups[0].orientation, orientation);
+        assert_eq!(
+            serde_json::from_reader::<_, LayoutPlan>(text.as_bytes()).unwrap(),
+            plan
+        );
+    }
+
+    for (text, path) in [
+        (r#"{"schema":null,"device_groups":[{"id":"m"}]}"#, "schema"),
+        (
+            r#"{"device_groups":[{"id":"m","orientation":null}]}"#,
+            "device_groups[0].orientation",
+        ),
+    ] {
+        let error = LayoutPlan::from_json(text).unwrap_err();
+        assert_eq!(error.path, path);
+        assert!(error.message.contains("expected a string"), "{error}");
+        assert!(serde_json::from_reader::<_, LayoutPlan>(text.as_bytes()).is_err());
+    }
+}
