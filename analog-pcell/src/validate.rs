@@ -23,14 +23,24 @@ type Result<T> = std::result::Result<T, InputError>;
 
 /// Error builder bound to one document.
 #[derive(Clone, Copy)]
-struct In(Document);
+pub(crate) struct In(Document);
 
 impl In {
-    fn fail<T>(self, path: impl Into<String>, message: impl Into<String>) -> Result<T> {
+    pub(crate) const fn new(document: Document) -> Self {
+        In(document)
+    }
+
+    pub(crate) fn fail<T>(self, path: impl Into<String>, message: impl Into<String>) -> Result<T> {
         Err(InputError::new(self.0, path, message))
     }
 
-    fn range(self, value: i64, min: i64, max: i64, path: impl Fn() -> String) -> Result<()> {
+    pub(crate) fn range(
+        self,
+        value: i64,
+        min: i64,
+        max: i64,
+        path: impl Fn() -> String,
+    ) -> Result<()> {
         if value < min || value > max {
             return self.fail(path(), format!("{value} is outside {min}..={max}"));
         }
@@ -55,7 +65,7 @@ impl In {
         Ok(())
     }
 
-    fn unique<'a>(
+    pub(crate) fn unique<'a>(
         self,
         seen: &mut BTreeSet<&'a str>,
         value: &'a str,

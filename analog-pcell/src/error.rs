@@ -11,6 +11,10 @@ pub enum Document {
     Placement,
     /// The routes document.
     Routes,
+    /// The pattern request document.
+    PatternRequest,
+    /// A pattern given to be measured.
+    Pattern,
 }
 
 impl fmt::Display for Document {
@@ -20,6 +24,8 @@ impl fmt::Display for Document {
             Document::LayoutPlan => "layout plan",
             Document::Placement => "placement",
             Document::Routes => "routes",
+            Document::PatternRequest => "pattern request",
+            Document::Pattern => "pattern",
         })
     }
 }

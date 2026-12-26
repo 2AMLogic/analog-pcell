@@ -487,7 +487,10 @@ json_object! {
     }
 }
 
-fn parse<'de, T: Deserialize<'de>>(document: Document, text: &'de str) -> Result<T, InputError> {
+pub(crate) fn parse<'de, T: Deserialize<'de>>(
+    document: Document,
+    text: &'de str,
+) -> Result<T, InputError> {
     let mut de = serde_json::Deserializer::from_str(text);
     let value = serde_path_to_error::deserialize(&mut de).map_err(|e| {
         let path = e.path().to_string();

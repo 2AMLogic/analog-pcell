@@ -2,9 +2,10 @@
 //!
 //! This crate currently holds the placement problem and placement documents,
 //! the checker that judges one against the other, a symmetry-aware placer that
-//! searches for a placement, and a matched-net router with the checker that
-//! judges its routes. The documents and every measurement are defined in
-//! `docs/formats.md` in the repository.
+//! searches for a placement, a matched-net router with the checker that
+//! judges its routes, and a generator of unit-cell patterns for ratioed
+//! devices with the measurements that rank them. The documents and every
+//! measurement are defined in `docs/formats.md` in the repository.
 //!
 //! ```
 //! # use analog_pcell::{check, LayoutPlan, Placement, Problem};
@@ -20,11 +21,28 @@
 //! assert!(check(&problem, &plan, &placement)?.satisfied);
 //! # Ok::<(), analog_pcell::InputError>(())
 //! ```
+//!
+//! Two devices of two units each cross-couple in a square array, with every
+//! centroid exactly at the centre:
+//!
+//! ```
+//! # use analog_pcell::{pattern, PatternOptions, PatternRequest, Search};
+//! let request = PatternRequest::from_json(
+//!     r#"{"schema": "analog-pcell.pattern_request/1",
+//!         "devices": [{"id": "a", "units": 2}, {"id": "b", "units": 2}],
+//!         "rows": {"min": 2, "max": 2}}"#,
+//! )?;
+//! let report = pattern(&request, &PatternOptions { search: Search::Auto })?;
+//! assert_eq!(report.pattern.matrix, ["AB", "BA"]);
+//! assert_eq!(report.measurements.offset.numerator, 0);
+//! # Ok::<(), analog_pcell::InputError>(())
+//! ```
 
 mod check;
 mod error;
 mod geometry;
 mod model;
+mod pattern;
 mod place;
 mod route;
 mod route_check;
@@ -40,6 +58,12 @@ pub use model::{
     NetPair, NetPin, Orientation, Pair, Pin, PlacedBlock, Placement, Point, Problem,
     ProximityGroup, Rect, Route, Routes, Routing, RoutingGrid, Segment, Spacing, SymmetryAxis, Via,
     MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+};
+pub use pattern::{
+    measure, pattern, Device as PatternDevice, DeviceReport, Dummies, Fraction, Measurements,
+    Method, Moments, Offset, Options as PatternOptions, PairMismatch, Pattern, PatternRequest,
+    Report as PatternReport, Rows as PatternRows, Search, DUMMY, EMPTY, MAX_CELLS, MAX_DEVICES,
+    MAX_EXACT_STEPS, MAX_PAIRS, MAX_UNITS, PATTERN_REQUEST_SCHEMA, PATTERN_SCHEMA,
 };
 pub use place::{place, Cause, Options, Outcome, Report as PlaceReport, Status, PLACE_SCHEMA};
 pub use route::{

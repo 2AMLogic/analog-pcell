@@ -2,12 +2,14 @@
 
 A from-scratch, MIT-licensed Rust library and CLI that turns an analog netlist and its matching constraints into a placement and routing plan: symmetry, common-centroid and proximity groups solved against a PDK's spacing rules.
 
-**Status: early.** Steps 1, 3 and 4 of the plan below exist in first forms:
-the problem and placement documents and the checker; a symmetry-aware placer
-over sequence pairs; and a matched-net router that mirrors each declared net
-pair about its axis, reports each net's resistance and each pair's mismatch,
-and has its routes checked by code separate from the router. There is no
-pattern generator yet.
+**Status: early.** Steps 1 to 4 of the plan below exist in first forms: the
+problem and placement documents and the checker; a generator of
+common-centroid and interdigitated unit-cell patterns that measures the
+centroid offset, dispersion and gradient residuals of every pattern exactly;
+a symmetry-aware placer over sequence pairs; and a matched-net router that
+mirrors each declared net pair about its axis, reports each net's resistance
+and each pair's mismatch, and has its routes checked by code separate from
+the router.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -16,6 +18,9 @@ cargo run -p analog-pcell -- check \
 
 cargo run -p analog-pcell -- place \
   --problem analog-pcell/tests/fixtures/place/problem.json --seed 7 --moves 20000
+
+cargo run -p analog-pcell -- pattern \
+  --request analog-pcell/tests/fixtures/pattern/request.json
 
 cargo run -p analog-pcell -- route \
   --problem analog-pcell/tests/fixtures/route/problem.json \
@@ -26,13 +31,18 @@ cargo run -p analog-pcell -- route \
 1. `place` searches for a placement with a fixed seed and a move budget, and
 reports its area, wirelength, dead space and the checker's verdict; it returns
 a placement only when the checker finds it satisfied, and otherwise says
-whether the problem was proved infeasible or the budget ran out. `route`
+whether the problem was proved infeasible or the budget ran out. `pattern`
+fills an array of unit cells for ratioed devices, searching small arrays
+exhaustively and building larger ones from pairs of cells symmetric about
+the centre, and reports for every device and pair the centroid offset, the
+dispersion and the residuals under unit linear and quadratic gradients as
+exact fractions. `route`
 wires each declared net pair about its symmetry axis as mirror images when
 the pins allow it, and otherwise routes the two nets apart and says so; it
 reports the length per layer, via count and resistance of every net, the
 resistance mismatch of every pair, and a separate checker's verdict on
 shorts, spacing and opens. The document formats, what each check measures,
-the placer's guarantees and the router's are in
+the placer's guarantees, the router's and what a pattern measures are in
 [`docs/formats.md`](docs/formats.md).
 
 ## Why build this
@@ -46,7 +56,7 @@ It does not draw devices, write design-rule decks or run DRC and LVS. Those stay
 ## The plan
 
 1. **Constraint model and checker.** Read matching intent from `klayout-tools`' published layout-plan format, add only what a solver needs beyond it (footprints, spacing rules, symmetry axes, proximity, keep-outs) in a deterministic JSON document, and provide a checker that says exactly which constraint a given placement breaks.
-2. **Common-centroid and interdigitated pattern generator.** Unit-cell arrays for ratioed devices, with centroid error, dispersion and dummy placement reported for every pattern.
+2. **Common-centroid and interdigitated pattern generator.** Unit-cell arrays for ratioed devices, with centroid error, dispersion and dummy placement reported for every pattern. A first form exists: [`docs/formats.md`](docs/formats.md) §Patterns.
 3. **Symmetry-constrained placer.** Simulated annealing over a published topological representation (sequence pair or B*-tree) with symmetry islands, a fixed seed and a bounded report of area, wirelength and constraint slack.
 4. **Matched-net router.** Symmetric and length-matched wiring over the placed devices, with width chosen from a current budget and resistance mismatch reported for each pair.
 5. **`klayout-tools` plan emission and retargeting.** Emit a `klt gen-compose` request with explicit origins, check the result with `klt drc` and `klt lvs` run as external programs, and solve one circuit (a five-transistor OTA) on `gf180mcu`, `sky130` and `sg13g2` from one constraint file.

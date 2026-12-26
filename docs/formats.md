@@ -1,21 +1,24 @@
-# Documents, checks, placement and routes
+# Documents, checks, placement, routes and patterns
 
 `analog-pcell check` judges a **placement** against a **problem**, which refers
 to a `klayout-tools` **layout plan** for the matching intent.
 `analog-pcell place` searches for a placement of the same problem.
 `analog-pcell route` wires the net pairs the problem declares about their
 symmetry axes, and judges the routes.
+`analog-pcell pattern` makes a unit-cell **pattern** for ratioed devices from a
+**pattern request**, and measures it.
 
 ```sh
 analog-pcell check --problem problem.json --placement placement.json
 analog-pcell place --problem problem.json --seed 7 --moves 20000
 analog-pcell route --problem problem.json --placement placement.json
+analog-pcell pattern --request request.json
 ```
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. The report is on standard output. |
-| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. |
+| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. `pattern`: a pattern was returned. The report is on standard output. |
+| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. `pattern` never exits with 1. |
 | 2 | The inputs could not be used. The error is on standard error. |
 
 Complete examples are in
@@ -29,9 +32,10 @@ Complete examples are in
 - Coordinates and distances are limited to 2^30 in magnitude (`twice_position`
   to 2^31), so all arithmetic is exact in 64 bits.
 - Records, including each document itself, must be JSON objects, and `axis`,
-  `edge` and `orientation` must be strings. Positional arrays and tagged
-  objects are errors.
-- Unknown fields in the problem and placement documents are errors. Errors name
+  `edge`, `orientation` and `dummies` must be strings. Positional arrays and
+  tagged objects are errors.
+- Unknown fields in the problem, placement and pattern request documents are
+  errors. Errors name
   the document and the JSON path, for example
   `problem: blocks[1].colour: unknown field ...`.
 - The layout plan belongs to `klayout-tools`
@@ -391,11 +395,184 @@ counts all of them. Pins take part in `short` and `spacing` against any
 wire or via, including the pins of nets in no pair; two pins alone are never
 compared, and a net without a route is not checked for an open.
 
+
+## Patterns
+
+`analog-pcell pattern` fills an array of identical unit cells with the units
+of ratioed devices so that the devices see as little as possible of a process
+gradient over the array, and states how good the result is. It draws nothing:
+the pattern is a matrix of marks, one per cell. In the library, `pattern`
+makes a pattern and `measure` judges one drawn by hand with the same sums.
+Nothing here is a claim about silicon mismatch; the measurements are moments
+of the pattern in unit pitches.
+
+### The array
+
+A row count `r` from the request gives the array inside the dummies `r` rows
+and the fewest columns that hold every unit, `ceil(units / r)`. Each cell
+holds one unit of one device or nothing. `dummies` says what a cell without a
+unit is, and what the rule adds around the array:
+
+| `dummies` | A cell without a unit | Added cells |
+| --- | --- | --- |
+| `none` | empty, marked `.` | none |
+| `fill` | a dummy, marked `#` | none |
+| `ends` | a dummy | a column of dummies at each end of every row |
+| `ring` | a dummy | a ring of dummies one cell wide around the array |
+
+A dummy counts in no measurement and no device has a unit on one. The
+devices take the marks `A` to `Z`, `a` to `z`, then `0` to `9`, in document
+order, so a request names at most 62 devices. The matrix in the report has
+one string per row, the top row first.
+
+Positions are in unit pitches from the centre of the array, x to the right
+and y up. Every coordinate is doubled, so that the centre of an array with an
+even side is an integer: the cell of row `i` and column `j`, both counted
+from zero at the bottom left, is at `(2j - (columns - 1), 2i - (rows - 1))`.
+A border of dummies is symmetric, so it does not move the centre.
+
+### What is measured
+
+What a device sees of a field over the array is the mean of the field over
+its units. With `X` and `Y` the doubled coordinates of a unit and `n` the
+device's units:
+
+| Quantity | Definition | Meaning |
+| --- | --- | --- |
+| centroid | `(ΣX / 2n, ΣY / 2n)`, less the array centre | The residual under unit linear gradients along x and y: a linear field has its mean over a device at the device's centroid. |
+| dispersion | `Σ(X² + Y²) / 4n` less the squared length of the centroid | The mean squared distance of the units from their own centroid. |
+| quadratic | `(ΣX² / 4n, ΣXY / 4n, ΣY² / 4n)` | The residual under unit quadratic gradients `x²`, `xy` and `y²`. |
+
+For two devices the offset is the centroid of the first less that of the
+second, and the quadratic residual is the difference of their `quadratic`
+terms. A pair's `squared` is the squared length of its offset, in pitch²: the
+square of the largest residual over every unit linear gradient `(a, b)` with
+`a² + b² = 1`, since the difference of the two devices' means is
+`a·dx + b·dy`. Its `quadratic_squared` is the sum of the squares of its three
+quadratic terms, in pitch⁴: likewise the square of the largest residual over
+every unit quadratic field `a·x² + b·xy + c·y²` with `a² + b² + c² = 1`. In a 2×2 cross-coupled pattern
+`AB` over `BA`, `x²` and `y²` cancel between the devices and `xy` does not.
+
+Every value is a fraction `{numerator, denominator}` in lowest terms with a
+positive denominator, in pitches to the power its definition gives, so "exactly zero" is a
+statement about integers. A pattern's `offset` is the largest `squared` over
+its pairs, its `quadratic` the largest `quadratic_squared`; both are 0 for a
+single device. Its `dispersion` is the largest dispersion of a device.
+
+### How patterns are ranked and made
+
+A pattern is better than another when, in this order, it has a smaller
+`offset`, a smaller `quadratic`, a smaller `dispersion`, fewer cells, fewer
+rows and fewer columns. Every row count from `rows.min` to `rows.max` gives
+one array; each is filled, and the best result is returned. So a ratio that
+cannot reach a zero offset, such as odd unit counts in a full even array, is
+reported with the smallest offset found, never as an error.
+
+The ways to place the units of an array, multiplied by its cells, bound the
+work of trying them all, so an array is searched exhaustively while that
+product is at most 20 000 000 (`max_exact_steps`); a twelve-cell array may
+have about 1 600 000 ways. `method` says how the returned array was filled:
+
+- `exact`: every way to place the units was tried. The cells are filled in
+  the order the matrix reads and the devices are tried in document order, so
+  among the patterns that tie on `offset`, `quadratic` and `dispersion` the
+  one whose matrix reads first is returned. A partial filling is dropped as
+  soon as two devices' centroids are provably too far apart to tie the best
+  pattern, which never drops one that could.
+- `constructive`: the array is past the limit below. Its cells are paired
+  with their point reflection about the centre, and the pairs are filled from
+  the centre outward. A
+  device whose units are even takes whole pairs, so its centroid is exactly
+  at the centre. A device whose units are odd needs one unit on its own; such
+  units go to the devices with the fewest units first, one to the centre cell
+  when the array has one, the others one cell each from the pairs nearest the
+  centre, which displaces each by a fraction of a pitch. The remaining pairs
+  are dealt to the device furthest behind its share of the pairs dealt so
+  far, which spreads every device evenly from the centre outward, and within
+  the pairs equally far from the centre a device takes one lying the other
+  way about the centre from its last pair.
+
+For arrays of up to twelve units the constructive pattern is compared with
+exhaustive enumeration in `analog-pcell/tests/pattern.rs`, which records the
+gap between the two. In the library, `Options` selects `Auto`, `Exact` or
+`Constructive`; the command line uses `Auto`.
+
+A pattern given to `measure` has the rows and columns of its own matrix. The
+border its dummy rule adds must be dummies, every other cell without a unit
+must be `.` under `none` and `#` otherwise, and every device must have
+exactly its units; anything else is an error that names the cell.
+
+### Pattern request document (`analog-pcell.pattern_request/1`)
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema` | yes | `"analog-pcell.pattern_request/1"` |
+| `devices[]` | yes | From one to 62: `{id, units}`. `id` is non-empty and unique; `units` is from 1 to 4096, and at most 4096 in all. |
+| `rows` | yes | `{min, max}`, the row counts tried: `1 <= min <= max <= 4096`. |
+| `dummies` | no (`none`) | `none`, `fill`, `ends` or `ring`, as above. |
+
+The complete example of the committed report is
+[`analog-pcell/tests/fixtures/pattern/request.json`](../analog-pcell/tests/fixtures/pattern/request.json):
+devices of 1, 2 and 4 units, every row count from 1 to 4, and dummies to
+fill.
+
+## Pattern report (`analog-pcell.pattern/1`)
+
+```json
+{
+  "schema": "analog-pcell.pattern/1",
+  "method": "exact",
+  "max_exact_steps": 20000000,
+  "pattern": { "rows": 3, "columns": 3, "matrix": ["CB#", "CAC", "#BC"] },
+  "offset": { "numerator": 0, "denominator": 1 },
+  "quadratic": { "numerator": 3, "denominator": 1 },
+  "dispersion": { "numerator": 2, "denominator": 1 },
+  "devices": [
+    {
+      "id": "one", "mark": "A", "units": 1,
+      "centroid": { "x": { "numerator": 0, "denominator": 1 }, "y": { "numerator": 0, "denominator": 1 } },
+      "dispersion": { "numerator": 0, "denominator": 1 },
+      "quadratic": { "xx": { "numerator": 0, "denominator": 1 }, "xy": { "numerator": 0, "denominator": 1 }, "yy": { "numerator": 0, "denominator": 1 } }
+    }
+  ],
+  "pairs": [
+    {
+      "a": "one", "b": "two",
+      "offset": { "x": { "numerator": 0, "denominator": 1 }, "y": { "numerator": 0, "denominator": 1 } },
+      "squared": { "numerator": 0, "denominator": 1 },
+      "quadratic": { "xx": { "numerator": -1, "denominator": 1 }, "xy": { "numerator": -1, "denominator": 1 }, "yy": { "numerator": -1, "denominator": 1 } },
+      "quadratic_squared": { "numerator": 3, "denominator": 1 }
+    }
+  ]
+}
+```
+
+The example shows the first device and the first pair of the committed
+report; the whole of it is in
+[`report.json`](../analog-pcell/tests/fixtures/pattern/report.json).
+
+| Field | Meaning |
+| --- | --- |
+| `method` | `exact` or `constructive`, as above. |
+| `max_exact_steps` | The limit that chose the method: the ways to place the units times the cells, 20 000 000. |
+| `pattern` | `rows` and `columns` with the dummies, and `matrix`: one string per row from the top, a device's mark, `#` or `.` in every cell. |
+| `offset` | The largest squared centroid offset between two devices, in square pitches. |
+| `quadratic` | The largest squared quadratic residual between two devices, in pitch⁴. |
+| `dispersion` | The largest dispersion of a device. |
+| `devices[]` | The devices in request order: `id`, `mark`, `units`, `centroid`, `dispersion` and `quadratic` as defined above. At most 62. |
+| `pairs[]` | Every pair of devices, `a` before `b` in request order: the `offset` of `a` less `b`, its `squared` length, the difference `quadratic` of `a` less `b` and its `quadratic_squared`. At most 1891. |
+
+The array has at most 4096 units and 8192 cells inside the dummies. The same
+request gives the same bytes on every platform: nothing but integer
+arithmetic is used.
+
 ## What is not checked
 
 - The plan's `rows`, `abutment` and group `orientation`. When present they are
   named in `unchecked`, and `satisfied` says nothing about them.
-- The plan's `topology`, which concerns the inside of a block.
+- The plan's `topology`, which concerns the inside of a block. A pattern is
+  made from a pattern request, not from the plan's `common_centroid`
+  topology.
 - **Enclosure is not supported.** A plan with a non-empty `encloses` (a guard
   ring) is an error, because a ring cannot be judged by its bounding box.
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.

@@ -9,9 +9,8 @@ the live queue is the issue tracker.
 ## Where it stands
 
 The constraint model and checker exist ([`docs/formats.md`](docs/formats.md)),
-with a first symmetry-aware placer and a first matched-net router. The
-licence gate, format, clippy and test jobs run in CI. There is no pattern
-generator.
+with a first pattern generator, a first symmetry-aware placer and a first
+matched-net router. The licence gate, format, clippy and test jobs run in CI.
 
 ## Now
 
