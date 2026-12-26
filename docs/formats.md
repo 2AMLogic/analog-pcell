@@ -1,18 +1,21 @@
-# Documents, checks and placement
+# Documents, checks, placement and routes
 
 `analog-pcell check` judges a **placement** against a **problem**, which refers
 to a `klayout-tools` **layout plan** for the matching intent.
 `analog-pcell place` searches for a placement of the same problem.
+`analog-pcell route` wires the net pairs the problem declares about their
+symmetry axes, and judges the routes.
 
 ```sh
 analog-pcell check --problem problem.json --placement placement.json
 analog-pcell place --problem problem.json --seed 7 --moves 20000
+analog-pcell route --problem problem.json --placement placement.json
 ```
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | `check`: every checked constraint holds. `place`: a placement was returned. The report is on standard output. |
-| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. |
+| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. The report is on standard output. |
+| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. |
 | 2 | The inputs could not be used. The error is on standard error. |
 
 Complete examples are in
@@ -48,7 +51,8 @@ Complete examples are in
 | `blocks[]` | yes | Exactly one per `device_groups[].id` of the plan. |
 | `blocks[].id` | yes | The device group id. |
 | `blocks[].bbox` | yes | `{x0, y0, x1, y1}` in the block's local frame, with `x0 < x1` and `y0 < y1`. It need not start at `(0, 0)`. |
-| `blocks[].pins[]` | no | `{name, x, y}` in the same frame. Recorded for later steps; no check uses them. |
+| `blocks[].obstructs[]` | when `routing` is present | Routing layers the block draws on. A wire on one of them may not enter the block's bounding box, kept that layer's `spacing` away from it. `[]` when the block draws on neither; absent otherwise. |
+| `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
 | `min_spacing` | no (0) | Required gap between any two blocks. |
 | `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. |
 | `symmetry_axes[]` | no | `{id, axis, pairs, self_symmetric}`. `axis` is `"vertical"` or `"horizontal"`; `pairs` is a list of `{a, b}`; `self_symmetric` is a list of block ids. A block appears at most once per axis. |
@@ -56,7 +60,12 @@ Complete examples are in
 | `alignments[]` | no | `{id, edge, blocks}` with at least two blocks. `edge` is `left`, `right`, `bottom`, `top`, `center_x` or `center_y`. |
 | `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block. |
 | `outline` | no | `{x0, y0, x1, y1}`, the rectangle in the placed frame that every block must lie inside. It also bounds the placer's search for a proof that keep-outs leave no room. |
-| `nets[]` | no | `{name, pins}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No check uses them; the placer reports their wirelength. |
+| `nets[]` | no | `{name, pins}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No placement check uses them; the placer reports their wirelength. |
+| `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
+| `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square. A wire may run in either direction on either layer. |
+| `routing.via` | yes | `{size, resistance}`: the side of the via's square, at most each wire width, and its resistance in milliohms. |
+| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing. |
+| `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
 
 ## Placement document (`analog-pcell.placement/1`)
 
@@ -202,6 +211,186 @@ A `cause` is `{kind, ...}` with one of these kinds:
 - **Blocks are not rotated.** A block keeps orientation `none`, except the
   second block of a pair, which takes the mirrored orientation. Pins follow.
 
+## Routing
+
+A problem with `routing` is routed by `analog-pcell route` over a two-layer
+grid. With no pair there is nothing to route and the report is empty. The
+outline is the routing region, so it is required: a node exists wherever the
+widest wire fits inside it, and at most 262 144 nodes per layer are allowed.
+Every pin on a net must be a node, and about every axis that has a pair the
+grid must map onto itself, so that node `i` has a mirror image that is a
+node; an axis on a half database unit needs a pitch and origin that allow
+it. Each breach is an input error that names its path.
+
+**Obstacles.** A wire or via may not meet a keep-out on any layer. A block
+that lists a layer in `obstructs` keeps wires on that layer `spacing` away
+from its bounding box, except that its own pins on that layer remain
+reachable, and only as a point: the route must leave such a pin through a
+via. A pin that lies inside another block's widened box on its layer is not
+reachable, so blocks with pins that close need a `spacing` of 0 on it. Pins count as squares of their layer's wire width and belong to their
+nets, so no other net may pass through one. Any earlier route is an obstacle
+for every later net.
+
+**Mirroring.** Pairs are routed in document order, `a` before `b`. When
+every pin of `a` lies strictly on one side of the axis and `b`'s pins are
+the mirror images of `a`'s, layer for layer, `a` is searched on that side of
+the part of the grid that maps onto itself, against the obstacles **and
+their mirror images**, and `b` is the exact mirror image of the result. The
+symmetrised obstacles are what make `b` valid: whatever `a` avoids, `b`
+avoids too, so a keep-out on one side costs both sides the same detour. The
+same union can leave `a` no route where one side alone has one; then both
+nets are routed on their own, and the pair is reported with
+`asymmetry: "no_symmetric_route"`. The same happens when `a` has pins on
+both sides of the axis (`crosses_axis`) or `b`'s pins do not mirror `a`'s
+(`pins_differ`). An independently routed pair reserves its mirror images
+too, so a later pair that mirrors about the same axis is still valid; it
+may still find no room, and then it is routed apart as well.
+
+**The search.** Each net becomes a tree: its first pin starts it, and every
+other pin is joined by a path of least resistance from the tree so far. A
+track step costs its layer's sheet resistance times the pitch over its
+width, a via its resistance; all costs are held exactly as scaled integers.
+Among equal-cost paths the search settles the lower layer, then the lower
+row, then the lower column first. A net that finds no path when its turn
+comes fails the whole run; `after` names the nets routed before it, because
+another order might have succeeded.
+
+**Resistance.** A wire's resistance is its layer's `sheet_resistance` times
+its length over its `width`; a via adds its `resistance`. A tree has no
+single path resistance, so a net's `resistance_uohm` is the sum over every
+wire and via of its route, in microhms, rounded half up from the exact
+value. A pair's mismatch is the absolute difference of the two sums, rounded
+the same way; it is exactly 0 for a mirrored pair. A pair that is not
+mirrored is flagged even when its mismatch is 0.
+
+## Routes document (`analog-pcell.routes/1`)
+
+The router's geometry, and the form a hand-drawn route takes for the route
+checker.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema` | yes | `"analog-pcell.routes/1"` |
+| `dbu_nm` | yes | Must equal the problem's. |
+| `nets[]` | yes | At most one per net of the problem: `{name, segments, vias}`. |
+| `nets[].segments[]` | no | `{layer, x0, y0, x1, y1}` in the placed frame: a horizontal or vertical line with `x0 <= x1` and `y0 <= y1`, not a point. The wire has the full `width` of its layer about the line, and no cap beyond its ends. |
+| `nets[].vias[]` | no | `{x, y}`: the centre of a via, a square of `routing.via.size` on both layers. |
+
+Each net may have up to 4096 segments and 4096 vias. The checker rejects a
+routes document that exceeds either limit. The router reports `document_limit`
+if a tree it builds exceeds either limit.
+
+## Route report (`analog-pcell.route/1`)
+
+```json
+{
+  "schema": "analog-pcell.route/1",
+  "max_not_routed": 256,
+  "outcome": {
+    "status": "routed",
+    "routes": {
+      "schema": "analog-pcell.routes/1",
+      "dbu_nm": 1,
+      "nets": [
+        {
+          "name": "dl",
+          "segments": [{ "layer": "m2", "x0": 90, "y0": 20, "x1": 90, "y1": 100 }],
+          "vias": [{ "x": 90, "y": 20 }, { "x": 90, "y": 100 }]
+        },
+        {
+          "name": "dr",
+          "segments": [{ "layer": "m2", "x0": 130, "y0": 20, "x1": 130, "y1": 100 }],
+          "vias": [{ "x": 130, "y": 20 }, { "x": 130, "y": 100 }]
+        }
+      ]
+    },
+    "nets": [
+      {
+        "name": "dl",
+        "length": [{ "layer": "m1", "length": 0 }, { "layer": "m2", "length": 80 }],
+        "vias": 2,
+        "resistance_uohm": 2400000
+      },
+      {
+        "name": "dr",
+        "length": [{ "layer": "m1", "length": 0 }, { "layer": "m2", "length": 80 }],
+        "vias": 2,
+        "resistance_uohm": 2400000
+      }
+    ],
+    "pairs": [
+      {
+        "a": "dl",
+        "b": "dr",
+        "axis": "diff",
+        "mirrored": true,
+        "asymmetry": null,
+        "resistance_mismatch_uohm": 0
+      }
+    ],
+    "check": {
+      "schema": "analog-pcell.route_check/1",
+      "satisfied": true,
+      "defect_count": 0,
+      "max_defects": 100,
+      "defects": []
+    },
+    "not_routed": ["gates"],
+    "not_routed_count": 1
+  }
+}
+```
+
+`outcome.status` is one of:
+
+| Status | Meaning | Other fields |
+| --- | --- | --- |
+| `routed` | Every pair was routed. | `routes`, `nets`, `pairs`, `check`, `not_routed`, `not_routed_count` |
+| `failed` | Nothing is routed. | `cause` |
+
+`routes` is a routes document with every net of every pair, in routing
+order. `nets` holds the same nets: `length` on each layer in layer order,
+the number of `vias`, and `resistance_uohm`. `pairs` follows
+`routing.pairs`: `mirrored` says whether `b` is the exact mirror image of
+`a`; when it is false, `asymmetry` is one of `crosses_axis`, `pins_differ`
+and `no_symmetric_route` as described under Routing. `check` is the route
+checker's verdict on `routes`. `not_routed` names the nets in no pair, in
+document order, at most `max_not_routed` of them; `not_routed_count` counts
+all of them. The same problem and placement give the same bytes on every
+platform.
+
+A `cause` is `{kind, ...}` with one of these kinds:
+
+| Kind | Fields | Meaning |
+| --- | --- | --- |
+| `no_route` | `net`, `after` | No path joined the net's pins when its turn came, after the nets in `after` had taken theirs. Another order might have found one. |
+| `document_limit` | `net` | The net's least-resistance tree has more segments or vias than a routes document holds. |
+
+## Route check (`analog-pcell.route_check/1`)
+
+`check_routes` in the library judges a routes document against the problem
+it was drawn for; the router runs it on its own output and reports the
+verdict as `check` above. It shares no code with the router. Every pin,
+wire and via is a rectangle. On one layer, two rectangles overlap, touch
+along an edge of positive length, or are apart. A shared corner counts as
+apart with a gap of zero.
+
+| Kind | Rule | Fields besides the kind |
+| --- | --- | --- |
+| `short` | Shapes of two nets touch or overlap on a layer. Touching merges them. | `nets` in problem order, `layer` |
+| `spacing` | Shapes of two nets on a layer are closer than the layer's `spacing`, without touching. | `nets`, `layer`, `measured` (the least gap), `required` |
+| `open` | The pins of a routed net are not all connected through shapes that touch or overlap. | `net`, `pieces` (groups holding a pin; 1 is connected) |
+| `keep_out` | A wire or via overlaps a keep-out. Touching is allowed. | `net`, `keep_out`, `layer` |
+| `obstructed` | A wire overlaps the bounding box of a block that lists its layer, widened by the layer's `spacing`; or a via does, at a point that is not one of that block's pins on that layer. | `net`, `block`, `layer` |
+| `outline` | A wire or via lies partly outside the outline; `area` is the area outside, a via counted once. | `net`, `area` |
+
+Defects are grouped in the table's order, then in problem order, one entry
+per net pair and layer for `short` and `spacing` and per net and target for
+the rest. `defects` lists at most `max_defects` entries; `defect_count`
+counts all of them. Pins take part in `short` and `spacing` against any
+wire or via, including the pins of nets in no pair; two pins alone are never
+compared, and a net without a route is not checked for an open.
+
 ## What is not checked
 
 - The plan's `rows`, `abutment` and group `orientation`. When present they are
@@ -210,3 +399,10 @@ A `cause` is `{kind, ...}` with one of these kinds:
 - **Enclosure is not supported.** A plan with a non-empty `encloses` (a guard
   ring) is an error, because a ring cannot be judged by its bounding box.
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.
+- **A pin's shape is a square** of its layer's wire width about its position.
+  The shape the device drew is not in the problem document.
+- **Width is an input.** Every wire on a layer has that layer's `width`;
+  nothing chooses one from a current budget.
+- **Only the nets of `routing.pairs` are routed**, and only about one axis
+  each. General signal and power routing, and extraction, belong to
+  `klayout-tools` and `pex`.

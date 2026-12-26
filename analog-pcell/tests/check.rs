@@ -448,6 +448,16 @@ fn inconsistent_documents_are_errors_that_name_the_path() {
 }
 
 #[test]
+fn a_net_name_is_required_even_without_routing() {
+    let (mut problem, plan, placement) = symmetric();
+    problem["nets"] = json!([{"name": "", "pins": [{"block": "left", "pin": "G"}, {"block": "right", "pin": "G"}]}]);
+    assert_eq!(
+        evaluate(&problem, &plan, &placement).unwrap_err(),
+        "problem: nets[0].name: must not be empty"
+    );
+}
+
+#[test]
 fn constraint_lists_report_dangling_blocks() {
     for (case, list) in [
         ("proximity", "proximity_groups"),

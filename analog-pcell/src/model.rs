@@ -11,6 +11,8 @@ pub const PROBLEM_SCHEMA: &str = "analog-pcell.problem/1";
 pub const PLACEMENT_SCHEMA: &str = "analog-pcell.placement/1";
 /// Schema identifier of the `klayout-tools` layout plan this crate reads.
 pub const PLAN_SCHEMA: &str = "klt.layout_plan.request/1";
+/// Schema identifier of the routes document.
+pub const ROUTES_SCHEMA: &str = "analog-pcell.routes/1";
 /// Largest magnitude of any coordinate or distance, in database units.
 ///
 /// The bound keeps every sum, doubled coordinate and overlap area in `i64`.
@@ -43,6 +45,11 @@ json_object! {
         pub x: i64,
         /// Local y.
         pub y: i64,
+        /// The routing layer the pin is on. Every pin on a net needs one
+        /// when the problem routes.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub layer: Option<String>,
     }
 }
 
@@ -58,6 +65,12 @@ json_object! {
         /// Pin positions.
         #[serde(default)]
         pub pins: Vec<Pin>,
+        /// Routing layers the block draws on, so no wire may cross its
+        /// bounding box there. Needed for every block when the problem
+        /// routes, as an empty list when it draws on neither; absent otherwise.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub obstructs: Option<Vec<String>>,
     }
 }
 
@@ -200,6 +213,79 @@ json_object! {
 }
 
 json_object! {
+    /// One of the two routing layers. A wire may run in either direction.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Layer {
+        /// Unique among the routing layers.
+        pub id: String,
+        /// Width of every wire on the layer.
+        pub width: i64,
+        /// Least gap between shapes of different nets on the layer.
+        pub spacing: i64,
+        /// Sheet resistance, in milliohms per square.
+        pub sheet_resistance: i64,
+    }
+}
+
+json_object! {
+    /// The via between the two routing layers.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Via {
+        /// Side of its square, at most each wire width.
+        pub size: i64,
+        /// Resistance of one via, in milliohms.
+        pub resistance: i64,
+    }
+}
+
+json_object! {
+    /// Where the routing grid's nodes are: `(x + i * pitch, y + j * pitch)`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RoutingGrid {
+        /// Distance between neighbouring nodes.
+        pub pitch: i64,
+        /// x of a node.
+        pub x: i64,
+        /// y of a node.
+        pub y: i64,
+    }
+}
+
+json_object! {
+    /// Two nets whose routes must mirror each other about a symmetry axis.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct NetPair {
+        /// The net routed first.
+        pub a: String,
+        /// Its mirror image.
+        pub b: String,
+        /// The symmetry axis.
+        pub axis: String,
+    }
+}
+
+json_object! {
+    /// What the matched-net router needs. Absent when nothing is routed.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Routing {
+        /// Exactly two; the first is the lower layer.
+        pub layers: Vec<Layer>,
+        /// The via between them.
+        pub via: Via,
+        /// The grid.
+        pub grid: RoutingGrid,
+        /// Net pairs, routed in this order. A net is in at most one pair.
+        #[serde(default)]
+        pub pairs: Vec<NetPair>,
+    }
+}
+
+json_object! {
     /// What a solver needs beyond the layout plan's matching intent.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -234,9 +320,13 @@ json_object! {
         #[serialize(skip_serializing_if = "Option::is_none")]
         #[serde(default, deserialize_with = "present")]
         pub outline: Option<Rect>,
-        /// Nets, for wirelength. No check uses them.
+        /// Nets, for wirelength. No placement check uses them.
         #[serde(default)]
         pub nets: Vec<Net>,
+        /// The matched-net router's setup. Absent when nothing is routed.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub routing: Option<Routing>,
     }
 }
 
@@ -303,6 +393,66 @@ json_object! {
 }
 
 json_object! {
+    /// A point in the placed frame.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Point {
+        /// x.
+        pub x: i64,
+        /// y.
+        pub y: i64,
+    }
+}
+
+json_object! {
+    /// A straight wire on one layer, from `(x0, y0)` to `(x1, y1)`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Segment {
+        /// A routing layer.
+        pub layer: String,
+        /// Start x.
+        pub x0: i64,
+        /// Start y.
+        pub y0: i64,
+        /// End x. Equals `x0`, or `y1` equals `y0`.
+        pub x1: i64,
+        /// End y.
+        pub y1: i64,
+    }
+}
+
+json_object! {
+    /// One net's wires and vias, a tree that joins its pins.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Route {
+        /// A net of the problem.
+        pub name: String,
+        /// Wires, each of the full width of its layer.
+        #[serde(default)]
+        pub segments: Vec<Segment>,
+        /// Centres of the vias between the two layers.
+        #[serde(default)]
+        pub vias: Vec<Point>,
+    }
+}
+
+json_object! {
+    /// The routes of any nets, drawn by the router or by hand.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Routes {
+        /// [`ROUTES_SCHEMA`].
+        pub schema: String,
+        /// Must equal the problem's.
+        pub dbu_nm: i64,
+        /// At most one per net.
+        pub nets: Vec<Route>,
+    }
+}
+
+json_object! {
     /// The part of a layout-plan device group this crate reads.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct DeviceGroup {
@@ -359,6 +509,14 @@ impl Placement {
     /// Parses a placement document.
     pub fn from_json(text: &str) -> Result<Self, InputError> {
         parse(Document::Placement, text)
+    }
+}
+
+impl Routes {
+    /// Parses a routes document. References are checked by
+    /// [`check_routes`](crate::check_routes()).
+    pub fn from_json(text: &str) -> Result<Self, InputError> {
+        parse(Document::Routes, text)
     }
 }
 

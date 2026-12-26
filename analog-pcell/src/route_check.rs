@@ -1,0 +1,491 @@
+//! The route checker. It shares no code with the router, so that it can judge one.
+//!
+//! Every pin, wire and via is a rectangle in doubled coordinates, so that an
+//! odd wire width still has integer edges. Two shapes on the same layer either
+//! overlap, touch along an edge, or are apart by a gap. A net's shapes must
+//! join its pins; different nets must neither touch nor come closer than the
+//! layer's spacing; and a drawn shape must stay clear of keep-outs, of the
+//! blocks that draw on its layer, and inside the outline.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+
+use crate::error::{Document, InputError};
+use crate::model::{LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Routes};
+use crate::validate;
+
+/// Schema identifier of the report.
+pub const ROUTE_CHECK_SCHEMA: &str = "analog-pcell.route_check/1";
+/// Most defects a report lists; `defect_count` still counts all of them.
+pub const MAX_DEFECTS: usize = 100;
+
+/// One defect, tagged by kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Defect {
+    /// Shapes of two nets share an edge of positive length or overlap on a layer.
+    Short {
+        /// The two nets, in problem order.
+        nets: Vec<String>,
+        /// The routing layer.
+        layer: String,
+    },
+    /// Shapes of two nets on a layer are closer than the layer's spacing.
+    Spacing {
+        /// The two nets, in problem order.
+        nets: Vec<String>,
+        /// The routing layer.
+        layer: String,
+        /// The smallest gap found, in database units.
+        measured: i64,
+        /// The layer's spacing.
+        required: i64,
+    },
+    /// The pins of a routed net are not all connected.
+    Open {
+        /// The net.
+        net: String,
+        /// Groups of shapes that hold a pin; 1 is a connected net.
+        pieces: usize,
+    },
+    /// A wire or via enters a keep-out.
+    KeepOut {
+        /// The net.
+        net: String,
+        /// The keep-out.
+        keep_out: String,
+        /// The routing layer of the shape.
+        layer: String,
+    },
+    /// A wire or via enters the bounding box of a block that draws on its
+    /// layer, kept `spacing` away.
+    Obstructed {
+        /// The net.
+        net: String,
+        /// The block.
+        block: String,
+        /// The routing layer.
+        layer: String,
+    },
+    /// A wire or via lies partly outside the outline.
+    Outline {
+        /// The net.
+        net: String,
+        /// Area of its shapes outside, in square database units.
+        area: i64,
+    },
+}
+
+/// The verdict on one routes document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    /// [`ROUTE_CHECK_SCHEMA`].
+    pub schema: &'static str,
+    /// True when no checked rule is broken.
+    pub satisfied: bool,
+    /// Number of defects found, including those not listed.
+    pub defect_count: u64,
+    /// Listing limit, [`MAX_DEFECTS`].
+    pub max_defects: usize,
+    /// The first defects, grouped by kind, then in problem order.
+    pub defects: Vec<Defect>,
+}
+
+/// A rectangle in doubled coordinates: `(x0, y0, x1, y1)`.
+type Quad = [i64; 4];
+
+/// Orients a point about the local origin.
+fn orient_point(x: i64, y: i64, o: Orientation) -> (i64, i64) {
+    match o {
+        Orientation::None => (x, y),
+        Orientation::MirrorX => (-x, y),
+        Orientation::MirrorY => (x, -y),
+        Orientation::Rotate180 => (-x, -y),
+    }
+}
+
+/// The placed bounding box of a block, oriented about its origin, then moved.
+fn placed(block: &Rect, at: &PlacedBlock) -> Quad {
+    let (ax, ay) = orient_point(block.x0, block.y0, at.orientation);
+    let (bx, by) = orient_point(block.x1, block.y1, at.orientation);
+    [
+        2 * (ax.min(bx) + at.x),
+        2 * (ay.min(by) + at.y),
+        2 * (ax.max(bx) + at.x),
+        2 * (ay.max(by) + at.y),
+    ]
+}
+
+fn doubled(r: &Rect) -> Quad {
+    [2 * r.x0, 2 * r.y0, 2 * r.x1, 2 * r.y1]
+}
+
+/// A square of the given side about a point, in doubled coordinates.
+fn square(x: i64, y: i64, side: i64) -> Quad {
+    [2 * x - side, 2 * y - side, 2 * x + side, 2 * y + side]
+}
+
+enum Contact {
+    Overlap,
+    Touch,
+    Apart(i64),
+}
+
+/// How two rectangles on one layer meet. A shared corner is apart with a gap of zero.
+fn contact(a: Quad, b: Quad) -> Contact {
+    let over_x = a[2].min(b[2]) - a[0].max(b[0]);
+    let over_y = a[3].min(b[3]) - a[1].max(b[1]);
+    if over_x > 0 && over_y > 0 {
+        Contact::Overlap
+    } else if (over_x == 0 && over_y > 0) || (over_y == 0 && over_x > 0) {
+        Contact::Touch
+    } else {
+        Contact::Apart((-over_x).max(-over_y))
+    }
+}
+
+/// Shared area of two rectangles, in square doubled units.
+fn shared(a: Quad, b: Quad) -> i128 {
+    let over_x = (a[2].min(b[2]) - a[0].max(b[0])).max(0) as i128;
+    let over_y = (a[3].min(b[3]) - a[1].max(b[1])).max(0) as i128;
+    over_x * over_y
+}
+
+fn area(r: Quad) -> i128 {
+    (r[2] - r[0]) as i128 * (r[3] - r[1]) as i128
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pin,
+    Wire,
+    Via,
+}
+
+struct Shape {
+    net: usize,
+    layer: usize,
+    r: Quad,
+    kind: Kind,
+    /// Centre of a via.
+    at: Option<(i64, i64)>,
+}
+
+/// Groups shapes that touch, for the open check.
+struct Joined(Vec<usize>);
+
+impl Joined {
+    fn new(count: usize) -> Self {
+        Joined((0..count).collect())
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        if a != b {
+            self.0[b] = a;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Found {
+    count: u64,
+    listed: Vec<Defect>,
+}
+
+impl Found {
+    fn add(&mut self, defect: Defect) {
+        self.count += 1;
+        if self.listed.len() < MAX_DEFECTS {
+            self.listed.push(defect);
+        }
+    }
+}
+
+/// Judges a routes document against the problem it was drawn for.
+///
+/// Pins count as squares of their layer's wire width. A net without a route
+/// is not checked for an open, but its pins still take part in the short and
+/// spacing rules. Returns an error, not a report, when the documents are
+/// inconsistent.
+pub fn check_routes(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+    routes: &Routes,
+) -> Result<Report, InputError> {
+    let resolved = validate::resolve(problem, plan, placement)?;
+    let routing = problem
+        .routing
+        .as_ref()
+        .ok_or_else(|| InputError::new(Document::Problem, "routing", "needed to check routes"))?;
+    validate::resolve_routes(problem, routes)?;
+
+    let layer_of = |id: &str| routing.layers.iter().position(|l| l.id == id);
+    let widths: Vec<i64> = routing.layers.iter().map(|l| l.width).collect();
+    let spacings: Vec<i64> = routing.layers.iter().map(|l| l.spacing).collect();
+    let nets: BTreeMap<&str, usize> = problem
+        .nets
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.name.as_str(), i))
+        .collect();
+
+    let boxes: Vec<Quad> = problem
+        .blocks
+        .iter()
+        .zip(&resolved.placed)
+        .map(|(block, at)| placed(&block.bbox, at))
+        .collect();
+    let block_obstructs: Vec<Vec<usize>> = problem
+        .blocks
+        .iter()
+        .map(|block| {
+            block
+                .obstructs
+                .as_ref()
+                .expect("validated")
+                .iter()
+                .filter_map(|id| layer_of(id))
+                .collect()
+        })
+        .collect();
+    let block_pins: Vec<Vec<(i64, i64, usize)>> = problem
+        .blocks
+        .iter()
+        .zip(&resolved.placed)
+        .map(|(block, at)| {
+            block
+                .pins
+                .iter()
+                .filter_map(|pin| {
+                    let (dx, dy) = orient_point(pin.x, pin.y, at.orientation);
+                    Some((dx + at.x, dy + at.y, layer_of(pin.layer.as_deref()?)?))
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut shapes: Vec<Shape> = Vec::new();
+    let mut pins_of: Vec<Vec<usize>> = vec![Vec::new(); problem.nets.len()];
+    for (net, n) in problem.nets.iter().enumerate() {
+        for p in &n.pins {
+            let b = resolved.blocks[p.block.as_str()];
+            let pin = problem.blocks[b]
+                .pins
+                .iter()
+                .find(|q| q.name == p.pin)
+                .expect("validated");
+            let layer = layer_of(pin.layer.as_deref().expect("validated")).expect("validated");
+            let (dx, dy) = orient_point(pin.x, pin.y, resolved.placed[b].orientation);
+            let at = resolved.placed[b];
+            pins_of[net].push(shapes.len());
+            shapes.push(Shape {
+                net,
+                layer,
+                r: square(dx + at.x, dy + at.y, widths[layer]),
+                kind: Kind::Pin,
+                at: None,
+            });
+        }
+    }
+    let mut routed: Vec<usize> = Vec::new();
+    // The two squares of each via, which the sweep never pairs: they are on
+    // different layers.
+    let mut via_pairs: Vec<(usize, usize)> = Vec::new();
+    for route in &routes.nets {
+        let net = nets[route.name.as_str()];
+        routed.push(net);
+        for s in &route.segments {
+            let layer = layer_of(&s.layer).expect("validated");
+            let w = widths[layer];
+            let r = if s.y0 == s.y1 {
+                [2 * s.x0, 2 * s.y0 - w, 2 * s.x1, 2 * s.y0 + w]
+            } else {
+                [2 * s.x0 - w, 2 * s.y0, 2 * s.x0 + w, 2 * s.y1]
+            };
+            shapes.push(Shape {
+                net,
+                layer,
+                r,
+                kind: Kind::Wire,
+                at: None,
+            });
+        }
+        for v in &route.vias {
+            let first = shapes.len();
+            for layer in 0..routing.layers.len() {
+                shapes.push(Shape {
+                    net,
+                    layer,
+                    r: square(v.x, v.y, routing.via.size),
+                    kind: Kind::Via,
+                    at: Some((v.x, v.y)),
+                });
+            }
+            via_pairs.push((first, first + 1));
+        }
+    }
+
+    // The sweep visits every pair once, in a fixed order.
+    let window = 2 * spacings.iter().copied().max().unwrap_or(0);
+    let mut order: Vec<usize> = (0..shapes.len()).collect();
+    order.sort_by(|&a, &b| (shapes[a].r, a).cmp(&(shapes[b].r, b)));
+    let mut joined = Joined::new(shapes.len());
+    for (a, b) in via_pairs {
+        joined.join(a, b);
+    }
+    let mut shorts: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    let mut gaps: BTreeMap<(usize, usize, usize), i64> = BTreeMap::new();
+    for (p, &ia) in order.iter().enumerate() {
+        let a = &shapes[ia];
+        for &ib in &order[p + 1..] {
+            let b = &shapes[ib];
+            if b.r[0] > a.r[2] + window {
+                break;
+            }
+            if a.layer != b.layer {
+                continue;
+            }
+            let key = (a.net.min(b.net), a.net.max(b.net), a.layer);
+            if a.net == b.net {
+                if !matches!(contact(a.r, b.r), Contact::Apart(_)) {
+                    joined.join(ia, ib);
+                }
+            } else if a.kind != Kind::Pin || b.kind != Kind::Pin {
+                match contact(a.r, b.r) {
+                    Contact::Overlap | Contact::Touch => {
+                        shorts.insert(key);
+                    }
+                    Contact::Apart(gap) => {
+                        if gap < 2 * spacings[a.layer] {
+                            let least = gaps.entry(key).or_insert(i64::MAX);
+                            *least = (*least).min(gap);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut opens = Vec::new();
+    routed.sort_unstable();
+    routed.dedup();
+    for net in &routed {
+        let roots: BTreeSet<usize> = pins_of[*net].iter().map(|&p| joined.root(p)).collect();
+        if roots.len() > 1 {
+            opens.push((*net, roots.len()));
+        }
+    }
+
+    let drawn = shapes
+        .iter()
+        .filter(|s| s.kind != Kind::Pin)
+        .collect::<Vec<_>>();
+    let mut keep_outs = BTreeSet::new();
+    let mut obstructed = BTreeSet::new();
+    for s in &drawn {
+        for (k, keep_out) in problem.keep_outs.iter().enumerate() {
+            if shared(s.r, doubled(&keep_out.rect)) > 0 {
+                keep_outs.insert((s.net, k, s.layer));
+            }
+        }
+        for b in 0..problem.blocks.len() {
+            if !block_obstructs[b].contains(&s.layer) {
+                continue;
+            }
+            let pad = 2 * spacings[s.layer];
+            let around = [
+                boxes[b][0] - pad,
+                boxes[b][1] - pad,
+                boxes[b][2] + pad,
+                boxes[b][3] + pad,
+            ];
+            if shared(s.r, around) == 0 {
+                continue;
+            }
+            let at_pin = matches!(s.kind, Kind::Via)
+                && s.at
+                    .is_some_and(|(x, y)| block_pins[b].contains(&(x, y, s.layer)));
+            if !at_pin {
+                obstructed.insert((s.net, b, s.layer));
+            }
+        }
+    }
+    let mut outside: BTreeMap<usize, i128> = BTreeMap::new();
+    if let Some(outline) = &problem.outline {
+        let outline = doubled(outline);
+        for s in &drawn {
+            // A via is counted once, on its lower layer.
+            if s.kind == Kind::Via && s.layer != 0 {
+                continue;
+            }
+            let out = area(s.r) - shared(s.r, outline);
+            if out > 0 {
+                *outside.entry(s.net).or_default() += out;
+            }
+        }
+    }
+
+    let mut found = Found::default();
+    let name = |net: usize| problem.nets[net].name.clone();
+    let layer = |l: usize| routing.layers[l].id.clone();
+    for &(a, b, l) in &shorts {
+        found.add(Defect::Short {
+            nets: vec![name(a), name(b)],
+            layer: layer(l),
+        });
+    }
+    for (&(a, b, l), &gap) in &gaps {
+        found.add(Defect::Spacing {
+            nets: vec![name(a), name(b)],
+            layer: layer(l),
+            measured: gap / 2,
+            required: spacings[l],
+        });
+    }
+    for (net, pieces) in opens {
+        found.add(Defect::Open {
+            net: name(net),
+            pieces,
+        });
+    }
+    for (net, k, l) in keep_outs {
+        found.add(Defect::KeepOut {
+            net: name(net),
+            keep_out: problem.keep_outs[k].id.clone(),
+            layer: layer(l),
+        });
+    }
+    for (net, b, l) in obstructed {
+        found.add(Defect::Obstructed {
+            net: name(net),
+            block: problem.blocks[b].id.clone(),
+            layer: layer(l),
+        });
+    }
+    for (net, out) in outside {
+        found.add(Defect::Outline {
+            net: name(net),
+            area: i64::try_from(out / 4).unwrap_or(i64::MAX),
+        });
+    }
+
+    let report = Report {
+        schema: ROUTE_CHECK_SCHEMA,
+        satisfied: found.count == 0,
+        defect_count: found.count,
+        max_defects: MAX_DEFECTS,
+        defects: found.listed,
+    };
+    Ok(report)
+}

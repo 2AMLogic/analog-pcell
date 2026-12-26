@@ -1,0 +1,154 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "a",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 20,
+        "y1": 20
+      },
+      "obstructs": [
+        "m2"
+      ],
+      "pins": [
+        {
+          "name": "p",
+          "x": 10,
+          "y": 10,
+          "layer": "m1"
+        }
+      ]
+    },
+    {
+      "id": "c",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 20,
+        "y1": 20
+      },
+      "obstructs": [
+        "m2"
+      ],
+      "pins": [
+        {
+          "name": "p",
+          "x": 10,
+          "y": 10,
+          "layer": "m1"
+        }
+      ]
+    },
+    {
+      "id": "b",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 20,
+        "y1": 20
+      },
+      "obstructs": [
+        "m1"
+      ],
+      "pins": [
+        {
+          "name": "qL",
+          "x": 0,
+          "y": 10,
+          "layer": "m2"
+        },
+        {
+          "name": "qR",
+          "x": 20,
+          "y": 10,
+          "layer": "m2"
+        }
+      ]
+    }
+  ],
+  "symmetry_axes": [
+    {
+      "id": "diff",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "a",
+          "b": "c"
+        }
+      ],
+      "self_symmetric": [
+        "b"
+      ]
+    }
+  ],
+  "outline": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 120,
+    "y1": 120
+  },
+  "nets": [
+    {
+      "name": "n",
+      "pins": [
+        {
+          "block": "a",
+          "pin": "p"
+        },
+        {
+          "block": "b",
+          "pin": "qL"
+        }
+      ]
+    },
+    {
+      "name": "n2",
+      "pins": [
+        {
+          "block": "c",
+          "pin": "p"
+        },
+        {
+          "block": "b",
+          "pin": "qR"
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "layers": [
+      {
+        "id": "m1",
+        "width": 10,
+        "spacing": 5,
+        "sheet_resistance": 100
+      },
+      {
+        "id": "m2",
+        "width": 10,
+        "spacing": 5,
+        "sheet_resistance": 50
+      }
+    ],
+    "via": {
+      "size": 10,
+      "resistance": 1000
+    },
+    "grid": {
+      "pitch": 20,
+      "x": 10,
+      "y": 10
+    },
+    "pairs": [
+      {
+        "a": "n",
+        "b": "n2",
+        "axis": "diff"
+      }
+    ]
+  }
+}

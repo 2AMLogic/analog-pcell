@@ -1,0 +1,30 @@
+{
+  "schema": "analog-pcell.placement/1",
+  "dbu_nm": 1,
+  "blocks": [
+    {
+      "id": "a",
+      "x": 0,
+      "y": 0,
+      "orientation": "none"
+    },
+    {
+      "id": "c",
+      "x": 120,
+      "y": 0,
+      "orientation": "mirror_x"
+    },
+    {
+      "id": "b",
+      "x": 50,
+      "y": 100,
+      "orientation": "none"
+    }
+  ],
+  "axes": [
+    {
+      "id": "diff",
+      "twice_position": 120
+    }
+  ]
+}

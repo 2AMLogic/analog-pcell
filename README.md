@@ -2,9 +2,12 @@
 
 A from-scratch, MIT-licensed Rust library and CLI that turns an analog netlist and its matching constraints into a placement and routing plan: symmetry, common-centroid and proximity groups solved against a PDK's spacing rules.
 
-**Status: early.** Step 1 of the plan below exists: the problem and placement
-documents and the checker. Step 3 exists in a first form: a symmetry-aware
-placer over sequence pairs. There is no pattern generator or router yet.
+**Status: early.** Steps 1, 3 and 4 of the plan below exist in first forms:
+the problem and placement documents and the checker; a symmetry-aware placer
+over sequence pairs; and a matched-net router that mirrors each declared net
+pair about its axis, reports each net's resistance and each pair's mismatch,
+and has its routes checked by code separate from the router. There is no
+pattern generator yet.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -13,14 +16,23 @@ cargo run -p analog-pcell -- check \
 
 cargo run -p analog-pcell -- place \
   --problem analog-pcell/tests/fixtures/place/problem.json --seed 7 --moves 20000
+
+cargo run -p analog-pcell -- route \
+  --problem analog-pcell/tests/fixtures/route/problem.json \
+  --placement analog-pcell/tests/fixtures/route/placement.json
 ```
 
 `check` prints a JSON report of each broken constraint and exits with status
 1. `place` searches for a placement with a fixed seed and a move budget, and
 reports its area, wirelength, dead space and the checker's verdict; it returns
 a placement only when the checker finds it satisfied, and otherwise says
-whether the problem was proved infeasible or the budget ran out. The document
-formats, what each check measures and the placer's guarantees are in
+whether the problem was proved infeasible or the budget ran out. `route`
+wires each declared net pair about its symmetry axis as mirror images when
+the pins allow it, and otherwise routes the two nets apart and says so; it
+reports the length per layer, via count and resistance of every net, the
+resistance mismatch of every pair, and a separate checker's verdict on
+shorts, spacing and opens. The document formats, what each check measures,
+the placer's guarantees and the router's are in
 [`docs/formats.md`](docs/formats.md).
 
 ## Why build this
