@@ -251,16 +251,16 @@ pub fn check(
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, InputError> {
-    check_with_kinds(problem, plan, placement).map(|(report, _)| report)
+    let resolved = resolve(problem, plan, placement)?;
+    Ok(check_with_kinds(problem, plan, &resolved).0)
 }
 
 /// Also returns every broken kind in checker order for the placer's summary.
 pub(crate) fn check_with_kinds(
     problem: &Problem,
     plan: &LayoutPlan,
-    placement: &Placement,
-) -> Result<(Report, Vec<Kind>), InputError> {
-    let resolved = resolve(problem, plan, placement)?;
+    resolved: &Resolved<'_>,
+) -> (Report, Vec<Kind>) {
     let rects: Vec<Rect> = problem
         .blocks
         .iter()
@@ -269,10 +269,10 @@ pub(crate) fn check_with_kinds(
         .collect();
 
     let mut found = Found::default();
-    pairwise(problem, &resolved, &rects, &mut found);
-    symmetry(problem, &resolved, &rects, &mut found);
-    proximity(problem, &resolved, &rects, &mut found);
-    alignment(problem, &resolved, &rects, &mut found);
+    pairwise(problem, resolved, &rects, &mut found);
+    symmetry(problem, resolved, &rects, &mut found);
+    proximity(problem, resolved, &rects, &mut found);
+    alignment(problem, resolved, &rects, &mut found);
     keep_outs(problem, &rects, &mut found);
     outline(problem, &rects, &mut found);
 
@@ -295,7 +295,7 @@ pub(crate) fn check_with_kinds(
         violations: found.listed,
         unchecked,
     };
-    Ok((report, found.kinds))
+    (report, found.kinds)
 }
 
 /// Overlap for every pair, then spacing for every pair. The two are separate
