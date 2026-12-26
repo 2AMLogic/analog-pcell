@@ -36,7 +36,7 @@ use serde::Serialize;
 use crate::error::InputError;
 use crate::model::{
     Axis, AxisPosition, Edge, LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect,
-    SymmetryAxis, PLACEMENT_SCHEMA,
+    SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
 };
 use crate::validate;
 use crate::{check, Kind, Report as CheckReport};
@@ -113,6 +113,8 @@ pub enum Cause {
         /// The axes, in document order.
         axes: Vec<String>,
     },
+    /// The blocks are too large: their packed area could exceed a signed 64-bit integer, or no candidate the search found has every coordinate within [`MAX_COORDINATE`].
+    CoordinateRange,
 }
 
 /// The result of a search.
@@ -241,6 +243,11 @@ pub fn place(
     }
 
     let found = evaluate(&model, &best);
+    if found.out_of_range {
+        // Not a placement document, so the checker cannot be asked about it.
+        let cause = Cause::CoordinateRange;
+        return Ok(report(moves_used, Outcome::Unsupported { cause }));
+    }
     let verdict = check(problem, plan, &found.placement)?;
     let outcome = if verdict.satisfied {
         Outcome::Placed {
@@ -331,6 +338,8 @@ struct Evaluation {
     area: i64,
     wirelength: i64,
     dead_space: i64,
+    /// Some coordinate of `placement` is beyond what a document may hold.
+    out_of_range: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -338,6 +347,8 @@ enum Movement {
     Top(usize, usize, bool),
     Island(usize, usize, usize, bool),
     Nudge(i64, i64),
+    /// A move with nothing to change.
+    Stay,
 }
 
 fn width(r: Rect) -> i64 {
@@ -771,8 +782,34 @@ impl<'a> Model<'a> {
         })
     }
 
+    /// Whether every area the placer reports fits in an `i64`, however the
+    /// blocks are packed. Each block takes at most its extent and two of the
+    /// largest spacing, plus the unit that evens a parity, in each direction.
+    fn areas_fit(&self) -> bool {
+        let margin = 2 * self
+            .spacings
+            .values()
+            .copied()
+            .fold(self.min_spacing, i64::max) as i128
+            + 1;
+        let total = |extent: fn(Rect) -> i64| -> i128 {
+            self.blocks
+                .iter()
+                .map(|r| extent(*r) as i128 + margin)
+                .sum()
+        };
+        total(width)
+            .checked_mul(total(height))
+            .is_some_and(|area| area <= i64::MAX as i128)
+    }
+
     /// An outcome the placer can return without searching.
     fn prove(&self) -> Option<Outcome> {
+        if !self.areas_fit() {
+            return Some(Outcome::Unsupported {
+                cause: Cause::CoordinateRange,
+            });
+        }
         let name = |b: usize| self.problem.blocks[b].id.clone();
         for (k, axis) in self.problem.symmetry_axes.iter().enumerate() {
             let island = &self.islands[k];
@@ -873,9 +910,15 @@ fn penalties(model: &Model, rects: &[Rect], dx: i64, dy: i64) -> i128 {
             Edge::CenterX => rects[b].x0 + rects[b].x1,
             Edge::CenterY => rects[b].y0 + rects[b].y1,
         };
+        // Centres are compared doubled; halve so every edge weighs the same.
+        let scale = match edge {
+            Edge::CenterX | Edge::CenterY => 2,
+            _ => 1,
+        };
         let reference = line(members[0]);
         for &b in &members[1..] {
-            total += (line(b) - reference).abs() as i128;
+            // Round up: a centre off by half a unit is still broken.
+            total += (((line(b) - reference).abs() + scale - 1) / scale) as i128;
         }
     }
     if model.outline.is_some() || !model.keep_outs.is_empty() {
@@ -890,6 +933,31 @@ fn penalties(model: &Model, rects: &[Rect], dx: i64, dy: i64) -> i128 {
         }
     }
     total
+}
+
+/// The translation nearest `wanted` that keeps every block coordinate within
+/// `±MAX_COORDINATE` and every doubled axis within twice that, and by how much
+/// the placement is too spread out for any translation to do so.
+fn into_range(
+    wanted: i64,
+    origins: impl Iterator<Item = i64>,
+    twice_axes: impl Iterator<Item = i64>,
+) -> (i64, i64) {
+    let (mut least, mut most) = (i64::MIN, i64::MAX);
+    for origin in origins {
+        least = least.max(-MAX_COORDINATE - origin);
+        most = most.min(MAX_COORDINATE - origin);
+    }
+    for twice in twice_axes {
+        // `-2M <= twice + 2d <= 2M`, rounded inward.
+        least = least.max(-MAX_COORDINATE - twice.div_euclid(2));
+        most = most.min(MAX_COORDINATE + (-twice).div_euclid(2));
+    }
+    if least <= most {
+        (wanted.clamp(least, most), 0)
+    } else {
+        (wanted, least - most)
+    }
 }
 
 /// Packs the state and measures it. The cost is the penalty times its weight,
@@ -964,7 +1032,24 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     let block_area: i64 = model.blocks.iter().map(|r| area_of(*r)).sum();
     let wirelength = wirelength(model, &origins, &facings);
     let (to_x, to_y) = model.outline.map(|o| (o.x0, o.y0)).unwrap_or((0, 0));
-    let (dx, dy) = (to_x - min_x + state.shift.0, to_y - min_y + state.shift.1);
+    let axes_along = |along: Axis| {
+        twice
+            .iter()
+            .zip(&model.problem.symmetry_axes)
+            .filter(move |(_, axis)| axis.axis == along)
+            .map(|(&t, _)| t)
+    };
+    let (dx, excess_x) = into_range(
+        to_x - min_x + state.shift.0,
+        origins.iter().map(|o| o.0),
+        axes_along(Axis::Vertical),
+    );
+    let (dy, excess_y) = into_range(
+        to_y - min_y + state.shift.1,
+        origins.iter().map(|o| o.1),
+        axes_along(Axis::Horizontal),
+    );
+    let excess = excess_x as i128 + excess_y as i128;
 
     let blocks: Vec<PlacedBlock> = (0..count)
         .map(|b| PlacedBlock {
@@ -995,7 +1080,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
         axes,
     };
 
-    let penalty = penalties(model, &rects, dx, dy);
+    let penalty = penalties(model, &rects, dx, dy) + excess;
     let objective =
         (area as i128).saturating_add(model.wire_weight.saturating_mul(wirelength as i128));
     Evaluation {
@@ -1005,6 +1090,7 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
         area,
         wirelength,
         dead_space: area - block_area,
+        out_of_range: excess > 0,
     }
 }
 
@@ -1036,6 +1122,10 @@ fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
             let k = rng.below(model.islands.len());
             let (x, rank) = &mut state.halves[k];
             let across = kind == 2;
+            // An axis without pairs has no ranks, and one pair has no other.
+            if !across && rank.len() < 2 {
+                return Movement::Stay;
+            }
             let (i, j) = two(rng, if across { x.len() } else { rank.len() });
             if across {
                 x.swap(i, j)
@@ -1074,6 +1164,7 @@ fn undo(state: &mut State, movement: Movement) {
             }
         }
         Movement::Nudge(dx, dy) => state.shift = (state.shift.0 - dx, state.shift.1 - dy),
+        Movement::Stay => {}
     }
 }
 

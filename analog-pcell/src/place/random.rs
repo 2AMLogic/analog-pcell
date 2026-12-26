@@ -67,8 +67,19 @@ mod tests {
 
     #[test]
     fn the_generator_is_repeatable_and_well_mixes_seeds() {
-        let series = |seed| (0..4).map(|_| Rng::new(seed).next()).collect::<Vec<_>>();
-        assert_eq!(series(7), series(7));
+        let series = |seed| {
+            let mut rng = Rng::new(seed);
+            (0..4).map(|_| rng.next()).collect::<Vec<_>>()
+        };
+        // The published SplitMix64 stream from seed 0.
+        assert_eq!(
+            series(0)[..3],
+            [
+                0xE220_A839_7B1D_CDAF,
+                0x6E78_9E6A_A1B9_65F4,
+                0x06C4_5D18_8009_454F
+            ]
+        );
         assert_ne!(series(7), series(8));
         assert!(Rng::new(0).next() != 0);
     }

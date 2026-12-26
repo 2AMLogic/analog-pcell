@@ -90,6 +90,14 @@ fn flags(args: &[OsString]) -> Option<Vec<(&str, &str)>> {
 fn arguments(args: &[OsString]) -> Option<Command> {
     let (command, rest) = args.split_first()?;
     let flags = flags(rest)?;
+    let known: &[&str] = match command.to_str()? {
+        "check" => &["--problem", "--placement"],
+        "place" => &["--problem", "--seed", "--moves"],
+        _ => return None,
+    };
+    if flags.iter().any(|(f, _)| !known.contains(f)) {
+        return None;
+    }
     let value = |name: &str| flags.iter().find(|(f, _)| *f == name).map(|(_, v)| *v);
     let path = |name: &str| value(name).map(PathBuf::from);
     match command.to_str()? {

@@ -158,7 +158,7 @@ one report. `--seed` defaults to 0 and `--moves`, the move budget, to 10 000.
 | `placed` | A placement the checker found satisfied. | `placement`, `area`, `wirelength`, `dead_space`, `check` |
 | `infeasible` | Proved, without searching, that no placement satisfies the problem. | `cause` |
 | `exhausted` | The search stopped before every constraint was met. No placement is returned. | `broken`, the kinds of constraint the best candidate still broke |
-| `unsupported` | The problem has a constraint the placer does not model. | `cause` |
+| `unsupported` | The problem has a constraint the placer does not model, or blocks too large for it. | `cause` |
 
 `area` is the area of the bounding box of every block, in square database
 units; `dead_space` is that less the area of the blocks; `wirelength` is the
@@ -177,6 +177,7 @@ A `cause` is `{kind, ...}` with one of these kinds:
 | `pair_size` | The two blocks of a pair differ in width or height, so their boxes can never mirror. | `axis`, `a`, `b` |
 | `parity` | The self-symmetric blocks of the axis differ in the parity of their extent across it, so no axis position is exact for all of them. | `axis` |
 | `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
+| `coordinate_range` | The area of a packing could exceed a signed 64-bit integer (decided before the search, from the sums of the block extents and spacings), or no candidate the search found has every block coordinate within ±2^30 and every doubled axis within ±2^31. It is not a proof that no placement exists. (`unsupported`) | none |
 
 ### What the placer guarantees, and what it does not
 

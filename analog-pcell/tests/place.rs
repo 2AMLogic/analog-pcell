@@ -614,3 +614,77 @@ fn the_same_problem_seed_and_budget_give_the_same_report() {
         solve(&problem, &plan, 9, 3000)
     );
 }
+
+fn problem_of(blocks: Vec<Json>, extra: Json) -> (Json, Json) {
+    let ids: Vec<&str> = blocks.iter().map(|b| b["id"].as_str().unwrap()).collect();
+    let plan = layout_plan(&ids);
+    let mut problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": blocks, "min_spacing": 5,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        problem[key.as_str()] = value.clone();
+    }
+    (problem, plan)
+}
+
+#[test]
+fn an_axis_without_pairs_is_placed() {
+    for selfs in [vec!["a"], vec!["a", "b"]] {
+        for axis in ["vertical", "horizontal"] {
+            let (problem, plan) = problem_of(
+                vec![block("a", 40, 20), block("b", 30, 30), block("c", 20, 10)],
+                json!({"symmetry_axes": [{"id": "ax", "axis": axis, "self_symmetric": selfs}]}),
+            );
+            for seed in [0, 1, 2, 3] {
+                let report = solve(&problem, &plan, seed, 2000);
+                let (placement, ..) = placed(&report);
+                assert!(judge(&problem, &plan, placement).satisfied);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_wider_than_one_side_of_the_range_is_translated_into_it() {
+    let wide = 1_000_000_000;
+    let (problem, plan) = problem_of(
+        vec![
+            block("a", wide, 10),
+            block("b", wide, 10),
+            block("c", wide, 10),
+        ],
+        json!({"alignments": [{"id": "al", "edge": "bottom", "blocks": ["a", "b", "c"]}]}),
+    );
+    let report = solve(&problem, &plan, 0, 200);
+    let (placement, ..) = placed(&report);
+    assert!(judge(&problem, &plan, placement).satisfied);
+}
+
+#[test]
+fn blocks_too_large_for_the_coordinate_range_are_unsupported() {
+    let too_large = Outcome::Unsupported {
+        cause: Cause::CoordinateRange,
+    };
+    // The area does not fit in an i64: decided before the search.
+    let huge = |id: &str| {
+        let m = 1i64 << 30;
+        json!({"id": id, "bbox": {"x0": -m, "y0": -m, "x1": m, "y1": m}})
+    };
+    let (problem, plan) = problem_of(vec![huge("a"), huge("b"), huge("c")], json!({}));
+    let report = solve(&problem, &plan, 0, 50);
+    assert_eq!((report.moves_used, &report.outcome), (0, &too_large));
+
+    // The area fits, but the only candidate measured is a row too long.
+    let long = |id: &str| block(id, 1_000_000_000, 10);
+    let (problem, plan) = problem_of(vec![long("a"), long("b"), long("c"), long("d")], json!({}));
+    assert_eq!(solve(&problem, &plan, 0, 0).outcome, too_large);
+}
+
+#[test]
+fn an_unknown_flag_is_a_usage_error() {
+    let case = fixtures().join("symmetry/problem.json");
+    let out = place_command(case.to_str().unwrap(), &["--move", "500"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
