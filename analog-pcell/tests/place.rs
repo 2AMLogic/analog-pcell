@@ -629,6 +629,99 @@ fn problem_of(blocks: Vec<Json>, extra: Json) -> (Json, Json) {
 }
 
 #[test]
+fn an_empty_floorplan_uses_no_moves_and_passes_the_checker() {
+    let (problem, plan) = problem_of(vec![], json!({}));
+    let report = solve(&problem, &plan, 0, 1);
+    let (placement, area, wirelength, dead_space) = placed(&report);
+    assert_eq!(report.moves_used, 0);
+    assert!(placement.blocks.is_empty());
+    assert_eq!((area, wirelength, dead_space), (0, 0, 0));
+    assert!(judge(&problem, &plan, placement).satisfied);
+}
+
+#[test]
+fn unused_spacing_neither_rejects_a_square_nor_hides_a_keep_out_proof() {
+    let side = 1_000_000_000;
+    let (mut problem, plan) = problem_of(
+        vec![block("a", side, side)],
+        json!({"min_spacing": 1 << 30, "outline": {"x0": 0, "y0": 0, "x1": side, "y1": side}}),
+    );
+    let report = solve(&problem, &plan, 0, 1);
+    let (placement, area, _, dead_space) = placed(&report);
+    assert_eq!((area, dead_space), (side * side, 0));
+    assert!(judge(&problem, &plan, placement).satisfied);
+
+    problem["keep_outs"] = json!([{"id": "whole", "rect": problem["outline"]}]);
+    let report = solve(&problem, &plan, 0, 1);
+    assert_eq!(report.moves_used, 0);
+    assert_eq!(
+        report.outcome,
+        Outcome::Infeasible {
+            cause: Cause::NoLegalPosition { block: "a".into() }
+        }
+    );
+}
+
+#[test]
+fn exhausted_includes_kinds_beyond_the_detail_limit() {
+    let ids: Vec<_> = (0..16).map(|i| format!("b{i}")).collect();
+    let (problem, plan) = problem_of(
+        ids.iter().map(|id| block(id, 1, 1)).collect(),
+        json!({
+            "min_spacing": 0,
+            "proximity_groups": [{"id": "near", "blocks": ids, "max_gap": 0}],
+            "alignments": [{"id": "left", "edge": "left", "blocks": ["b0", "b15"]}]
+        }),
+    );
+    assert_eq!(
+        solve(&problem, &plan, 0, 0).outcome,
+        Outcome::Exhausted {
+            broken: vec![Kind::Proximity, Kind::Alignment]
+        }
+    );
+}
+
+#[test]
+fn a_pair_with_odd_spacing_fits_about_a_half_unit_axis() {
+    for (axis, width, height) in [("vertical", 3, 1), ("horizontal", 1, 3)] {
+        let (problem, plan) = problem_of(
+            vec![block("a", 1, 1), block("b", 1, 1)],
+            json!({
+                "min_spacing": 1,
+                "outline": {"x0": 0, "y0": 0, "x1": width, "y1": height},
+                "symmetry_axes": [{"id": "ax", "axis": axis, "pairs": [{"a": "a", "b": "b"}]}]
+            }),
+        );
+        let report = solve(&problem, &plan, 0, 0);
+        let (placement, area, _, dead_space) = placed(&report);
+        assert_eq!(placement.axes[0].twice_position, 3);
+        assert_eq!((area, dead_space), (3, 1));
+        assert!(judge(&problem, &plan, placement).satisfied);
+    }
+}
+
+#[test]
+fn pairs_with_different_spacing_parities_share_the_narrowest_axis() {
+    let (problem, plan) = problem_of(
+        ["a", "b", "c", "d"].map(|id| block(id, 1, 1)).to_vec(),
+        json!({
+            "min_spacing": 0,
+            "spacings": [{"a": "a", "b": "b", "min": 1}],
+            "outline": {"x0": 0, "y0": 0, "x1": 3, "y1": 2},
+            "symmetry_axes": [{"id": "ax", "axis": "vertical",
+                               "pairs": [{"a": "a", "b": "b"}, {"a": "c", "b": "d"}]}]
+        }),
+    );
+    // The initial sequence puts the pairs side by side. Stacking them
+    // makes the wider pair determine the common axis.
+    let report = solve(&problem, &plan, 0, 2000);
+    let (placement, area, _, _) = placed(&report);
+    assert_eq!(placement.axes[0].twice_position, 3);
+    assert_eq!(area, 6);
+    assert!(judge(&problem, &plan, placement).satisfied);
+}
+
+#[test]
 fn an_axis_without_pairs_is_placed() {
     for selfs in [vec!["a"], vec!["a", "b"]] {
         for axis in ["vertical", "horizontal"] {
@@ -666,14 +759,26 @@ fn blocks_too_large_for_the_coordinate_range_are_unsupported() {
     let too_large = Outcome::Unsupported {
         cause: Cause::CoordinateRange,
     };
-    // The area does not fit in an i64: decided before the search.
     let huge = |id: &str| {
         let m = 1i64 << 30;
         json!({"id": id, "bbox": {"x0": -m, "y0": -m, "x1": m, "y1": m}})
     };
+    // Both origins fit at the endpoints of the coordinate range. The row
+    // has area 2^63, just beyond the report limit.
+    let (mut problem, plan) = problem_of(vec![huge("a"), huge("b")], json!({"min_spacing": 0}));
+    assert_eq!(solve(&problem, &plan, 0, 0).outcome, too_large);
+    for block in problem["blocks"].as_array_mut().unwrap() {
+        block["bbox"]["y1"] = json!((1i64 << 30) - 1);
+    }
+    let report = solve(&problem, &plan, 0, 0);
+    let (placement, area, _, dead_space) = placed(&report);
+    assert_eq!((area, dead_space), (i64::MAX - (1i64 << 32) + 1, 0));
+    assert!(judge(&problem, &plan, placement).satisfied);
+
+    // Both the packed area and the sum of block areas exceed i64.
     let (problem, plan) = problem_of(vec![huge("a"), huge("b"), huge("c")], json!({}));
     let report = solve(&problem, &plan, 0, 50);
-    assert_eq!((report.moves_used, &report.outcome), (0, &too_large));
+    assert_eq!(report.outcome, too_large);
 
     // The area fits, but the only candidate measured is a row too long.
     let long = |id: &str| block(id, 1_000_000_000, 10);

@@ -33,13 +33,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::check::check_with_kinds;
 use crate::error::InputError;
 use crate::model::{
     Axis, AxisPosition, Edge, LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect,
     SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
 };
 use crate::validate;
-use crate::{check, Kind, Report as CheckReport};
+use crate::{Kind, Report as CheckReport};
 
 use random::{exp_neg, Rng};
 
@@ -113,7 +114,7 @@ pub enum Cause {
         /// The axes, in document order.
         axes: Vec<String>,
     },
-    /// The blocks are too large: their packed area could exceed a signed 64-bit integer, or no candidate the search found has every coordinate within [`MAX_COORDINATE`].
+    /// The best candidate exceeds the placement coordinate or report metric limits.
     CoordinateRange,
 }
 
@@ -215,7 +216,7 @@ pub fn place(
     let stall = (options.moves / STALL_DIVISOR).max(1);
     let mut since_best = 0;
     let mut moves_used = 0;
-    while moves_used < options.moves {
+    while moves_used < options.moves && !model.items.is_empty() {
         if moves_used > 0 && moves_used % stage == 0 {
             temperature = (temperature * 3 / 4).max(1);
         }
@@ -248,32 +249,27 @@ pub fn place(
         let cause = Cause::CoordinateRange;
         return Ok(report(moves_used, Outcome::Unsupported { cause }));
     }
-    let verdict = check(problem, plan, &found.placement)?;
+    let (verdict, broken) = check_with_kinds(problem, plan, &found.placement)?;
     let outcome = if verdict.satisfied {
+        let (Ok(area), Ok(wirelength), Ok(dead_space)) = (
+            i64::try_from(found.area),
+            i64::try_from(found.wirelength),
+            i64::try_from(found.dead_space),
+        ) else {
+            let cause = Cause::CoordinateRange;
+            return Ok(report(moves_used, Outcome::Unsupported { cause }));
+        };
         Outcome::Placed {
             placement: found.placement,
-            area: found.area,
-            wirelength: found.wirelength,
-            dead_space: found.dead_space,
+            area,
+            wirelength,
+            dead_space,
             check: verdict,
         }
     } else {
-        Outcome::Exhausted {
-            broken: broken_kinds(&verdict),
-        }
+        Outcome::Exhausted { broken }
     };
     Ok(report(moves_used, outcome))
-}
-
-/// The kinds a report lists, once each, in its order.
-fn broken_kinds(report: &CheckReport) -> Vec<Kind> {
-    let mut kinds = Vec::new();
-    for violation in &report.violations {
-        if kinds.last() != Some(&violation.kind) {
-            kinds.push(violation.kind);
-        }
-    }
-    kinds
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +298,7 @@ struct Island {
 struct Model<'a> {
     problem: &'a Problem,
     blocks: Vec<Rect>,
+    block_area: i128,
     spacings: BTreeMap<(usize, usize), i64>,
     min_spacing: i64,
     items: Vec<Item>,
@@ -335,9 +332,9 @@ struct Evaluation {
     cost: i128,
     objective: i128,
     placement: Placement,
-    area: i64,
-    wirelength: i64,
-    dead_space: i64,
+    area: i128,
+    wirelength: i128,
+    dead_space: i128,
     /// Some coordinate of `placement` is beyond what a document may hold.
     out_of_range: bool,
 }
@@ -368,15 +365,6 @@ fn extent(r: Rect, axis: Axis) -> i64 {
 
 fn area_of(r: Rect) -> i64 {
     width(r) * height(r)
-}
-
-/// The smallest value at least `bound` with the parity of `parity` (0 or 1).
-fn at_parity(bound: i64, parity: i64) -> i64 {
-    if (bound + parity) % 2 == 0 {
-        bound
-    } else {
-        bound + 1
-    }
 }
 
 /// Orients about the local origin.
@@ -515,18 +503,11 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                let parity = selfs
-                    .first()
-                    .map(|&s| extent(blocks[s], axis.axis) % 2)
-                    .unwrap_or(0);
                 let base: Vec<i64> = pairs
                     .iter()
                     .map(|&(a, b)| {
                         let own = Self::pair_spacing(&spacings, min_spacing, a, b);
-                        at_parity(
-                            own.max(if selfs.is_empty() { outer } else { 2 * outer }),
-                            parity,
-                        )
+                        own.max(if selfs.is_empty() { outer } else { 2 * outer })
                     })
                     .chain(selfs.iter().map(|_| 0))
                     .collect();
@@ -634,6 +615,7 @@ impl<'a> Model<'a> {
 
         Model {
             problem,
+            block_area: blocks.iter().map(|&r| i128::from(area_of(r))).sum(),
             blocks,
             spacings,
             min_spacing,
@@ -782,34 +764,8 @@ impl<'a> Model<'a> {
         })
     }
 
-    /// Whether every area the placer reports fits in an `i64`, however the
-    /// blocks are packed. Each block takes at most its extent and two of the
-    /// largest spacing, plus the unit that evens a parity, in each direction.
-    fn areas_fit(&self) -> bool {
-        let margin = 2 * self
-            .spacings
-            .values()
-            .copied()
-            .fold(self.min_spacing, i64::max) as i128
-            + 1;
-        let total = |extent: fn(Rect) -> i64| -> i128 {
-            self.blocks
-                .iter()
-                .map(|r| extent(*r) as i128 + margin)
-                .sum()
-        };
-        total(width)
-            .checked_mul(total(height))
-            .is_some_and(|area| area <= i64::MAX as i128)
-    }
-
     /// An outcome the placer can return without searching.
     fn prove(&self) -> Option<Outcome> {
-        if !self.areas_fit() {
-            return Some(Outcome::Unsupported {
-                cause: Cause::CoordinateRange,
-            });
-        }
         let name = |b: usize| self.problem.blocks[b].id.clone();
         for (k, axis) in self.problem.symmetry_axes.iter().enumerate() {
             let island = &self.islands[k];
@@ -870,7 +826,7 @@ impl<'a> Model<'a> {
     }
 }
 
-fn wirelength(model: &Model, origins: &[(i64, i64)], facings: &[Orientation]) -> i64 {
+fn wirelength(model: &Model, origins: &[(i64, i64)], facings: &[Orientation]) -> i128 {
     model
         .nets
         .iter()
@@ -886,7 +842,7 @@ fn wirelength(model: &Model, origins: &[(i64, i64)], facings: &[Orientation]) ->
                     box_of.3.max(y),
                 );
             }
-            (box_of.2 - box_of.0) + (box_of.3 - box_of.1)
+            i128::from(box_of.2 - box_of.0) + i128::from(box_of.3 - box_of.1)
         })
         .sum()
 }
@@ -970,14 +926,27 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
         .zip(&state.halves)
         .map(|(island, (x, rank))| {
             let y = half_y(x, rank, island.pairs.len());
-            packing::half(
+            let mut half = packing::half(
                 x,
                 &y,
                 &island.sizes,
                 &island.base,
                 2 * island.outer,
                 island.outer,
-            )
+            );
+            // A centred block fixes the parity. Otherwise the farthest edge
+            // gives the narrowest island. Rounding up preserves every chain
+            // because pair widths and across-axis gaps are doubled.
+            let parity = island
+                .selfs
+                .first()
+                .map_or(half.across, |&s| extent(model.blocks[s], island.axis))
+                % 2;
+            for near in &mut half.near[..island.pairs.len()] {
+                *near += (*near + parity) % 2;
+            }
+            half.across += (half.across + parity) % 2;
+            half
         })
         .collect();
     let sizes: Vec<(i64, i64)> = model
@@ -1027,9 +996,8 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     let area = if count == 0 {
         0
     } else {
-        (bounds.2 - bounds.0) * (bounds.3 - bounds.1)
+        i128::from(bounds.2 - bounds.0) * i128::from(bounds.3 - bounds.1)
     };
-    let block_area: i64 = model.blocks.iter().map(|r| area_of(*r)).sum();
     let wirelength = wirelength(model, &origins, &facings);
     let (to_x, to_y) = model.outline.map(|o| (o.x0, o.y0)).unwrap_or((0, 0));
     let axes_along = |along: Axis| {
@@ -1081,15 +1049,14 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     };
 
     let penalty = penalties(model, &rects, dx, dy) + excess;
-    let objective =
-        (area as i128).saturating_add(model.wire_weight.saturating_mul(wirelength as i128));
+    let objective = area.saturating_add(model.wire_weight.saturating_mul(wirelength));
     Evaluation {
         cost: penalty.saturating_mul(model.big).saturating_add(objective),
         objective,
         placement,
         area,
         wirelength,
-        dead_space: area - block_area,
+        dead_space: area - model.block_area,
         out_of_range: excess > 0,
     }
 }

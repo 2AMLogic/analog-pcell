@@ -1,6 +1,6 @@
 //! The `analog-pcell` command line.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,17 +72,17 @@ enum Command {
 }
 
 /// Pairs each argument with the next as a flag and its value.
-fn flags(args: &[OsString]) -> Option<Vec<(&str, &str)>> {
+fn flags(args: &[OsString]) -> Option<Vec<(&str, &OsStr)>> {
     let mut out = Vec::new();
     for pair in args.chunks(2) {
         let [flag, value] = pair else {
             return None;
         };
-        let (flag, value) = (flag.to_str()?, value.to_str()?);
+        let flag = flag.to_str()?;
         if !flag.starts_with("--") || out.iter().any(|(seen, _)| *seen == flag) {
             return None;
         }
-        out.push((flag, value));
+        out.push((flag, value.as_os_str()));
     }
     Some(out)
 }
@@ -108,11 +108,11 @@ fn arguments(args: &[OsString]) -> Option<Command> {
         "place" => Some(Command::Place {
             problem: path("--problem")?,
             seed: match value("--seed") {
-                Some(n) => n.parse().ok()?,
+                Some(n) => n.to_str()?.parse().ok()?,
                 None => DEFAULT_SEED,
             },
             moves: match value("--moves") {
-                Some(n) => n.parse().ok()?,
+                Some(n) => n.to_str()?.parse().ok()?,
                 None => DEFAULT_MOVES,
             },
         }),

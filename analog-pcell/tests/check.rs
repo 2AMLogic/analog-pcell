@@ -50,6 +50,31 @@ fn symmetric() -> (Json, Json, Json) {
 }
 
 #[test]
+#[cfg(unix)]
+fn check_accepts_non_utf8_paths() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let directory = std::env::temp_dir().join(format!("analog-pcell-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join(OsStr::from_bytes(b"placement-\xff.json"));
+    symlink(fixtures().join("symmetry/pass.json"), &path).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_analog-pcell"))
+        .arg("check")
+        .arg("--problem")
+        .arg(fixtures().join("symmetry/problem.json"))
+        .arg("--placement")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, run("symmetry", "pass.json").stdout);
+}
+
+#[test]
 fn each_check_has_a_passing_and_a_failing_fixture() {
     for (case, kind) in [
         ("overlap", Kind::Overlap),

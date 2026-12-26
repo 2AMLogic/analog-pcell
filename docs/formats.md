@@ -157,15 +157,16 @@ one report. `--seed` defaults to 0 and `--moves`, the move budget, to 10 000.
 | --- | --- | --- |
 | `placed` | A placement the checker found satisfied. | `placement`, `area`, `wirelength`, `dead_space`, `check` |
 | `infeasible` | Proved, without searching, that no placement satisfies the problem. | `cause` |
-| `exhausted` | The search stopped before every constraint was met. No placement is returned. | `broken`, the kinds of constraint the best candidate still broke |
-| `unsupported` | The problem has a constraint the placer does not model, or blocks too large for it. | `cause` |
+| `exhausted` | The search stopped before every constraint was met. No placement is returned. | `broken`, all kinds of constraint the best candidate still broke, in checker order even beyond the detail limit |
+| `unsupported` | A constraint is outside the placer's model or the best candidate exceeds a document limit. | `cause` |
 
 `area` is the area of the bounding box of every block, in square database
 units; `dead_space` is that less the area of the blocks; `wirelength` is the
 sum over nets of the half-perimeter of the bounding box of the net's pins,
 each oriented with its block. `check` is the full `analog-pcell.check/1`
 report on `placement`. `moves_used` is at most `moves`: the search also stops
-after an eighth of the budget without a new best. The same problem, seed and
+after an eighth of the budget without a new best. An empty floorplan uses
+zero moves and passes through the checker. The same problem, seed and
 budget give the same bytes on every platform: the search uses integer
 arithmetic only.
 
@@ -177,16 +178,17 @@ A `cause` is `{kind, ...}` with one of these kinds:
 | `pair_size` | The two blocks of a pair differ in width or height, so their boxes can never mirror. | `axis`, `a`, `b` |
 | `parity` | The self-symmetric blocks of the axis differ in the parity of their extent across it, so no axis position is exact for all of them. | `axis` |
 | `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
-| `coordinate_range` | The area of a packing could exceed a signed 64-bit integer (decided before the search, from the sums of the block extents and spacings), or no candidate the search found has every block coordinate within ±2^30 and every doubled axis within ±2^31. It is not a proof that no placement exists. (`unsupported`) | none |
+| `coordinate_range` | The best candidate cannot be translated to keep every block origin within ±2^30 and every doubled axis within ±2^31, or a metric of the checker-approved placement exceeds the signed 64-bit report range. This describes the candidate only. (`unsupported`) | none |
 
 ### What the placer guarantees, and what it does not
 
 - **Overlap, spacing and symmetry hold for every candidate** it measures. The
   blocks of one symmetry axis form an island: its half on one side of the
   axis is packed toward the axis, the other half is the exact mirror, and a
-  self-symmetric block is centred to the unit, so the axis may be on a half
-  database unit. Inside an island, every two members that are not a pair are
-  held to the largest spacing declared between any of them.
+  self-symmetric block is centred to the unit. For an island of pairs alone,
+  the placer chooses a whole or half database unit axis to minimise the
+  island's width across the axis. Inside an island, every two members that
+  are not a pair are held to the largest spacing declared between any of them.
 - **The outline, keep-outs, proximity and alignment are a cost**, minimised
   before area and wirelength. The search minimises `area + w * wirelength`,
   where `w` is the mean block extent, once that cost is zero. The compacted

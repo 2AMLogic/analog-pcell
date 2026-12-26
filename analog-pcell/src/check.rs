@@ -121,6 +121,7 @@ pub struct Report {
 #[derive(Default)]
 struct Found {
     count: u64,
+    kinds: Vec<Kind>,
     listed: Vec<Violation>,
 }
 
@@ -137,6 +138,10 @@ impl Found {
         required: Value,
     ) {
         self.count += 1;
+        // Each kind is checked in one pass, including after the detail limit.
+        if self.kinds.last() != Some(&kind) {
+            self.kinds.push(kind);
+        }
         if self.listed.len() < MAX_VIOLATIONS {
             self.listed.push(Violation {
                 kind,
@@ -246,6 +251,15 @@ pub fn check(
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, InputError> {
+    check_with_kinds(problem, plan, placement).map(|(report, _)| report)
+}
+
+/// Also returns every broken kind in checker order for the placer's summary.
+pub(crate) fn check_with_kinds(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+) -> Result<(Report, Vec<Kind>), InputError> {
     let resolved = resolve(problem, plan, placement)?;
     let rects: Vec<Rect> = problem
         .blocks
@@ -273,14 +287,15 @@ pub fn check(
         unchecked.push("layout_plan.device_groups.orientation");
     }
 
-    Ok(Report {
+    let report = Report {
         schema: REPORT_SCHEMA,
         satisfied: found.count == 0,
         violation_count: found.count,
         max_violations: MAX_VIOLATIONS,
         violations: found.listed,
         unchecked,
-    })
+    };
+    Ok((report, found.kinds))
 }
 
 /// Overlap for every pair, then spacing for every pair. The two are separate
