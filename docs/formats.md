@@ -371,8 +371,9 @@ A `cause` is `{kind, ...}` with one of these kinds:
 `check_routes` in the library judges a routes document against the problem
 it was drawn for; the router runs it on its own output and reports the
 verdict as `check` above. It shares no code with the router. Every pin,
-wire and via is a rectangle, and on one layer two rectangles overlap, touch
-along an edge, or are apart by a gap; sharing a corner only is apart.
+wire and via is a rectangle. On one layer, two rectangles overlap, touch
+along an edge of positive length, or are apart. A shared corner counts as
+apart with a gap of zero.
 
 | Kind | Rule | Fields besides the kind |
 | --- | --- | --- |

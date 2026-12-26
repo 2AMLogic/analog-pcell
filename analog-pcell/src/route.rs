@@ -907,13 +907,22 @@ impl Pins {
         side
     }
 
-    /// Whether `b`'s pins are the mirror images of `a`'s, layer for layer.
+    /// Whether `b`'s pins are the mirror images of `a`'s, including coincident pins.
     fn mirror(&self, a: usize, b: usize, axis: &AxisInfo, grid: &Grid) -> bool {
-        self.nets[a].len() == self.nets[b].len()
-            && self.nets[a].iter().all(|&v| {
-                grid.mirror(v, axis)
-                    .is_some_and(|m| self.nets[b].contains(&m))
-            })
+        if self.nets[a].len() != self.nets[b].len() {
+            return false;
+        }
+        let Some(mut reflected) = self.nets[a]
+            .iter()
+            .map(|&v| grid.mirror(v, axis))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let mut partner = self.nets[b].clone();
+        reflected.sort_unstable();
+        partner.sort_unstable();
+        reflected == partner
     }
 }
 
@@ -1172,15 +1181,16 @@ fn append(grid: &Grid, ids: &[&str; 2], path: &[usize], route: &mut Route) {
         let horizontal = y0 == y1;
         let (a, b) = if horizontal { (x0, x1) } else { (y0, y1) };
         let (lo, hi) = (a.min(b), a.max(b));
-        let mut joined = false;
         if let Some(last) = route.segments.last_mut() {
-            let same_line = last.layer == ids[l0]
+            // A new branch can start anywhere on the tree. Merge only when
+            // the intervals on the same line meet.
+            let joins = last.layer == ids[l0]
                 && if horizontal {
-                    last.y0 == last.y1 && last.y0 == y0
+                    last.y0 == y0 && last.y1 == y0 && last.x0 <= hi && lo <= last.x1
                 } else {
-                    last.x0 == last.x1 && last.x0 == x0
+                    last.x0 == x0 && last.x1 == x0 && last.y0 <= hi && lo <= last.y1
                 };
-            if same_line {
+            if joins {
                 if horizontal {
                     last.x0 = last.x0.min(lo);
                     last.x1 = last.x1.max(hi);
@@ -1188,18 +1198,16 @@ fn append(grid: &Grid, ids: &[&str; 2], path: &[usize], route: &mut Route) {
                     last.y0 = last.y0.min(lo);
                     last.y1 = last.y1.max(hi);
                 }
-                joined = true;
+                continue;
             }
         }
-        if !joined {
-            route.segments.push(Segment {
-                layer: ids[l0].to_owned(),
-                x0: if horizontal { lo } else { x0 },
-                y0: if horizontal { y0 } else { lo },
-                x1: if horizontal { hi } else { x1 },
-                y1: if horizontal { y1 } else { hi },
-            });
-        }
+        route.segments.push(Segment {
+            layer: ids[l0].to_owned(),
+            x0: if horizontal { lo } else { x0 },
+            y0: if horizontal { y0 } else { lo },
+            x1: if horizontal { hi } else { x1 },
+            y1: if horizontal { y1 } else { hi },
+        });
     }
 }
 

@@ -241,6 +241,9 @@ fn resolve_problem<'a>(
     let mut nets: BTreeMap<&str, usize> = BTreeMap::new();
     let mut wired = BTreeSet::new();
     for (i, net) in problem.nets.iter().enumerate() {
+        if net.name.is_empty() {
+            return doc.fail(format!("nets[{i}].name"), "must not be empty");
+        }
         if nets.insert(net.name.as_str(), i).is_some() {
             return doc.fail(
                 format!("nets[{i}].name"),

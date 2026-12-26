@@ -726,6 +726,114 @@ fn a_three_pin_net_is_a_tree_and_its_resistance_is_the_whole_tree() {
 }
 
 #[test]
+fn collinear_branches_keep_the_gap_between_them() {
+    let (mut problem, plan) = canvas(
+        &[
+            ("left_seed", (20, 20), "p,10,10"),
+            ("right_seed", (20, 20), "p,10,10"),
+            ("left_inner", (10, 10), "p,5,5"),
+            ("right_inner", (10, 10), "p,5,5"),
+            ("left_outer", (10, 10), "p,5,5"),
+            ("right_outer", (10, 10), "p,5,5"),
+            ("obstacle", (10, 10), ""),
+        ],
+        json!({
+            "symmetry_axes": [{"id": "diff", "axis": "vertical", "pairs": [{"a": "left_seed", "b": "right_seed"}]}],
+            "outline": {"x0": 0, "y0": 0, "x1": 200, "y1": 100},
+            "nets": [
+                {"name": "n", "pins": [{"block": "left_seed", "pin": "p"}, {"block": "left_inner", "pin": "p"}, {"block": "left_outer", "pin": "p"}]},
+                {"name": "n2", "pins": [{"block": "right_seed", "pin": "p"}, {"block": "right_inner", "pin": "p"}, {"block": "right_outer", "pin": "p"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[json!({"a": "n", "b": "n2", "axis": "diff"})])
+        }),
+    );
+    for seed in &mut problem["blocks"].as_array_mut().unwrap()[..2] {
+        seed["obstructs"] = json!([]);
+        seed["pins"][0]["layer"] = json!("m2");
+    }
+    for terminal in &mut problem["blocks"].as_array_mut().unwrap()[2..6] {
+        terminal["obstructs"] = json!(["m2"]);
+    }
+    problem["routing"]["via"]["resistance"] = json!(100);
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "left_seed", "x": 20, "y": 40, "orientation": "none"},
+            {"id": "right_seed", "x": 180, "y": 40, "orientation": "mirror_x"},
+            {"id": "left_inner", "x": 85, "y": 45, "orientation": "none"},
+            {"id": "right_inner", "x": 115, "y": 45, "orientation": "mirror_x"},
+            {"id": "left_outer", "x": 5, "y": 45, "orientation": "none"},
+            {"id": "right_outer", "x": 195, "y": 45, "orientation": "mirror_x"},
+            {"id": "obstacle", "x": 45, "y": 45, "orientation": "none"}
+        ],
+        "axes": [{"id": "diff", "twice_position": 200}]
+    });
+
+    // The pins at x=10 and x=90 need separate M1 branches off the M2 trunk.
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, nets, pairs) = routed(&report);
+    let left = net(routes, "n");
+    let mut branches: Vec<_> = left
+        .segments
+        .iter()
+        .filter(|segment| segment.layer == "m1")
+        .map(|segment| (segment.x0, segment.y0, segment.x1, segment.y1))
+        .collect();
+    branches.sort_unstable();
+    assert_eq!(branches, [(10, 50, 30, 50), (70, 50, 90, 50)]);
+    assert_eq!(left.vias.len(), 2);
+    // 40 dbu on each layer and two vias.
+    assert_eq!(ohms(nets, "n"), 800_000);
+    assert_eq!(ohms(nets, "n2"), 800_000);
+    assert!(pairs[0].mirrored);
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+}
+
+#[test]
+fn coincident_pins_must_have_the_same_multiplicity_on_both_sides() {
+    let (mut problem, plan) = canvas(
+        &[
+            ("left", (60, 60), "p,10,10 q,50,10 r,10,10"),
+            ("right", (60, 60), "p,10,10 q,50,10 r,10,50"),
+        ],
+        json!({
+            "symmetry_axes": [{"id": "diff", "axis": "vertical", "pairs": [{"a": "left", "b": "right"}]}],
+            "outline": {"x0": 0, "y0": 0, "x1": 200, "y1": 120},
+            "nets": [
+                {"name": "n", "pins": [{"block": "left", "pin": "p"}, {"block": "left", "pin": "q"}, {"block": "left", "pin": "r"}]},
+                {"name": "n2", "pins": [{"block": "right", "pin": "q"}, {"block": "right", "pin": "r"}, {"block": "right", "pin": "p"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[json!({"a": "n", "b": "n2", "axis": "diff"})])
+        }),
+    );
+    for block in problem["blocks"].as_array_mut().unwrap() {
+        block["obstructs"] = json!([]);
+    }
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "left", "x": 0, "y": 40, "orientation": "none"},
+            {"id": "right", "x": 200, "y": 40, "orientation": "mirror_x"}
+        ],
+        "axes": [{"id": "diff", "twice_position": 200}]
+    });
+
+    let report = solve_with(&problem, &plan, &placement);
+    let (_, _, pairs) = routed(&report);
+    assert!(!pairs[0].mirrored);
+    assert_eq!(pairs[0].asymmetry, Some(Asymmetry::PinsDiffer));
+    assert_eq!(pairs[0].resistance_mismatch_uohm, 400_000);
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+
+    // Matching coincident pins still mirror even when the net's pin order differs.
+    problem["blocks"][1]["pins"][2]["y"] = json!(10);
+    let report = solve_with(&problem, &plan, &placement);
+    let (_, _, pairs) = routed(&report);
+    assert!(pairs[0].mirrored);
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+}
+
+#[test]
 fn the_route_checker_reports_a_short_a_spacing_and_an_open() {
     for (file, defect) in [
         (
@@ -770,6 +878,65 @@ fn the_route_checker_reports_a_short_a_spacing_and_an_open() {
     let mut hand = json_of("spacing.json");
     hand["nets"][1]["segments"][1]["x0"] = json!(110);
     assert!(judge(".", PLACED, &hand).unwrap().satisfied);
+}
+
+#[test]
+fn corner_contact_is_open_within_a_net_and_zero_gap_between_nets() {
+    let (mut problem, plan) = canvas(
+        &[("block", (80, 80), "p,30,30 q,70,50 r,50,40 s,10,10")],
+        json!({
+            "nets": [{"name": "n", "pins": [{"block": "block", "pin": "p"}, {"block": "block", "pin": "q"}]}],
+            "routing": CANVAS_ROUTING(&[])
+        }),
+    );
+    problem["blocks"][0]["obstructs"] = json!([]);
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [{"id": "block", "x": 0, "y": 0, "orientation": "none"}]
+    });
+    let mut routes = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "n", "segments": [
+            {"layer": "m1", "x0": 35, "y0": 40, "x1": 70, "y1": 40},
+            {"layer": "m1", "x0": 70, "y0": 40, "x1": 70, "y1": 50}
+        ]}
+    ]});
+    let check =
+        |problem: &Json, routes: &Json| judge_with(problem, &plan, &placement, routes).unwrap();
+    // The horizontal wire and pin p meet only at (35, 35).
+    assert_eq!(
+        check(&problem, &routes).defects,
+        [Defect::Open {
+            net: "n".into(),
+            pieces: 2
+        }]
+    );
+    routes["nets"][0]["segments"][0]["x0"] = json!(34);
+    assert!(check(&problem, &routes).satisfied);
+
+    problem["nets"][0]["pins"][0]["pin"] = json!("r");
+    problem["nets"].as_array_mut().unwrap().push(json!({
+        "name": "other", "pins": [{"block": "block", "pin": "p"}, {"block": "block", "pin": "s"}]
+    }));
+    routes["nets"][0]["segments"][0]["x0"] = json!(35);
+    assert_eq!(
+        check(&problem, &routes).defects,
+        [Defect::Spacing {
+            nets: vec!["n".into(), "other".into()],
+            layer: "m1".into(),
+            measured: 0,
+            required: 10,
+        }]
+    );
+    problem["routing"]["layers"][0]["spacing"] = json!(0);
+    assert!(check(&problem, &routes).satisfied);
+    routes["nets"][0]["segments"][0]["x0"] = json!(34);
+    assert_eq!(
+        check(&problem, &routes).defects,
+        [Defect::Short {
+            nets: vec!["n".into(), "other".into()],
+            layer: "m1".into(),
+        }]
+    );
 }
 
 #[test]
@@ -939,6 +1106,7 @@ fn route_inputs_are_validated_by_path() {
 
     // The base problem with one field replaced, or removed.
     let mutations: Vec<(&[&str], Option<Json>, &str)> = vec![
+        (&["nets", "0", "name"], Some(json!("")), "problem: nets[0].name: must not be empty"),
         (&["routing", "layers"], Some(json!([])), "problem: routing.layers: needs exactly two layers"),
         (&["routing", "layers", "1", "id"], Some(json!("m1")), "problem: routing.layers[1].id: duplicate \"m1\""),
         (&["routing", "layers", "0", "width"], Some(json!(0)), "problem: routing.layers[0].width: 0 is outside 1..=1073741824"),

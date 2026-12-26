@@ -24,8 +24,7 @@ pub const MAX_DEFECTS: usize = 100;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Defect {
-    /// Shapes of two nets touch or overlap on a layer. Touching is a short:
-    /// the two merge into one shape.
+    /// Shapes of two nets share an edge of positive length or overlap on a layer.
     Short {
         /// The two nets, in problem order.
         nets: Vec<String>,
@@ -133,14 +132,13 @@ enum Contact {
     Apart(i64),
 }
 
-/// How two rectangles on one layer meet. Sharing a corner only is apart: it
-/// connects nothing and shorts nothing.
+/// How two rectangles on one layer meet. A shared corner is apart with a gap of zero.
 fn contact(a: Quad, b: Quad) -> Contact {
     let over_x = a[2].min(b[2]) - a[0].max(b[0]);
     let over_y = a[3].min(b[3]) - a[1].max(b[1]);
     if over_x > 0 && over_y > 0 {
         Contact::Overlap
-    } else if over_x >= 0 && over_y >= 0 {
+    } else if (over_x == 0 && over_y > 0) || (over_y == 0 && over_x > 0) {
         Contact::Touch
     } else {
         Contact::Apart((-over_x).max(-over_y))
