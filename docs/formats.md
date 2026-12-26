@@ -226,7 +226,8 @@ it. Each breach is an input error that names its path.
 that lists a layer in `obstructs` keeps wires on that layer `spacing` away
 from its bounding box, except that its own pins on that layer remain
 reachable, and only as a point: the route must leave such a pin through a
-via. Pins count as squares of their layer's wire width and belong to their
+via. A pin that lies inside another block's widened box on its layer is not
+reachable, so blocks with pins that close need a `spacing` of 0 on it. Pins count as squares of their layer's wire width and belong to their
 nets, so no other net may pass through one. Any earlier route is an obstacle
 for every later net.
 
@@ -242,7 +243,8 @@ nets are routed on their own, and the pair is reported with
 `asymmetry: "no_symmetric_route"`. The same happens when `a` has pins on
 both sides of the axis (`crosses_axis`) or `b`'s pins do not mirror `a`'s
 (`pins_differ`). An independently routed pair reserves its mirror images
-too, so later pairs can still mirror.
+too, so a later pair that mirrors about the same axis is still valid; it
+may still find no room, and then it is routed apart as well.
 
 **The search.** Each net becomes a tree: its first pin starts it, and every
 other pin is joined by a path of least resistance from the tree so far. A

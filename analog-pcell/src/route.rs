@@ -82,7 +82,8 @@ pub enum Cause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asymmetry {
-    /// `a` has pins on both sides of the axis, so its mirror image would cross it.
+    /// `a` has a pin on the axis, or pins on both sides of it, so its exact
+    /// mirror image would meet it.
     CrossesAxis,
     /// The pins of `b` are not the mirror images of `a`'s.
     PinsDiffer,

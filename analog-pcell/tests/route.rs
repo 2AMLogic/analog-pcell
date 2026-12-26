@@ -510,6 +510,177 @@ fn a_half_unit_axis_mirrors_on_a_grid_fine_enough_for_it() {
     );
 }
 
+/// A canvas of blocks on a 20 dbu grid, all drawing on `m1` with their pins
+/// on `m1`, so every route starts with a via up to `m2`. A canvas block is
+/// its id, the size of its box, and its pins as `name,x,y`.
+type CanvasBlock = (&'static str, (i64, i64), &'static str);
+
+fn canvas(blocks: &[CanvasBlock], extra: Json) -> (Json, Json) {
+    let blocks: Vec<Json> = blocks
+        .iter()
+        .map(|(id, size, pins)| {
+            let pins: Vec<Json> = pins
+                .split_whitespace()
+                .map(|p| {
+                    let mut field = p.split(',');
+                    json!({
+                        "name": field.next().unwrap(),
+                        "x": field.next().unwrap().parse::<i64>().unwrap(),
+                        "y": field.next().unwrap().parse::<i64>().unwrap(),
+                        "layer": "m1"
+                    })
+                })
+                .collect();
+            json!({
+                "id": id, "bbox": {"x0": 0, "y0": 0, "x1": size.0, "y1": size.1},
+                "obstructs": ["m1"], "pins": pins
+            })
+        })
+        .collect();
+    small(blocks, extra)
+}
+
+const CANVAS_ROUTING: fn(&[Json]) -> Json = |pairs| {
+    json!({
+        "layers": [{"id": "m1", "width": 10, "spacing": 10, "sheet_resistance": 100}, {"id": "m2", "width": 10, "spacing": 10, "sheet_resistance": 50}],
+        "via": {"size": 10, "resistance": 1000},
+        "grid": {"pitch": 20, "x": 10, "y": 10},
+        "pairs": pairs
+    })
+};
+
+#[test]
+fn a_pair_mirrors_after_an_earlier_pair_was_routed_apart() {
+    // The first pair's nets both sit on the left and do not mirror, so they
+    // are routed apart; the second pair, elsewhere, still mirrors. Its
+    // blocks keep `spacing` apart, so no pin lies in a neighbour's box.
+    let (problem, plan) = canvas(
+        &[
+            ("lt", (20, 20), "d,10,10"),
+            ("rt", (20, 20), "d,10,10"),
+            ("mid", (40, 20), "dL,10,10 dR,30,10"),
+            ("p", (20, 20), "a,10,10"),
+            ("q", (20, 20), "b,10,10"),
+            ("t", (20, 20), "b,10,10"),
+            ("s", (20, 20), "b,10,10"),
+        ],
+        json!({
+            "symmetry_axes": [{"id": "diff", "axis": "vertical", "pairs": [{"a": "lt", "b": "rt"}], "self_symmetric": ["mid"]}],
+            "outline": {"x0": 0, "y0": 0, "x1": 220, "y1": 240},
+            "nets": [
+                {"name": "u", "pins": [{"block": "p", "pin": "a"}, {"block": "q", "pin": "b"}]},
+                {"name": "v", "pins": [{"block": "t", "pin": "b"}, {"block": "s", "pin": "b"}]},
+                {"name": "n", "pins": [{"block": "lt", "pin": "d"}, {"block": "mid", "pin": "dL"}]},
+                {"name": "n2", "pins": [{"block": "rt", "pin": "d"}, {"block": "mid", "pin": "dR"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[json!({"a": "u", "b": "v", "axis": "diff"}), json!({"a": "n", "b": "n2", "axis": "diff"})])
+        }),
+    );
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "lt", "x": 0, "y": 0, "orientation": "none"},
+            {"id": "rt", "x": 200, "y": 0, "orientation": "mirror_x"},
+            {"id": "mid", "x": 80, "y": 100, "orientation": "none"},
+            {"id": "p", "x": 0, "y": 200, "orientation": "none"},
+            {"id": "q", "x": 60, "y": 200, "orientation": "none"},
+            {"id": "t", "x": 120, "y": 200, "orientation": "none"},
+            {"id": "s", "x": 160, "y": 200, "orientation": "none"}
+        ],
+        "axes": [{"id": "diff", "twice_position": 200}]
+    });
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, _, pairs) = routed(&report);
+    assert_eq!(pairs.len(), 2);
+    assert!(!pairs[0].mirrored);
+    assert_eq!(pairs[0].asymmetry, Some(Asymmetry::PinsDiffer));
+    assert!(pairs[1].mirrored, "{pairs:?}");
+    assert_eq!(pairs[1].resistance_mismatch_uohm, 0);
+    assert_eq!(
+        net(routes, "n2").segments,
+        mirrored(net(routes, "n"), 200).segments
+    );
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+}
+
+#[test]
+fn pairs_about_different_axes_mirror_about_their_own() {
+    // One pair about a vertical axis at x = 120 and another about a
+    // horizontal axis at y = 120, in bands that do not meet, each against
+    // the obstacles mirrored about its own axis.
+    let (problem, plan) = canvas(
+        &[
+            ("lt", (20, 20), "d,10,10"),
+            ("rt", (20, 20), "d,10,10"),
+            ("mid", (40, 20), "dL,10,10 dR,30,10"),
+            ("side", (20, 160), "pT,10,10 pB,10,150"),
+            ("bottom", (20, 20), "p,10,10"),
+            ("top", (20, 20), "p,10,10"),
+        ],
+        json!({
+            "symmetry_axes": [
+                {"id": "diff", "axis": "vertical", "pairs": [{"a": "lt", "b": "rt"}], "self_symmetric": ["mid"]},
+                {"id": "stack", "axis": "horizontal", "pairs": [{"a": "bottom", "b": "top"}], "self_symmetric": ["side"]}
+            ],
+            "outline": {"x0": 0, "y0": 0, "x1": 240, "y1": 240},
+            "nets": [
+                {"name": "n", "pins": [{"block": "lt", "pin": "d"}, {"block": "mid", "pin": "dL"}]},
+                {"name": "n2", "pins": [{"block": "rt", "pin": "d"}, {"block": "mid", "pin": "dR"}]},
+                {"name": "e", "pins": [{"block": "bottom", "pin": "p"}, {"block": "side", "pin": "pT"}]},
+                {"name": "e2", "pins": [{"block": "top", "pin": "p"}, {"block": "side", "pin": "pB"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[json!({"a": "n", "b": "n2", "axis": "diff"}), json!({"a": "e", "b": "e2", "axis": "stack"})])
+        }),
+    );
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "lt", "x": 60, "y": 0, "orientation": "none"},
+            {"id": "rt", "x": 180, "y": 0, "orientation": "mirror_x"},
+            {"id": "mid", "x": 100, "y": 120, "orientation": "none"},
+            {"id": "side", "x": 40, "y": 40, "orientation": "none"},
+            {"id": "bottom", "x": 0, "y": 60, "orientation": "none"},
+            {"id": "top", "x": 0, "y": 180, "orientation": "mirror_y"}
+        ],
+        "axes": [{"id": "diff", "twice_position": 240}, {"id": "stack", "twice_position": 240}]
+    });
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, nets, pairs) = routed(&report);
+    assert_eq!(pairs.len(), 2);
+    assert!(pairs[0].mirrored && pairs[1].mirrored, "{pairs:?}");
+    assert_eq!(
+        net(routes, "n2").segments,
+        mirrored(net(routes, "n"), 240).segments
+    );
+    let image = Route {
+        name: String::new(),
+        segments: net(routes, "e")
+            .segments
+            .iter()
+            .map(|s| Segment {
+                layer: s.layer.clone(),
+                x0: s.x0,
+                y0: 240 - s.y0.max(s.y1),
+                x1: s.x1,
+                y1: 240 - s.y0.min(s.y1),
+            })
+            .collect(),
+        vias: net(routes, "e")
+            .vias
+            .iter()
+            .map(|v| Point {
+                x: v.x,
+                y: 240 - v.y,
+            })
+            .collect(),
+    };
+    assert_eq!(net(routes, "e2").segments, image.segments);
+    assert_eq!(net(routes, "e2").vias, image.vias);
+    // Eight track steps of met2 and two vias, then three steps and two vias.
+    assert_eq!((ohms(nets, "n"), ohms(nets, "e")), (2_800_000, 2_300_000));
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+}
+
 #[test]
 fn a_three_pin_net_is_a_tree_and_its_resistance_is_the_whole_tree() {
     let (mut problem, plan) = case(".");
