@@ -1091,16 +1091,16 @@ impl<'a> Model<'a> {
     fn work(&self) -> u128 {
         self.sequences()
             .map(factorial)
-            .chain([self.choices() as u128])
+            .chain([self.choices()])
             .fold(1, u128::saturating_mul)
     }
 
-    /// How many ways the groups can select their shapes.
-    fn choices(&self) -> usize {
+    /// How many ways the groups can select their shapes, saturating like `factorial`.
+    fn choices(&self) -> u128 {
         self.groups
             .iter()
-            .map(|g| self.shapes[g[0]].len())
-            .product()
+            .map(|g| self.shapes[g[0]].len() as u128)
+            .fold(1, u128::saturating_mul)
     }
 
     /// Whether the exact search runs: a block has variants, and the domain
@@ -1899,5 +1899,28 @@ mod tests {
         assert_eq!(beyond.work(), 576 * 2401);
         assert!(beyond.work() > MAX_EXACT_CANDIDATES);
         assert!(!beyond.exact());
+    }
+
+    #[test]
+    fn large_variant_products_cannot_enable_exact_search() {
+        // 2^65 would wrap to zero in usize. 2^129 also exceeds u128.
+        for (count, expected) in [(65, 1u128 << 65), (129, u128::MAX)] {
+            let ids: Vec<_> = (0..count).map(|i| format!("b{i}")).collect();
+            let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+            let plan = layout_plan(&ids);
+            let blocks: Vec<_> = ids
+                .iter()
+                .map(|id| varied(id, &[("a", 10, 6), ("b", 6, 10)]))
+                .collect();
+            let problem = Problem::from_json(&format!(
+                "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\",
+                  \"blocks\": [{}]}}",
+                blocks.join(",")
+            ))
+            .unwrap();
+            let model = model_of(&problem, &plan);
+            assert!(!model.exact());
+            assert_eq!(model.choices(), expected);
+        }
     }
 }
