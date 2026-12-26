@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use analog_pcell::{
-    check, place, Document, InputError, LayoutPlan, Options, PlaceReport, Placement, Problem,
-    Report, Status,
+    check, place, route, Document, InputError, LayoutPlan, Options, PlaceReport, Placement,
+    Problem, Report, RouteOutcome, RouteReport, Status,
 };
 use serde::Serialize;
 
@@ -18,13 +18,17 @@ const DEFAULT_MOVES: u64 = 10_000;
 
 const USAGE: &str = "usage: analog-pcell check --problem <file> --placement <file>
        analog-pcell place --problem <file> [--seed <n>] [--moves <n>]
+       analog-pcell route --problem <file> --placement <file>
 
 check prints a JSON report of the constraints the placement breaks.
 place prints a JSON report of a placement it searched for, with the area,
 wirelength, dead space, seed, moves used and the checker's verdict.
+route prints a JSON report of the matched nets it wired about their axes,
+with each net's route, lengths and resistance, each pair's mismatch, and
+the route checker's verdict on the routes.
 The layout plan is read from the path the problem names, relative to it.
-Exit status: 0 satisfied or placed, 1 violations or no placement returned,
-2 the inputs could not be used.";
+Exit status: 0 satisfied, placed or routed without a defect, 1 violations,
+no placement, no route or a defect, 2 the inputs could not be used.";
 
 fn read(document: Document, path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
@@ -54,9 +58,21 @@ fn run_place(problem_path: &Path, seed: u64, moves: u64) -> Result<PlaceReport, 
     place(&problem, &plan, &Options { seed, moves }).map_err(|e| e.to_string())
 }
 
+fn run_route(problem_path: &Path, placement_path: &Path) -> Result<RouteReport, String> {
+    let (problem, plan) = load(problem_path)?;
+    let placement = Placement::from_json(&read(Document::Placement, placement_path)?)
+        .map_err(|e| e.to_string())?;
+    route(&problem, &plan, &placement).map_err(|e| e.to_string())
+}
+
 fn emit<T: Serialize>(value: &T) -> Result<(), String> {
     let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| e.to_string())
+}
+
+/// A routed outcome whose routes the checker found sound.
+fn routed(outcome: &RouteOutcome) -> bool {
+    matches!(outcome, RouteOutcome::Routed { check, .. } if check.satisfied)
 }
 
 enum Command {
@@ -68,6 +84,10 @@ enum Command {
         problem: PathBuf,
         seed: u64,
         moves: u64,
+    },
+    Route {
+        problem: PathBuf,
+        placement: PathBuf,
     },
 }
 
@@ -91,7 +111,7 @@ fn arguments(args: &[OsString]) -> Option<Command> {
     let (command, rest) = args.split_first()?;
     let flags = flags(rest)?;
     let known: &[&str] = match command.to_str()? {
-        "check" => &["--problem", "--placement"],
+        "check" | "route" => &["--problem", "--placement"],
         "place" => &["--problem", "--seed", "--moves"],
         _ => return None,
     };
@@ -102,6 +122,10 @@ fn arguments(args: &[OsString]) -> Option<Command> {
     let path = |name: &str| value(name).map(PathBuf::from);
     match command.to_str()? {
         "check" => Some(Command::Check {
+            problem: path("--problem")?,
+            placement: path("--placement")?,
+        }),
+        "route" => Some(Command::Route {
             problem: path("--problem")?,
             placement: path("--placement")?,
         }),
@@ -135,6 +159,8 @@ fn main() -> ExitCode {
             moves,
         }) => run_place(&problem, seed, moves)
             .and_then(|report| emit(&report).map(|()| report.outcome.status() == Status::Placed)),
+        Some(Command::Route { problem, placement }) => run_route(&problem, &placement)
+            .and_then(|report| emit(&report).map(|()| routed(&report.outcome))),
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

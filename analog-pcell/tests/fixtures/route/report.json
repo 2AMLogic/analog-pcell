@@ -1,0 +1,206 @@
+{
+  "schema": "analog-pcell.route/1",
+  "max_not_routed": 256,
+  "outcome": {
+    "status": "routed",
+    "routes": {
+      "schema": "analog-pcell.routes/1",
+      "dbu_nm": 1,
+      "nets": [
+        {
+          "name": "dl",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 90,
+              "y0": 20,
+              "x1": 90,
+              "y1": 100
+            }
+          ],
+          "vias": [
+            {
+              "x": 90,
+              "y": 20
+            },
+            {
+              "x": 90,
+              "y": 100
+            }
+          ]
+        },
+        {
+          "name": "dr",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 130,
+              "y0": 20,
+              "x1": 130,
+              "y1": 100
+            }
+          ],
+          "vias": [
+            {
+              "x": 130,
+              "y": 20
+            },
+            {
+              "x": 130,
+              "y": 100
+            }
+          ]
+        },
+        {
+          "name": "sl",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 50,
+              "y0": 40,
+              "x1": 70,
+              "y1": 40
+            },
+            {
+              "layer": "m2",
+              "x0": 70,
+              "y0": 40,
+              "x1": 70,
+              "y1": 120
+            }
+          ],
+          "vias": [
+            {
+              "x": 50,
+              "y": 40
+            },
+            {
+              "x": 70,
+              "y": 120
+            }
+          ]
+        },
+        {
+          "name": "sr",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 150,
+              "y0": 40,
+              "x1": 170,
+              "y1": 40
+            },
+            {
+              "layer": "m2",
+              "x0": 150,
+              "y0": 40,
+              "x1": 150,
+              "y1": 120
+            }
+          ],
+          "vias": [
+            {
+              "x": 170,
+              "y": 40
+            },
+            {
+              "x": 150,
+              "y": 120
+            }
+          ]
+        }
+      ]
+    },
+    "nets": [
+      {
+        "name": "dl",
+        "length": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 80
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 2400000
+      },
+      {
+        "name": "dr",
+        "length": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 80
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 2400000
+      },
+      {
+        "name": "sl",
+        "length": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 100
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 2500000
+      },
+      {
+        "name": "sr",
+        "length": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 100
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 2500000
+      }
+    ],
+    "pairs": [
+      {
+        "a": "dl",
+        "b": "dr",
+        "axis": "diff",
+        "mirrored": true,
+        "asymmetry": null,
+        "resistance_mismatch_uohm": 0
+      },
+      {
+        "a": "sl",
+        "b": "sr",
+        "axis": "diff",
+        "mirrored": true,
+        "asymmetry": null,
+        "resistance_mismatch_uohm": 0
+      }
+    ],
+    "check": {
+      "schema": "analog-pcell.route_check/1",
+      "satisfied": true,
+      "defect_count": 0,
+      "max_defects": 100,
+      "defects": []
+    },
+    "not_routed": [
+      "gates"
+    ],
+    "not_routed_count": 1
+  }
+}

@@ -9,6 +9,8 @@ pub enum Document {
     LayoutPlan,
     /// The placement document.
     Placement,
+    /// The routes document.
+    Routes,
 }
 
 impl fmt::Display for Document {
@@ -17,6 +19,7 @@ impl fmt::Display for Document {
             Document::Problem => "problem",
             Document::LayoutPlan => "layout plan",
             Document::Placement => "placement",
+            Document::Routes => "routes",
         })
     }
 }

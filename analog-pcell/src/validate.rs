@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Document, InputError};
 use crate::model::{
-    LayoutPlan, PlacedBlock, Placement, Problem, Rect, MAX_COORDINATE, PLACEMENT_SCHEMA,
-    PLAN_SCHEMA, PROBLEM_SCHEMA,
+    LayoutPlan, PlacedBlock, Placement, Problem, Rect, Routes, MAX_COORDINATE, PLACEMENT_SCHEMA,
+    PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
+use crate::route::MAX_ROUTE_PAIRS;
 
 /// The validated inputs, re-indexed by the problem's block and axis order.
 pub(crate) struct Resolved<'a> {
@@ -237,10 +238,15 @@ fn resolve_problem<'a>(
         doc.rect(outline, "outline")?;
     }
 
-    let mut net_ids = BTreeSet::new();
+    let mut nets: BTreeMap<&str, usize> = BTreeMap::new();
     let mut wired = BTreeSet::new();
     for (i, net) in problem.nets.iter().enumerate() {
-        doc.unique(&mut net_ids, &net.name, || format!("nets[{i}].name"))?;
+        if nets.insert(net.name.as_str(), i).is_some() {
+            return doc.fail(
+                format!("nets[{i}].name"),
+                format!("duplicate \"{}\"", net.name),
+            );
+        }
         if net.pins.len() < 2 {
             return doc.fail(format!("nets[{i}].pins"), "needs at least two pins");
         }
@@ -264,7 +270,187 @@ fn resolve_problem<'a>(
             }
         }
     }
+    resolve_routing(problem, &blocks, &nets)?;
     Ok(blocks)
+}
+
+/// Validates the routing setup against the layers, blocks, nets and axes.
+fn resolve_routing(
+    problem: &Problem,
+    blocks: &BTreeMap<&str, usize>,
+    nets: &BTreeMap<&str, usize>,
+) -> Result<()> {
+    let doc = In(Document::Problem);
+    let Some(routing) = &problem.routing else {
+        for (i, block) in problem.blocks.iter().enumerate() {
+            if block.obstructs.is_some() {
+                return doc.fail(format!("blocks[{i}].obstructs"), "needs routing");
+            }
+            for (j, pin) in block.pins.iter().enumerate() {
+                if pin.layer.is_some() {
+                    return doc.fail(format!("blocks[{i}].pins[{j}].layer"), "needs routing");
+                }
+            }
+        }
+        return Ok(());
+    };
+
+    if routing.layers.len() != 2 {
+        return doc.fail("routing.layers", "needs exactly two layers");
+    }
+    let mut layers = BTreeSet::new();
+    let mut narrowest = i64::MAX;
+    let mut widest_rule = (0, "");
+    for (i, layer) in routing.layers.iter().enumerate() {
+        let at = |field: &str| format!("routing.layers[{i}].{field}");
+        doc.unique(&mut layers, &layer.id, || at("id"))?;
+        doc.range(layer.width, 1, MAX_COORDINATE, || at("width"))?;
+        doc.distance(layer.spacing, || at("spacing"))?;
+        doc.distance(layer.sheet_resistance, || at("sheet_resistance"))?;
+        narrowest = narrowest.min(layer.width);
+        let rule = (layer.width + layer.spacing, layer.id.as_str());
+        if rule.0 > widest_rule.0 {
+            widest_rule = rule;
+        }
+    }
+    doc.range(routing.via.size, 1, narrowest, || "routing.via.size".into())?;
+    doc.distance(routing.via.resistance, || "routing.via.resistance".into())?;
+    let grid = &routing.grid;
+    doc.coordinate(grid.pitch, || "routing.grid.pitch".into())?;
+    if grid.pitch < widest_rule.0 {
+        return doc.fail(
+            "routing.grid.pitch",
+            format!(
+                "is less than the width plus spacing of layer \"{}\"",
+                widest_rule.1
+            ),
+        );
+    }
+    doc.coordinate(grid.x, || "routing.grid.x".into())?;
+    doc.coordinate(grid.y, || "routing.grid.y".into())?;
+
+    for (i, block) in problem.blocks.iter().enumerate() {
+        let Some(obstructs) = &block.obstructs else {
+            return doc.fail(
+                format!("blocks[{i}].obstructs"),
+                "needed when the problem routes",
+            );
+        };
+        let mut seen = BTreeSet::new();
+        for (j, id) in obstructs.iter().enumerate() {
+            let at = || format!("blocks[{i}].obstructs[{j}]");
+            if !layers.contains(id.as_str()) {
+                return doc.fail(at(), format!("unknown routing layer \"{id}\""));
+            }
+            doc.unique(&mut seen, id, at)?;
+        }
+        for (j, pin) in block.pins.iter().enumerate() {
+            if let Some(layer) = &pin.layer {
+                if !layers.contains(layer.as_str()) {
+                    return doc.fail(
+                        format!("blocks[{i}].pins[{j}].layer"),
+                        format!("unknown routing layer \"{layer}\""),
+                    );
+                }
+            }
+        }
+    }
+    for (i, net) in problem.nets.iter().enumerate() {
+        for (j, p) in net.pins.iter().enumerate() {
+            let pin = &problem.blocks[blocks[p.block.as_str()]]
+                .pins
+                .iter()
+                .find(|q| q.name == p.pin)
+                .expect("validated above");
+            if pin.layer.is_none() {
+                return doc.fail(
+                    format!("nets[{i}].pins[{j}]"),
+                    format!("pin \"{}\" of block \"{}\" has no layer", p.pin, p.block),
+                );
+            }
+        }
+    }
+
+    if routing.pairs.len() > MAX_ROUTE_PAIRS {
+        return doc.fail("routing.pairs", format!("at most {MAX_ROUTE_PAIRS} pairs"));
+    }
+    let axes: BTreeSet<&str> = problem
+        .symmetry_axes
+        .iter()
+        .map(|axis| axis.id.as_str())
+        .collect();
+    let mut paired = BTreeSet::new();
+    for (i, pair) in routing.pairs.iter().enumerate() {
+        for (field, name) in [("a", &pair.a), ("b", &pair.b)] {
+            let at = || format!("routing.pairs[{i}].{field}");
+            if !nets.contains_key(name.as_str()) {
+                return doc.fail(at(), format!("unknown net \"{name}\""));
+            }
+            if !paired.insert(name.as_str()) {
+                return doc.fail(at(), format!("net \"{name}\" is already in a pair"));
+            }
+        }
+        if !axes.contains(pair.axis.as_str()) {
+            return doc.fail(
+                format!("routing.pairs[{i}].axis"),
+                format!("unknown symmetry axis \"{}\"", pair.axis),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Validates a routes document against the problem it was drawn for.
+pub(crate) fn resolve_routes(problem: &Problem, routes: &Routes) -> Result<()> {
+    let doc = In(Document::Routes);
+    if routes.schema != ROUTES_SCHEMA {
+        return doc.fail("schema", format!("expected \"{ROUTES_SCHEMA}\""));
+    }
+    if routes.dbu_nm != problem.dbu_nm {
+        return doc.fail("dbu_nm", format!("the problem uses {} nm", problem.dbu_nm));
+    }
+    let routing = problem
+        .routing
+        .as_ref()
+        .expect("validated with the problem");
+    let layers: BTreeSet<&str> = routing.layers.iter().map(|l| l.id.as_str()).collect();
+    let nets: BTreeSet<&str> = problem.nets.iter().map(|n| n.name.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    for (i, route) in routes.nets.iter().enumerate() {
+        doc.unique(&mut seen, &route.name, || format!("nets[{i}].name"))?;
+        if !nets.contains(route.name.as_str()) {
+            return doc.fail(
+                format!("nets[{i}].name"),
+                format!("unknown net \"{}\"", route.name),
+            );
+        }
+        for (j, s) in route.segments.iter().enumerate() {
+            let at = |field: &str| format!("nets[{i}].segments[{j}].{field}");
+            if !layers.contains(s.layer.as_str()) {
+                return doc.fail(
+                    at("layer"),
+                    format!("unknown routing layer \"{}\"", s.layer),
+                );
+            }
+            for (name, value) in [("x0", s.x0), ("y0", s.y0), ("x1", s.x1), ("y1", s.y1)] {
+                doc.coordinate(value, || at(name))?;
+            }
+            let straight = s.x0 == s.x1 || s.y0 == s.y1;
+            let ordered = s.x0 <= s.x1 && s.y0 <= s.y1;
+            let point = s.x0 == s.x1 && s.y0 == s.y1;
+            if !straight || !ordered || point {
+                return doc.fail(
+                    format!("nets[{i}].segments[{j}]"),
+                    "needs a horizontal or a vertical line, not a point, with x0 <= x1 and y0 <= y1",
+                );
+            }
+        }
+        for (j, v) in route.vias.iter().enumerate() {
+            doc.coordinate(v.x, || format!("nets[{i}].vias[{j}].x"))?;
+            doc.coordinate(v.y, || format!("nets[{i}].vias[{j}].y"))?;
+        }
+    }
+    Ok(())
 }
 
 fn resolve_placement<'a>(

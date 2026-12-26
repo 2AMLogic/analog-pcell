@@ -1,0 +1,14 @@
+{
+  "schema": "klt.layout_plan.request/1",
+  "device_groups": [
+    {
+      "id": "a"
+    },
+    {
+      "id": "b"
+    },
+    {
+      "id": "c"
+    }
+  ]
+}

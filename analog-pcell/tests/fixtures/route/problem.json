@@ -1,0 +1,235 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "../plan.json",
+  "blocks": [
+    {
+      "id": "left",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "obstructs": [
+        "m1"
+      ],
+      "pins": [
+        {
+          "name": "G",
+          "x": 30,
+          "y": 20,
+          "layer": "m1"
+        },
+        {
+          "name": "D",
+          "x": 90,
+          "y": 20,
+          "layer": "m1"
+        },
+        {
+          "name": "S",
+          "x": 50,
+          "y": 40,
+          "layer": "m1"
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "obstructs": [
+        "m1"
+      ],
+      "pins": [
+        {
+          "name": "G",
+          "x": 30,
+          "y": 20,
+          "layer": "m1"
+        },
+        {
+          "name": "D",
+          "x": 90,
+          "y": 20,
+          "layer": "m1"
+        },
+        {
+          "name": "S",
+          "x": 50,
+          "y": 40,
+          "layer": "m1"
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 80,
+        "y1": 40
+      },
+      "obstructs": [
+        "m1"
+      ],
+      "pins": [
+        {
+          "name": "DL",
+          "x": 20,
+          "y": 0,
+          "layer": "m1"
+        },
+        {
+          "name": "DR",
+          "x": 60,
+          "y": 0,
+          "layer": "m1"
+        },
+        {
+          "name": "SL",
+          "x": 0,
+          "y": 20,
+          "layer": "m1"
+        },
+        {
+          "name": "SR",
+          "x": 80,
+          "y": 20,
+          "layer": "m1"
+        }
+      ]
+    }
+  ],
+  "min_spacing": 20,
+  "symmetry_axes": [
+    {
+      "id": "diff",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "left",
+          "b": "right"
+        }
+      ],
+      "self_symmetric": [
+        "tail"
+      ]
+    }
+  ],
+  "outline": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 220,
+    "y1": 160
+  },
+  "nets": [
+    {
+      "name": "gates",
+      "pins": [
+        {
+          "block": "left",
+          "pin": "G"
+        },
+        {
+          "block": "right",
+          "pin": "G"
+        }
+      ]
+    },
+    {
+      "name": "dl",
+      "pins": [
+        {
+          "block": "left",
+          "pin": "D"
+        },
+        {
+          "block": "tail",
+          "pin": "DL"
+        }
+      ]
+    },
+    {
+      "name": "dr",
+      "pins": [
+        {
+          "block": "right",
+          "pin": "D"
+        },
+        {
+          "block": "tail",
+          "pin": "DR"
+        }
+      ]
+    },
+    {
+      "name": "sl",
+      "pins": [
+        {
+          "block": "left",
+          "pin": "S"
+        },
+        {
+          "block": "tail",
+          "pin": "SL"
+        }
+      ]
+    },
+    {
+      "name": "sr",
+      "pins": [
+        {
+          "block": "right",
+          "pin": "S"
+        },
+        {
+          "block": "tail",
+          "pin": "SR"
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "layers": [
+      {
+        "id": "m1",
+        "width": 10,
+        "spacing": 10,
+        "sheet_resistance": 100
+      },
+      {
+        "id": "m2",
+        "width": 10,
+        "spacing": 10,
+        "sheet_resistance": 50
+      }
+    ],
+    "via": {
+      "size": 10,
+      "resistance": 1000
+    },
+    "grid": {
+      "pitch": 20,
+      "x": 10,
+      "y": 0
+    },
+    "pairs": [
+      {
+        "a": "dl",
+        "b": "dr",
+        "axis": "diff"
+      },
+      {
+        "a": "sl",
+        "b": "sr",
+        "axis": "diff"
+      }
+    ]
+  }
+}
