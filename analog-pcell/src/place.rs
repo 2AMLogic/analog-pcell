@@ -450,26 +450,6 @@ fn area_of(r: Rect) -> i64 {
     width(r) * height(r)
 }
 
-/// The orientation of the mirror image, across `axis`, of a block at `o`.
-fn mirrored(o: Orientation, axis: Axis) -> Orientation {
-    let (flip_x, flip_y) = match o {
-        Orientation::None => (false, false),
-        Orientation::MirrorX => (true, false),
-        Orientation::MirrorY => (false, true),
-        Orientation::Rotate180 => (true, true),
-    };
-    let (flip_x, flip_y) = match axis {
-        Axis::Vertical => (!flip_x, flip_y),
-        Axis::Horizontal => (flip_x, !flip_y),
-    };
-    match (flip_x, flip_y) {
-        (false, false) => Orientation::None,
-        (true, false) => Orientation::MirrorX,
-        (false, true) => Orientation::MirrorY,
-        (true, true) => Orientation::Rotate180,
-    }
-}
-
 fn moved(r: Rect, dx: i64, dy: i64) -> Rect {
     Rect {
         x0: r.x0 + dx,
@@ -967,7 +947,7 @@ impl<'a> Model<'a> {
                         twice - (x0 + width(blocks[a])) + blocks[b].x1,
                         py + along - blocks[b].y0,
                     );
-                    facings[b] = mirrored(facings[a], Axis::Vertical);
+                    facings[b] = Orientation::MirrorX;
                 }
                 Axis::Horizontal => {
                     let y0 = (twice - near - 2 * height(blocks[a])) / 2;
@@ -976,7 +956,7 @@ impl<'a> Model<'a> {
                         px + along - blocks[b].x0,
                         twice - (y0 + height(blocks[a])) + blocks[b].y1,
                     );
-                    facings[b] = mirrored(facings[a], Axis::Horizontal);
+                    facings[b] = Orientation::MirrorY;
                 }
             }
         }
