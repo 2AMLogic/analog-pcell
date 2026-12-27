@@ -25,17 +25,46 @@ git init -q "$COPY"
 unset REPO_GUARD_ENGINE LOOM_GUARD_ENGINE LOOM_GUARD_WIRING_FAILOPEN
 export CLAUDE_PROJECT_DIR="$COPY"
 
-# Run one hook command and fold its answer into the caller's $verdict. A hook
-# that fails to run is "error", never "allow".
-run_hook() {  # <dir> <command> <event>
-    local out rc=0
-    out="$(cd "$1" && bash -c "$2" <<<"$3")" || rc=$?
+# Read one hook answer from its runtime's own decision field: deny, ask, allow
+# (including the neutral answers) or error.
+decision() {  # <claude|agy> <stdout>
+    local filter
+    case "$1" in
+        # No output, or an object with no permissionDecision, is neutral.
+        claude) filter='if length == 0 then "allow"
+            elif length == 1 then .[0].hookSpecificOutput.permissionDecision // "allow"
+            else "error" end' ;;
+        # Antigravity needs a JSON answer; {} is neutral.
+        agy) filter='if length != 1 then "error"
+            elif .[0] == {} then "allow"
+            else .[0].decision // "error" end' ;;
+    esac
+    jq -rs "($filter) | if . == \"deny\" or . == \"ask\" or . == \"allow\" then . else \"error\" end" \
+        <<<"$2" 2>/dev/null || echo error
+}
+
+# Fold two verdicts: error beats deny beats ask beats allow.
+stricter() {
+    local v
+    for v in error deny ask; do
+        if [[ "$1" == "$v" || "$2" == "$v" ]]; then echo "$v"; return; fi
+    done
+    echo allow
+}
+
+# Run one hook command and print its verdict. A hook that fails to run or gives
+# an unreadable answer is "error", never "allow".
+run_hook() {  # <claude|agy> <dir> <command> <event>
+    local out got rc=0
+    out="$(cd "$2" && bash -c "$3" <<<"$4")" || rc=$?
     if ((rc != 0)); then
-        echo "hook exited $rc: ${2:0:120}" >&2
-        verdict=error
-    elif [[ "$out" == *'"deny"'* && "$verdict" != error ]]; then
-        verdict=deny
+        echo "hook exited $rc: ${3:0:120}" >&2
+        echo error
+        return
     fi
+    got="$(decision "$1" "$out")"
+    [[ "$got" != error ]] || echo "unreadable hook answer: ${3:0:120}: ${out:0:200}" >&2
+    echo "$got"
 }
 
 # Claude Code runs every hook on a matcher; any one deny blocks the call.
@@ -44,7 +73,7 @@ claude_verdict() {
     event="$(jq -nc --arg c "$1" --arg w "$COPY" \
         '{tool_name:"Bash",tool_input:{command:$c},cwd:$w,hook_event_name:"PreToolUse"}')"
     while IFS= read -r -d '' cmd; do
-        run_hook "$COPY" "$cmd" "$event"
+        verdict="$(stricter "$verdict" "$(run_hook claude "$COPY" "$cmd" "$event")")"
     done < <(jq -j '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command + "\u0000"' \
         "$COPY/.claude/settings.json")
     echo "$verdict"
@@ -56,13 +85,34 @@ agy_verdict() {
     event="$(jq -nc --arg c "$1" --arg w "$COPY" \
         '{hookEventName:"PreToolUse",cwd:$w,toolCall:{name:"run_command",args:{CommandLine:$c,Cwd:$w}},workspacePaths:[$w]}')"
     while IFS= read -r cmd; do
-        run_hook "$COPY/.agents" "$cmd" "$event"
+        verdict="$(stricter "$verdict" "$(run_hook agy "$COPY/.agents" "$cmd" "$event")")"
     done < <(jq -r '.[].PreToolUse[]? | select(.matcher == "run_command" or .matcher == "*")
         | .hooks[].command' "$COPY/.agents/hooks.json")
     echo "$verdict"
 }
 
 failed=0
+
+# The classifier itself: an untranslated denial or an ask must not pass as the
+# decision the assertions below look for.
+while IFS='|' read -r runtime want answer; do
+    got="$(decision "$runtime" "$answer")"
+    [[ "$got" == "$want" ]] ||
+        { echo "FAIL: $runtime answer $answer read as $got (want $want)" >&2; failed=1; }
+done <<'FIXTURES'
+claude|allow|
+claude|allow|{}
+claude|deny|{"hookSpecificOutput":{"permissionDecision":"deny"}}
+claude|ask|{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"deny"}}
+claude|allow|{"hookSpecificOutput":{"additionalContext":"deny"}}
+agy|allow|{}
+agy|allow|{"decision":"allow","reason":"deny"}
+agy|deny|{"decision":"deny"}
+agy|ask|{"decision":"ask"}
+agy|error|{"hookSpecificOutput":{"permissionDecision":"deny"}}
+agy|error|
+FIXTURES
+
 for entry in claude agy; do
     for case in "allow target" "deny /dev/shm/cargo-target"; do
         read -r want dir <<<"$case"
