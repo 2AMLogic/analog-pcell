@@ -100,3 +100,5 @@ jobs:
           fi
       - name: Gate self-test
         run: scripts/licence-gate-selftest.sh
+      - name: Guard hooks deny tmpfs build output
+        run: scripts/guard-tmpfs-selftest.sh
