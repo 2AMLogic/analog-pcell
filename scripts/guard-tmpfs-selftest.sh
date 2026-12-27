@@ -30,10 +30,13 @@ export CLAUDE_PROJECT_DIR="$COPY"
 decision() {  # <claude|agy> <stdout>
     local filter
     case "$1" in
-        # No output, or an object with no permissionDecision, is neutral.
+        # No output, or an object with no hookSpecificOutput, is neutral. Claude
+        # Code discards a hookSpecificOutput that does not name the event.
         claude) filter='if length == 0 then "allow"
-            elif length == 1 then .[0].hookSpecificOutput.permissionDecision // "allow"
-            else "error" end' ;;
+            elif length != 1 then "error"
+            elif .[0].hookSpecificOutput == null then .[0] | if type == "object" then "allow" else "error" end
+            elif .[0].hookSpecificOutput.hookEventName != "PreToolUse" then "error"
+            else .[0].hookSpecificOutput.permissionDecision // "allow" end' ;;
         # Antigravity needs a JSON answer; {} is neutral.
         agy) filter='if length != 1 then "error"
             elif .[0] == {} then "allow"
@@ -102,9 +105,11 @@ while IFS='|' read -r runtime want answer; do
 done <<'FIXTURES'
 claude|allow|
 claude|allow|{}
-claude|deny|{"hookSpecificOutput":{"permissionDecision":"deny"}}
-claude|ask|{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"deny"}}
-claude|allow|{"hookSpecificOutput":{"additionalContext":"deny"}}
+claude|deny|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}
+claude|ask|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"deny"}}
+claude|allow|{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"deny"}}
+claude|error|{"hookSpecificOutput":{"permissionDecision":"deny"}}
+claude|error|{"hookSpecificOutput":{"hookEventName":"PostToolUse","permissionDecision":"deny"}}
 agy|allow|{}
 agy|allow|{"decision":"allow","reason":"deny"}
 agy|deny|{"decision":"deny"}
