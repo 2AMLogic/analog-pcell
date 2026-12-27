@@ -6483,7 +6483,10 @@ ALWAYS_BLOCK_PATTERNS=(
     # false never silently allows IAM deletion, and an unattended session still
     # blocks (an ask nobody can answer is rejected — the fleet evidence is on
     # issue #914). Mass object/bucket deletion and stack teardown stay here.
-    'aws s3 rm.*--recursive'
+    # Match ASCII spaces and tabs between aws, s3 and rm, as in the
+    # sibling rules (#1392, #1393). Unicode blanks can be part of a
+    # filename, and a newline starts another command.
+    'aws[ 	]+s3[ 	]+rm.*--recursive'
     # These AWS and Docker rules use the same ASCII word separators (#1392).
     'aws[ 	]+s3[ 	]+rb'
     'aws[ 	]+cloudformation[ 	]+delete-stack'
@@ -7548,10 +7551,17 @@ extract_rm_targets() {
     # unquoted group delimiters, even when they touch a word. Redirections are
     # taken out of the words before the command word is resolved.
     printf '%s' "$1" | awk "$_ESCAPE_AWK$_HASLIVESUBST_AWK$_ML_QSPLIT_AWK$_CDWORD_AWK$_CMDWORD_AWK"'
+    # Whether a word names rm. To bash a backslash at the start of a word
+    # escapes the next character, so it is not part of the name; one inside
+    # quotes is.
+    function rm_is_word(t) {
+        if (substr(t, 1, 1) == "\\") t = substr(t, 2)
+        return cw_base(cw_unq(t)) == "rm"
+    }
     # Without a resolved command position, any word can be the rm command.
     function rm_ambiguous_word(rt, n,    p) {
         for (p = 1; p <= n; p++)
-            if (cw_base(cw_unq(rt[p])) == "rm") return p
+            if (rm_is_word(rt[p])) return p
         return 0
     }
     # Remove each redirection operator and its destination. The lexer emits
@@ -7566,11 +7576,34 @@ extract_rm_targets() {
         for (j = n + 1; j <= m; j++) delete toks[j]
         return n
     }
+    # Whether a word is the recursive or the force flag of rm: a short option
+    # cluster holding r, R, f or F, or the long --recursive / --force, which
+    # GNU getopt lets be abbreviated. The other options of rm hold an r or an
+    # f too (--verbose, --interactive) and make a plain rm of their own.
+    function rm_rf_flag(t,    p) {
+        if (substr(t, 1, 2) == "--") {
+            p = substr(t, 3)
+            return p != "" && (index("recursive", p) == 1 || index("force", p) == 1)
+        }
+        return substr(t, 1, 1) == "-" && t ~ /[rRfF]/
+    }
     { buf = buf (NR > 1 ? "\n" : "") $0 }
     END {
         segc = ml_segment(buf, segs)
+        flow_ml_kinds(buf, segc, kinds)
         for (si = 1; si <= segc; si++) {
-            m = shell_words(segs[si], stoks, 0, kinds, 1)
+            # ml_segment() ends a segment at every ampersand, the one of 2>&1,
+            # >&, &> and &>> included (kind R), so an operand behind such a
+            # redirection landed in a fragment whose command word is not rm
+            # (#1517). The fragment is the same simple command and is read
+            # with it. &> and &>> differ from > and >> only in the streams
+            # they redirect, so that ampersand is left out on the way.
+            seg = segs[si]
+            while (si < segc && kinds[si + 1] == "R") {
+                sep = ml_segsep[si]
+                seg = seg (substr(buf, sep + 1, 1) == ">" ? "" : substr(buf, sep, 1)) segs[++si]
+            }
+            m = shell_words(seg, stoks, 0, kinds, 1)
             m = rm_drop_redirs(stoks, m)
             n = cw_rm_body_words(stoks, m, rt)
             c = cw_resolve(rt, n, 1)
@@ -7578,13 +7611,17 @@ extract_rm_targets() {
             if (c <= 0) continue
             # A substitution in executable position is treated like rm when
             # it carries a force or recursive flag (#72).
-            if (cw_base(cw_unq(rt[c])) != "rm" && rt[c] !~ /^(\$\(|\140)/) continue
+            if (!rm_is_word(rt[c]) && rt[c] !~ /^(\$\(|\140)/) continue
 
             has_rf = 0
             # A group close ends the operand list before any group redirection.
             # Quoted parentheses and substitution delimiters stay in their word.
-            for (last = c + 1; last <= n && rt[last] != ")"; last++)
-                if (rt[last] ~ /^-/ && rt[last] ~ /[rRfF]/) has_rf = 1
+            # Behind -- every word is an operand, a flag-shaped one included.
+            no_flags = 0
+            for (last = c + 1; last <= n && rt[last] != ")"; last++) {
+                if (rt[last] == "--") no_flags = 1
+                else if (!no_flags && rm_rf_flag(rt[last])) has_rf = 1
+            }
             if (!has_rf) continue
             for (j = c + 1; j < last; j++)
                 if (rt[j] !~ /^-/) printf "%s%c", rt[j], 0
@@ -11575,6 +11612,10 @@ function cw_resolve_raw(toks, m, rm_scan, literal_placeholder,   j, t, b, nj, k,
                 if (cw_rm_unstable(toks[k])) return -1
             return j
         }
+        # env takes NAME=value words before the command it runs. The shell
+        # does not read those, so a quoted one is an assignment once unquoted.
+        if (rm_scan && b == "env")
+            while (nj <= m && cw_assignment(words[nj])) nj++
         j = nj
     }
     return 0
@@ -15778,14 +15819,19 @@ expand_leading_tilde() {
 }
 
 # Cheap pre-check keeps awk off the hot path for the ~99% of commands that have
-# no recursive/force rm at all. The first alternative matches a literal `rm`
-# command word; the second admits a command-word *substitution* (#72) — a
-# closing `)` or backtick immediately followed by a recursive/force flag, as in
-# `$(which rm) -rf /` or `` `which rm` -rf / `` — so extract_rm_targets() is
-# invoked for that shape too. This gate is only an optimization: a false match
-# here is harmless because extract_rm_targets() emits a target only for a real
-# rm-flavored (substitution/rm command word + recursive-force flag) segment.
-if echo "$COMMAND" | grep -qE 'rm[[:space:]]+-[a-zA-Z]*[rf]|[)`][[:space:]]+-[a-zA-Z]*[rf]'; then
+# no recursive/force rm at all. The scan runs once the command holds an rm word
+# — the bare word, with the quotes or the backslash bash strips from it or a
+# path in front (`"rm"`, `\rm`, `/bin/rm`) — and, behind it, a flag holding r,
+# R, f or F (#1517). The flag may sit anywhere after the command word: a
+# redirection can stand between the two (`rm 2> /dev/null -rf x`), it can
+# follow its operand (`rm x -rf`) and it can be long (`rm --recursive x`). A
+# second alternative admits a command-word *substitution* (#72) whose text
+# names no rm — a closing `)` or backtick immediately followed by a
+# recursive/force flag, as in `$(which ls) -rf /`. This gate is only an
+# optimization: a false match here is harmless because extract_rm_targets()
+# emits a target only for a real rm-flavored (substitution/rm command word +
+# recursive-force flag) segment.
+if echo "$COMMAND" | grep -qE '[)`][[:space:]]+-[a-zA-Z]*[rf]|(^|[^A-Za-z0-9_])["'"'"'\\]*r["'"'"'\\]*m[^A-Za-z0-9_](-[^[:space:]]*[rRfF]|.*[^A-Za-z0-9_]-[^[:space:]]*[rRfF])'; then
     # Keep whitespace and glob characters within the operand the lexer found.
     while IFS= read -r -d '' target; do
         # Skip empty targets
