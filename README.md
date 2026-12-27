@@ -74,7 +74,7 @@ The `klt` fields step 5 reads and writes are recorded in
 whose block footprints are committed under
 [`fixtures/`](fixtures/five-transistor-ota/), and a solver-placed case that
 [`scripts/klt-emit.py`](scripts/klt-emit.py) carries from `place` through
-`klt gen-compose` and `klt drc`.
+`klt gen-compose`, `klt drc` and `klt lvs`.
 
 ## Correctness
 

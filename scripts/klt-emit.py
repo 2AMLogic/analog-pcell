@@ -14,26 +14,28 @@ planner documents, and the answers this repository relies on:
                                block's `klt gen` response is written, the
                                labels, the routing plane and the output cell
     drc-request.json           the `klt.drc.request/1` for the composed stream
+    lvs-request.json           the `klt.lvs.request/1` for the same stream
+    ota5.spice                 the reference netlist named by the LVS request
     results/compose.json       the recorded gen-compose answer
     results/drc.json           the recorded drc answer
+    results/lvs.json           the recorded lvs answer
 
 Commands
-    check     place, emit, generate, compose and check DRC in a temporary
+    check     place, emit, generate, compose and run DRC and LVS in a temporary
               directory with the pinned build, and compare the answers with
               what is committed
     update    the same, rewriting results/
-    selftest  check that the committed gen-compose answer places every block
-              where a fresh `place` puts it; needs the analog-pcell binary,
-              but neither klt nor a PDK
+    selftest  check the recorded placement and pin-anchored LVS match with
+              the analog-pcell binary alone
 
 Exit codes
     0  every stage passed and the regenerated output equals the committed files
     1  every stage passed, but a regenerated result differs from the committed
-       one, or a block is not composed where the placement put it
+       one, or a selftest check failed
     2  usage or environment error, including a klt build off the pin, no
        placement found, and a request `emit` refuses
-    3  klt ran, but a stage failed: an unrouted net or a DRC violation (update
-       still records it)
+    3  a stage failed (unrouted net, misplaced block, DRC violation or LVS
+       mismatch). Update still records the results.
 """
 
 import argparse
@@ -65,7 +67,7 @@ def load_case_module():
 case = load_case_module()
 CaseError = case.CaseError
 EXIT_OK, EXIT_DRIFT, EXIT_USAGE, EXIT_FAILED = case.EXIT_OK, case.EXIT_DRIFT, case.EXIT_USAGE, case.EXIT_FAILED
-COPIED = ("plan.json", "problem.json", "compose-setup.json", "drc-request.json")
+COPIED = ("plan.json", "problem.json", "compose-setup.json", "drc-request.json", "lvs-request.json")
 
 
 def run_planner(binary, arguments, work, json_output=True):
@@ -150,28 +152,8 @@ def placement_differences(problem, placement, compose):
     return messages
 
 
-def stage_summary(compose, drc):
-    nets = compose.get("nets") or []
-    unrouted = len(compose.get("unrouted_nets") or [])
-    lines = [
-        f"klt gen-compose: {len(nets) - unrouted} of {len(nets)} nets routed, "
-        f"{len(compose.get('warnings') or [])} warning(s), cell bbox {case.box(compose['bbox_um'])}"
-    ]
-    for net in nets:
-        lines.append(f"  net {net['net']}: {net.get('status')}, {net.get('route_length_um')} um")
-    for warning in compose.get("warnings") or []:
-        lines.append(f"  warning: {warning}")
-    coverage = drc.get("coverage") or {}
-    lines.append(
-        f"klt drc: {drc.get('status')}, {drc.get('violation_count')} violation(s), "
-        f"{case.count(coverage.get('checked'))} rule(s) checked, {case.count(coverage.get('inapplicable'))} inapplicable"
-    )
-    for violation in drc.get("violations") or []:
-        lines.append(f"  violation: {violation.get('rule')}: {violation.get('description')}")
-    return lines
-
-
-def stage_problems(compose, drc, misplaced):
+def stage_problems(results, misplaced):
+    compose = results["compose"]
     problems = []
     unrouted = compose.get("unrouted_nets") or []
     if unrouted:
@@ -181,13 +163,7 @@ def stage_problems(compose, drc, misplaced):
                 for leg in net.get("legs") or []:
                     if not leg.get("routed") and leg.get("reason"):
                         problems.append(f"  {net['net']}: {leg['reason'].split('; plane climb')[0]}")
-    if drc.get("status") != "clean":
-        counts = ", ".join(f"{rule} x{total}" for rule, total in sorted((drc.get("rule_counts") or {}).items()))
-        problems.append(
-            f"klt drc status is {drc.get('status')!r} with {drc.get('violation_count')} violation(s): {counts or 'none listed'}"
-        )
-    problems.extend(misplaced)
-    return problems
+    return problems + case.verification_problems(results["drc"], results["lvs"]) + misplaced
 
 
 def regenerate(klt, binary, case_dir, work, say):
@@ -202,6 +178,7 @@ def regenerate(klt, binary, case_dir, work, say):
         f"KLayout {version.get('klayout_version')}; pinned to klayout-tools {pins['klt_version']}"
     )
     say(f"PDK: {pins['pdk_variant']}, {pins['pdk_version']}")
+    case.copy_lvs_reference(case_dir, work)
     for name in COPIED:
         shutil.copyfile(case_dir / name, work / name)
     requests = case.load_json(case_dir / "blocks.json")
@@ -234,14 +211,8 @@ def regenerate(klt, binary, case_dir, work, say):
         json_output=False,
     )
     say("analog-pcell emit: wrote compose-request.json")
-    results = {}
-    for stage in ("compose", "drc"):
-        verb, request_file, _ = case.STAGES[stage]
-        report = case.run_klt(klt, [verb, request_file, "--format", "json"], work)
-        case.check_build(report, pins, f"klt {verb}")
-        results[stage] = report
     problem = case.load_json(work / "problem.json")
-    return problem, placement, results
+    return problem, placement, case.run_stages(klt, pins, work)
 
 
 def record_results(fresh, work):
@@ -256,8 +227,8 @@ def record_results(fresh, work):
 
 def compare_results(case_dir, results):
     return [
-        (f"results/{stage}.json", case.differences(case.load_json(case_dir / "results" / f"{stage}.json"), results[stage], ""))
-        for stage in ("compose", "drc")
+        (f"results/{stage}.json", case.differences(case.load_json(case_dir / "results" / f"{stage}.json"), result, ""))
+        for stage, result in results.items()
     ]
 
 
@@ -271,10 +242,10 @@ def command_check(args, update):
         say = print
         say(f"analog-pcell: {binary}")
         problem, placement, fresh = regenerate(args.klt, binary, case_dir, work, say)
-        for line in stage_summary(fresh["compose"], fresh["drc"]):
+        for line in case.stage_summary(fresh, show_net_lengths=True):
             say(line)
         misplaced = placement_differences(problem, placement, fresh["compose"])
-        problems = stage_problems(fresh["compose"], fresh["drc"], misplaced)
+        problems = stage_problems(fresh, misplaced)
         results = record_results(fresh, work)
         if update:
             for stage, result in results.items():
@@ -311,6 +282,8 @@ def command_selftest(args):
         pins = case.load_json(case_dir / "case.json")
         problem = case.load_json(case_dir / "problem.json")
         committed = case.load_json(case_dir / "results" / "compose.json")
+        lvs_request = case.load_json(case_dir / "lvs-request.json")
+        lvs = case.load_json(case_dir / "results" / "lvs.json")
         with tempfile.TemporaryDirectory(prefix="klt-emit-selftest.") as scratch:
             for name in ("plan.json", "problem.json"):
                 shutil.copyfile(case_dir / name, Path(scratch) / name)
@@ -321,6 +294,12 @@ def command_selftest(args):
 
     messages = placement_differences(problem, placement, committed)
     report(not messages, "a fresh place agrees with every block of the committed gen-compose answer", "\n        ".join(messages))
+    report(
+        lvs_request.get("options", {}).get("anchor_top_level_pins") is True
+        and lvs.get("top_level_pin_anchoring", {}).get("enabled") is True
+        and lvs.get("status") == "match",
+        "the LVS request anchors top-level pins and the recorded layout matches with anchoring enabled",
+    )
     finer = placement_differences(problem, placement, dict(committed, dbu_um=committed["dbu_um"] / 2))
     report(not finer, "the same composed boxes compare equal on a finer grid", "\n        ".join(finer))
     for block in placement["blocks"]:
@@ -349,7 +328,7 @@ def main(argv):
         command.add_argument("--klt", default="", help="the klt command to run (default: uvx --from klayout-tools==<pin> klt)")
         command.add_argument("--analog-pcell", default="", help="the analog-pcell command to run (default: target/debug/analog-pcell, else analog-pcell)")
         command.add_argument("--work-dir", default="", help="keep the outputs in this directory instead of a temporary one")
-    command = commands.add_parser("selftest", help="check the committed gen-compose answer against a fresh place; needs no klt")
+    command = commands.add_parser("selftest", help="check the recorded placement and pin-anchored LVS match without klt")
     command.add_argument("--case", default=str(DEFAULT_CASE), help="the case directory")
     command.add_argument("--analog-pcell", default="", help="the analog-pcell command to run")
     args = parser.parse_args(argv)
