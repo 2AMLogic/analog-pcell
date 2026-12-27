@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-26T04:10:53Z (snapshot; compare against live labels)_
+_Generated: 2026-12-27T04:24:58Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,15 +25,14 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#3**: Generate common-centroid and interdigitated unit-cell patterns with measured centroid error
-- **#10**: Add discrete shape-curve variants (Stockmeyer DP over finger/aspect-ratio candidates) to the symmetry sequence-pair placer *(held)*
 - **#11**: Add 1-D/2-D constraint-graph compaction and X/Y critical-area-path attribution (analog-pcell compact)
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#3**: Generate common-centroid and interdigitated unit-cell patterns with measured centroid error
+
+- **#11**: Add 1-D/2-D constraint-graph compaction and X/Y critical-area-path attribution (analog-pcell compact)
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -45,7 +44,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#25**: Emit a `klt gen-compose` request from a checked placement
 
 ## PRs Awaiting Review
 
@@ -63,13 +62,12 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#3**: Generate common-centroid and interdigitated unit-cell patterns with measured centroid error *(curated)*
-- **#4**: Place blocks under symmetry constraints with a seeded annealer over a sequence-pair representation *(curated)*
-- **#6**: Route symmetric net pairs as mirrored trees and report resistance mismatch *(curated)*
+- **#11**: Add 1-D/2-D constraint-graph compaction and X/Y critical-area-path attribution (analog-pcell compact) *(curated)*
+- **#25**: Emit a `klt gen-compose` request from a checked placement *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#7**: Simplify the licence gate: drop the Perl prose-declaration grammar (operator decision) *(hermit)* *(held)*
+_None._
 
 ## Epics
 
@@ -81,13 +79,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 3 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 0 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 3 |
-| Architect / Hermit proposals | 1 |
+| Curated | 2 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
