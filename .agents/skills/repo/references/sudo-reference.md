@@ -23,6 +23,24 @@ grant is still this command's own. Its state carries the header's number:
 confirmation token, so the preview shows and the transaction removes exactly
 those bytes. Any other first line leaves the file `foreign`.
 
+## Logins an install refuses
+
+`<user>` is written as it is, without quoting or escaping, so a new install
+accepts only a login sudoers reads as that one account. It refuses the word
+`ALL`, and a login holding whitespace or any of `,` `%` `+` `!` `=` `(` `)`
+`:` `\` `#` `"`. sudoers reads these as more than one account, a group, a
+netgroup, a user id, a comment, or a different name. `visudo -cf` accepts
+many of those rules, and the listing check can pass them, because the rule
+still covers the login that was asked for. `.`, `-` and `_` are ordinary.
+
+The refusal applies to install only. Status, the host posture check and removal
+still work on such a login, with a note: a rule already installed for it may
+grant other accounts, and removing it must stay possible.
+
+One form is not refused. A login spelled like a `User_Alias` that the host's
+policy defines is read as that alias. The listing check fails that install
+unless the login gets the requested scope some other way.
+
 ## Read-only helpers
 
 ```bash
@@ -241,6 +259,26 @@ repo_sudo_name_fits() {   # <basename>: the filesystem allows a name this long
     [ "$(LC_ALL=C printf '%s' "${1}" | wc -c)" -le "$max" ]
 }
 
+# The grant writes $USER_NAME unquoted: is that one literal account to sudoers?
+# Only a new grant asks: an existing file must stay readable and removable, so
+# repo_sudo_paths and repo_sudo_grant accept any login they already did.
+repo_sudo_login_literal() {
+    case "$USER_NAME" in
+        ALL|*[[:space:]]*|*[,%+!=:\#\"\\\(\)]*) return 1 ;;
+    esac
+}
+
+repo_sudo_require_literal_login() {   # before an install: say why it is refused
+    repo_sudo_login_literal && return 0
+    printf "refusing to write: sudoers does not read the login '%s' as one literal account; no policy changed\n" "$USER_NAME" >&2
+    return 1
+}
+
+repo_sudo_login_note() {   # status and posture inspect anyway, and say so
+    repo_sudo_login_literal ||
+        printf "note: sudoers does not read the login '%s' as one literal account: no install. A managed file can still be inspected and removed; its rule may cover other accounts.\n" "$USER_NAME"
+}
+
 repo_sudo_grant() {   # <all|scoped>: the grant line for the exact login
     case "${1}" in
         all)    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" ;;
@@ -438,6 +476,7 @@ repo_sudo_state_report() {
     local path state
     path="$(repo_sudo_path "${1}")"
     state="$(repo_sudo_classify "${1}")"
+    [ "${1}" != canonical ] || repo_sudo_login_note
     printf '%-10s %s\n' "${1}" "$path"
     printf '           file:  %s\n' "$state"
     case "$state" in owned-*) ;; *) return 0 ;; esac
@@ -795,6 +834,10 @@ repo_sudo_apply() {
     case "$SCOPE" in all|scoped) ;; *) echo "SCOPE must be all or scoped" >&2; exit 1 ;; esac
     [ -n "${CONFIRMED:-}" ] || { echo "a confirmed preview token is required" >&2; exit 1; }
     repo_sudo_resolve || exit 1
+    # Both limits below are on writing a grant. A recovery token writes none.
+    if [ "$MODE" = install ] && [[ "$CONFIRMED" != recover:* ]]; then
+        repo_sudo_require_literal_login || exit 1
+    fi
     # The length limit is on creating the canonical file. A removal works on
     # whichever managed path exists, and a legacy name can fit where it cannot.
     if [ "$MODE" = install ] && [[ "$CONFIRMED" != recover:* ]] && ! repo_sudo_name_fits "${DROPIN##*/}"; then
@@ -868,6 +911,10 @@ then grade the finding:
   it. `scoped: broader` beside it means the four scoped commands are still
   passwordless. Report neither unrestricted access nor a grant that is not
   in effect.
+- **warn**: the login note is printed and a managed file is `owned-*` — the
+  rule was written from a login sudoers does not read as that one account, so
+  it may grant other accounts. Report this even beside `verified`, and point to
+  `/repo:sudo --remove`.
 - **warn**: `scoped: partial` — report the scoped commands that still require
   a password, are denied or could not be verified. If both scopes are
   `passwd` or `none`, report that the listing verifies neither blanket
