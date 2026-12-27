@@ -292,6 +292,11 @@ def stage_problems(results):
         ]
         problems.append(f"klt gen-compose left {len(unrouted)} net(s) unrouted: {', '.join(unrouted)}")
         problems.extend(dict.fromkeys(reasons))
+    return problems + verification_problems(drc, lvs)
+
+
+def verification_problems(drc, lvs):
+    problems = []
     if drc.get("status") != "clean":
         counts = ", ".join(f"{rule} x{total}" for rule, total in sorted((drc.get("rule_counts") or {}).items()))
         problems.append(
@@ -308,14 +313,19 @@ def stage_problems(results):
     return problems
 
 
-def stage_summary(results):
+def stage_summary(results, *, show_net_lengths=False):
     compose, drc, lvs = (results[name] for name in STAGES)
     nets = compose.get("nets") or []
     unrouted = len(compose.get("unrouted_nets") or [])
     lines = [
-        f"klt gen-compose: {len(nets) - unrouted} of {len(nets)} nets routed, "
-        f"{len(compose.get('warnings') or [])} warning(s), cell bbox {box(compose['bbox_um'])}"
+        (
+            f"klt gen-compose: {len(nets) - unrouted} of {len(nets)} nets routed, "
+            f"{len(compose.get('warnings') or [])} warning(s), cell bbox {box(compose['bbox_um'])}"
+        )
     ]
+    if show_net_lengths:
+        for net in nets:
+            lines.append(f"  net {net['net']}: {net.get('status')}, {net.get('route_length_um')} um")
     for warning in compose.get("warnings") or []:
         lines.append(f"  warning: {warning}")
     coverage = drc.get("coverage") or {}
@@ -342,6 +352,26 @@ def stage_summary(results):
     return lines
 
 
+def copy_lvs_reference(case_dir, work):
+    lvs_request = load_json(case_dir / "lvs-request.json")
+    netlist = Path(lvs_request.get("reference", {}).get("netlist") or "")
+    if not netlist.name or netlist.name != str(netlist):
+        raise CaseError(f"lvs-request.json: reference.netlist {str(netlist)!r} must name a file beside the request")
+    try:
+        shutil.copyfile(case_dir / netlist, work / netlist)
+    except OSError as error:
+        raise CaseError(f"cannot copy LVS reference {netlist}: {error}") from error
+
+
+def run_stages(klt, pins, work):
+    results = {}
+    for stage, (verb, request_file, _) in STAGES.items():
+        report = run_klt(klt, [verb, request_file, "--format", "json"], work)
+        check_build(report, pins, f"klt {verb}", pdk_expected=stage != "lvs")
+        results[stage] = report
+    return results
+
+
 def regenerate(klt, case_dir, work, say):
     case = load_json(case_dir / "case.json")
     if not klt:
@@ -363,13 +393,9 @@ def regenerate(klt, case_dir, work, say):
     identifiers = [request.get("id") for request in requests]
     if not all(identifiers) or len(set(identifiers)) != len(identifiers):
         raise CaseError("blocks.json: every block needs an id, and no two blocks share one")
-    lvs_request = load_json(case_dir / "lvs-request.json")
-    netlist = Path(lvs_request.get("reference", {}).get("netlist") or "")
-    if not netlist.name or netlist.name != str(netlist):
-        raise CaseError(f"lvs-request.json: reference.netlist {str(netlist)!r} must name a file beside the request")
+    copy_lvs_reference(case_dir, work)
     for _, request_file, _ in STAGES.values():
         shutil.copyfile(case_dir / request_file, work / request_file)
-    shutil.copyfile(case_dir / netlist.name, work / netlist.name)
     reports = []
     for request in requests:
         report = run_klt(klt, gen_arguments(request), work)
@@ -382,12 +408,7 @@ def regenerate(klt, case_dir, work, say):
         for warning in report.get("warnings") or []:
             say(f"  warning: {warning}")
         reports.append(report)
-    results = {}
-    for stage, (verb, request_file, _) in STAGES.items():
-        report = run_klt(klt, [verb, request_file, "--format", "json"], work)
-        check_build(report, case, f"klt {verb}", pdk_expected=stage != "lvs")
-        results[stage] = report
-    return requests, reports, results
+    return requests, reports, run_stages(klt, case, work)
 
 
 def verdict(differences_found, problems, label):

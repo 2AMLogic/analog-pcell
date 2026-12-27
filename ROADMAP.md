@@ -27,9 +27,10 @@ licence gate, format, clippy and test jobs run in CI.
 4. Matched-net router.
 5. `klayout-tools` plan emission and retargeting. A first `emit` writes the
    request from a placement the checker accepts, and
-   [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose` and
-   `klt drc` on it for one `sky130` case. Left: `klt lvs` on the placed case,
-   the planner's own routes handed to `klt`, and the other two processes.
+   [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose`,
+   `klt drc` and pin-anchored `klt lvs` on it for one `sky130` case.
+   Passing the planner's own routes to `klt` and running the case on the
+   other two processes remain open.
 
 ## Not planned
 

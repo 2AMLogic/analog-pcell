@@ -436,8 +436,14 @@ for every seed tried.
 | `klt gen` | Five blocks, no `warnings`. |
 | `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets routed: `VOUT` 2.005 µm, `VDD` 3.36 µm, `N1` 19.145 µm, `TAIL` 6.28 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (0, 0) to (4.08, 8.16) µm. Every `blocks[].bbox_um` equals the placement's placed box, in database units. |
 | `klt drc` | Exit 0. `status: clean`, 0 violations. 98 rules checked, 56 inapplicable, none unchecked or unknown. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. All 5 devices, 11 nets and 9 pins matched. |
 
-`klt lvs` is not run on this case yet.
+LVS compares the composed cell `ota5_placed` with the `ota5` subcircuit.
+The request sets `options.anchor_top_level_pins` so each of the nine pins
+must match by name. Exchanging the `M1` and `M2` gate nets in the reference
+then produces two `device.unmatched` errors. See the
+[LVS request](../fixtures/placed-ota/lvs-request.json) and
+[recorded result](../fixtures/placed-ota/results/lvs.json).
 
 ### What the case does not show
 
@@ -448,7 +454,13 @@ for every seed tried.
   were found by trying. With a vertical axis for the input pair, or with `N1`
   routed first, `klt` leaves nets unrouted; the placer minimises area and
   wirelength and knows nothing of the router.
-- **Bodies, pins and the rule set**: as for the first case.
+- **Body ties.** The reference gives `M3` and `M4` separate well nets,
+  `WELL3` and `WELL4`, because each PMOS block draws its own untied n-well.
+  The three NMOS bodies share the deck's synthesized substrate net `VSUBS`.
+  LVS reports `body_verification.status: unverified` for all five devices.
+  The layout has no well ties or substrate tap to verify a supply connection.
+- **Pins and rule coverage.** The same pin-label and DRC deck limits apply as
+  in the hand-placed case.
 
 ### Regenerating
 
@@ -465,12 +477,12 @@ with an absolute path to the generated stream. It records the composed
 report's source paths relative to the work directory so the results can be
 compared across runs. It exits with
 2 before generating anything when the `klt` it runs is not the pinned build,
-and with 2 when `place` finds no placement or `emit` refuses; with 3 when
-`klt` leaves a net unrouted, reports a violation, or composes a block
-somewhere other than the placement put it; and with 1 when a stage passed but
-a regenerated result differs from the committed one. `selftest` places the
-problem again and requires the committed `klt gen-compose` answer to put every
-block where the fresh placement does.
+and with 2 when `place` finds no placement or `emit` refuses. It exits with 3
+for an unrouted net, a misplaced block, a DRC violation or an LVS mismatch.
+When every stage passes, `check` exits with 1 if any regenerated result
+differs from its committed file. `selftest` places the problem again,
+compares each block with the recorded placement and checks that the recorded
+LVS match used pin anchoring.
 
 [gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
 [gen-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#response
