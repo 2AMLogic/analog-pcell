@@ -39,6 +39,8 @@ Exit codes
 import argparse
 import importlib.util
 import json
+import math
+import os
 import shutil
 import subprocess
 import sys
@@ -97,7 +99,7 @@ def place(binary, work, seed, moves, say):
     return placement
 
 
-def placed_box(block, problem_block, dbu_nm):
+def placed_box(block, problem_block):
     """The placed bounding box of one block, in integer database units."""
     x0, y0, x1, y1 = (problem_block["bbox"][key] for key in ("x0", "y0", "x1", "y1"))
     orientation = block.get("orientation", "none")
@@ -108,12 +110,23 @@ def placed_box(block, problem_block, dbu_nm):
     return (x0 + block["x"], y0 + block["y"], x1 + block["x"], y1 + block["y"])
 
 
+def grid_count(um, dbu):
+    """Convert a coordinate to dbu, allowing only floating-point roundoff."""
+    steps = um / dbu
+    if not math.isfinite(steps):
+        return None
+    nearest = round(steps)
+    if abs(steps - nearest) > 8 * sys.float_info.epsilon * max(1.0, abs(steps)):
+        return None
+    return nearest
+
+
 def placement_differences(problem, placement, compose):
     """One message per block `klt gen-compose` did not place where the placement did."""
     messages = []
     dbu = compose.get("dbu_um")
-    if not dbu or round(dbu * 1000) != problem["dbu_nm"]:
-        return [f"klt gen-compose reports dbu_um {dbu!r}, not the problem's {problem['dbu_nm']} nm"]
+    if not isinstance(dbu, (int, float)) or not math.isfinite(dbu) or dbu <= 0:
+        return [f"klt gen-compose reports invalid dbu_um {dbu!r}"]
     shapes = {block["id"]: block for block in problem["blocks"]}
     origins = {block["id"]: block for block in placement["blocks"]}
     composed = {block["id"]: block for block in compose.get("blocks") or []}
@@ -121,10 +134,16 @@ def placement_differences(problem, placement, compose):
         if identifier not in composed:
             messages.append(f"block '{identifier}': placed, not composed")
             continue
-        expected = placed_box(origins[identifier], shape, problem["dbu_nm"])
-        found = tuple(round(composed[identifier]["bbox_um"][key] / dbu) for key in ("x0", "y0", "x1", "y1"))
-        if expected != found:
-            messages.append(f"block '{identifier}': placement puts it at {expected}, the composed bbox_um is {found}, in database units")
+        expected_um = tuple(value * problem["dbu_nm"] / 1000 for value in placed_box(origins[identifier], shape))
+        bbox = composed[identifier]["bbox_um"]
+        expected = tuple(grid_count(value, dbu) for value in expected_um)
+        found = tuple(grid_count(bbox[key], dbu) for key in ("x0", "y0", "x1", "y1"))
+        if None in found:
+            messages.append(f"block '{identifier}': composed bbox_um {bbox} is off the {dbu} um grid")
+        elif None in expected:
+            messages.append(f"block '{identifier}': expected bbox {expected_um} um is off the {dbu} um compose grid")
+        elif expected != found:
+            messages.append(f"block '{identifier}': expected bbox {expected}, composed {found}, in compose database units")
     for identifier in composed:
         if identifier not in shapes:
             messages.append(f"block '{identifier}': composed, not placed")
@@ -202,6 +221,9 @@ def regenerate(klt, binary, case_dir, work, say):
             raise CaseError(f"compose-setup.json: blocks.json has no request for block {entry['id']!r}")
         report = case.run_klt(klt, case.gen_arguments(by_id[entry["id"]]), work)
         case.check_build(report, pins, f"klt gen {entry['id']}")
+        # klt emits paths relative to its working directory. The report is saved
+        # elsewhere, so record the stream's location before moving the report.
+        report["gds_path"] = str((work / report["gds_path"]).absolute())
         case.write_json(work / entry["generator_report"], report)
         say(f"klt gen {entry['id']}: bbox {case.box(report['bbox_um'])}, {len(report.get('ports') or [])} ports")
     placement = place(binary, work, pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), say)
@@ -222,9 +244,19 @@ def regenerate(klt, binary, case_dir, work, say):
     return problem, placement, results
 
 
-def compare_results(case_dir, fresh):
+def record_results(fresh, work):
+    results = {stage: case.recorded(stage, report) for stage, report in fresh.items()}
+    # Compose echoes absolute stream paths. Keep the recording independent of the work directory.
+    results["compose"]["blocks"] = [
+        dict(block, source_path=os.path.relpath(block["source_path"], work))
+        for block in results["compose"]["blocks"]
+    ]
+    return results
+
+
+def compare_results(case_dir, results):
     return [
-        (f"results/{stage}.json", case.differences(case.load_json(case_dir / "results" / f"{stage}.json"), case.recorded(stage, fresh[stage]), ""))
+        (f"results/{stage}.json", case.differences(case.load_json(case_dir / "results" / f"{stage}.json"), results[stage], ""))
         for stage in ("compose", "drc")
     ]
 
@@ -243,12 +275,13 @@ def command_check(args, update):
             say(line)
         misplaced = placement_differences(problem, placement, fresh["compose"])
         problems = stage_problems(fresh["compose"], fresh["drc"], misplaced)
+        results = record_results(fresh, work)
         if update:
-            for stage in ("compose", "drc"):
-                case.write_json(case_dir / "results" / f"{stage}.json", case.recorded(stage, fresh[stage]))
+            for stage, result in results.items():
+                case.write_json(case_dir / "results" / f"{stage}.json", result)
             print(f"wrote {case_dir / 'results'}/")
         found = [("results/compose.json blocks", misplaced)]
-        found.extend(compare_results(case_dir, fresh))
+        found.extend(compare_results(case_dir, results))
         return case.verdict(found, problems, "regenerated output equals the committed files")
     except CaseError as error:
         sys.stdout.flush()
@@ -288,10 +321,15 @@ def command_selftest(args):
 
     messages = placement_differences(problem, placement, committed)
     report(not messages, "a fresh place agrees with every block of the committed gen-compose answer", "\n        ".join(messages))
+    finer = placement_differences(problem, placement, dict(committed, dbu_um=committed["dbu_um"] / 2))
+    report(not finer, "the same composed boxes compare equal on a finer grid", "\n        ".join(finer))
     for block in placement["blocks"]:
         shifted = [dict(other, x=other["x"] + 10) if other["id"] == block["id"] else other for other in placement["blocks"]]
         named = placement_differences(problem, dict(placement, blocks=shifted), committed)
         report(bool(named), f"a placement that moves {block['id']} by ten database units is told apart", "\n        ".join(named))
+    off_grid = case.replaced(committed, "blocks.0.bbox_um.x1", committed["blocks"][0]["bbox_um"]["x1"] + committed["dbu_um"] / 4)
+    messages = placement_differences(problem, placement, off_grid)
+    report(len(messages) == 1 and "off the" in messages[0], "a composed box a quarter step off-grid is refused", "\n        ".join(messages))
     provenance = committed.get("provenance") or {}
     report(
         provenance.get("klt_version") == pins["klt_version"],

@@ -15,7 +15,7 @@ use serde_json::Value as Json;
 
 use crate::check::{check_with_kinds, Report};
 use crate::error::{Document, InputError};
-use crate::model::{parse, LayoutPlan, NetPair, Orientation, Placement, Problem, MAX_COORDINATE};
+use crate::model::{parse, LayoutPlan, NetPair, Orientation, Placement, Problem};
 use crate::shape::{json_object, present};
 use crate::validate::{resolve, In};
 
@@ -26,13 +26,8 @@ pub const COMPOSE_REQUEST_SCHEMA: &str = "klt.gen_compose.request/1";
 /// The one `schema_version` of a `klt gen` response that is read.
 pub const GEN_REPORT_SCHEMA_VERSION: u64 = 1;
 
-/// How far a `klt` micrometre coordinate may sit from a multiple of its
-/// database unit, relative to its magnitude and absolutely below 1: the
-/// floating-point noise of a value that was an integer on the grid.
-const GRID_TOLERANCE: f64 = 1e-12;
-/// How far a generator's database unit, in nanometres, may sit from the
-/// problem's for the two to be one unit.
-const UNIT_TOLERANCE: f64 = 1e-9;
+/// Allow floating-point roundoff from conversion and JSON, measured in grid steps.
+const GRID_TOLERANCE: f64 = 8.0 * f64::EPSILON;
 
 json_object! {
     /// The PDK every block was generated against, as `klt gen-compose` takes it.
@@ -231,10 +226,10 @@ pub struct RequestOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mismatch {
     /// The bounding boxes differ: the problem's, then the report's, each
-    /// `(x0, y0, x1, y1)` in database units.
+    /// `(x0, y0, x1, y1)` in its own database units.
     Bbox([i64; 4], [i64; 4]),
     /// A pin of the problem is not a port of that name at that position: the
-    /// pin, its position in the problem, and the port's when one is so named.
+    /// pin, its position in problem units, and the port's in report units.
     Pin(String, (i64, i64), Option<(i64, i64)>),
 }
 
@@ -249,11 +244,14 @@ pub enum EmitError {
     /// The layout plan carries intent the checker does not verify, which the
     /// request would drop.
     Unchecked(Vec<&'static str>),
-    /// A block was generated on another database unit than the problem's, so
-    /// no coordinate of it converts exactly to `klt` units.
+    /// A placement origin cannot be represented on its block's generator grid.
     DatabaseUnit {
         /// The block.
         block: String,
+        /// The origin axis, `x` or `y`.
+        axis: &'static str,
+        /// The origin coordinate in problem database units.
+        coordinate: i64,
         /// The report's `dbu_um`.
         report_dbu_um: f64,
         /// The problem's `dbu_nm`.
@@ -271,6 +269,8 @@ pub enum EmitError {
     /// The net pairs the problem would have mirrored, which `klt gen-compose`
     /// routes one by one.
     RoutingPairs(Vec<NetPair>),
+    /// The problem's two-layer routing rules cannot be carried into the request.
+    RoutingConstraints,
     /// A label names a port its block's report does not have.
     UnknownPort {
         /// The label's net.
@@ -301,8 +301,7 @@ pub enum EmitError {
         /// The setup's `pdk.variant`.
         setup: String,
     },
-    /// A `klt gen` response is not one this crate reads: not `schema_version`
-    /// 1, or with a coordinate off its own grid.
+    /// An invalid `klt gen` response, with the offending field when known.
     Report {
         /// The block the response drew.
         block: String,
@@ -329,16 +328,18 @@ impl fmt::Display for EmitError {
             ),
             EmitError::DatabaseUnit {
                 block,
+                axis,
+                coordinate,
                 report_dbu_um,
                 problem_dbu_nm,
             } => write!(
                 f,
-                "block \"{block}\" was generated on a database unit of {report_dbu_um} um, not the problem's {problem_dbu_nm} nm, so its coordinates do not convert exactly to klt units"
+                "block \"{block}\": origin {axis}={coordinate} in {problem_dbu_nm} nm units cannot be represented on the generator's {report_dbu_um} um grid"
             ),
             EmitError::Footprint { block, mismatch } => match mismatch {
                 Mismatch::Bbox(problem, report) => write!(
                     f,
-                    "block \"{block}\": the problem's bbox {problem:?} is not the one its generator report gives {report:?}, in database units"
+                    "block \"{block}\": bbox {problem:?} in problem units differs from {report:?} in generator units"
                 ),
                 Mismatch::Pin(pin, at, None) => write!(
                     f,
@@ -346,7 +347,7 @@ impl fmt::Display for EmitError {
                 ),
                 Mismatch::Pin(pin, at, Some(port)) => write!(
                     f,
-                    "block \"{block}\": pin \"{pin}\" is at {at:?} in the problem and {port:?} in the generator report, in database units"
+                    "block \"{block}\": pin \"{pin}\" is at {at:?} in problem units and {port:?} in generator units"
                 ),
             },
             EmitError::KeepOuts(ids) => write!(
@@ -359,6 +360,10 @@ impl fmt::Display for EmitError {
                 "the problem declares {} routed net pair(s) ({}), which klt gen-compose routes one by one and does not mirror",
                 pairs.len(),
                 pairs.iter().map(|p| format!("{} mirrors {}", p.b, p.a)).collect::<Vec<_>>().join(", ")
+            ),
+            EmitError::RoutingConstraints => write!(
+                f,
+                "klt gen-compose cannot preserve the problem's routing.layers, routing.via, routing.grid, block obstructions or pin layers; omit routing from the compose setup to emit without metal"
             ),
             EmitError::UnknownPort { net, block, port } => {
                 write!(f, "label {net}: block \"{block}\" has no port \"{port}\"")
@@ -419,12 +424,12 @@ struct ReportPort {
 }
 
 /// A coordinate in micrometres as a database unit count: `None` when it does
-/// not lie on the grid, or lies outside the planner's range.
+/// not lie on the grid or exceeds the stream's signed coordinate range.
 fn grid(um: f64, dbu: f64) -> Option<i64> {
     let quotient = um / dbu;
     let nearest = quotient.round();
-    if (quotient - nearest).abs() > GRID_TOLERANCE * quotient.abs().max(1.0)
-        || nearest.abs() > MAX_COORDINATE as f64
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&nearest)
+        || (quotient - nearest).abs() > GRID_TOLERANCE * quotient.abs().max(1.0)
     {
         return None;
     }
@@ -444,6 +449,9 @@ fn check_setup(setup: &ComposeSetup, problem: &Problem) -> Result<(), InputError
     let doc = In::new(Document::ComposeSetup);
     if setup.schema != COMPOSE_SETUP_SCHEMA {
         return doc.fail("schema", format!("expected \"{COMPOSE_SETUP_SCHEMA}\""));
+    }
+    if problem.blocks.is_empty() {
+        return doc.fail("blocks", "at least one block is required for composition");
     }
     non_empty(&setup.pdk.variant, || "pdk.variant".to_string())?;
     if let Some(root) = &setup.pdk.root {
@@ -497,12 +505,10 @@ fn check_setup(setup: &ComposeSetup, problem: &Problem) -> Result<(), InputError
         }
     }
     let mut labelled = BTreeSet::new();
+    let mut net_names: BTreeSet<_> = problem.nets.iter().map(|net| net.name.as_str()).collect();
     for (i, label) in setup.pins.iter().enumerate() {
-        for (field, value) in [
-            ("net", &label.net),
-            ("block", &label.block),
-            ("port", &label.port),
-        ] {
+        doc.unique(&mut net_names, &label.net, || format!("pins[{i}].net"))?;
+        for (field, value) in [("block", &label.block), ("port", &label.port)] {
             non_empty(value, || format!("pins[{i}].{field}"))?;
         }
         if !problem.blocks.iter().any(|b| b.id == label.block) {
@@ -520,8 +526,8 @@ fn check_setup(setup: &ComposeSetup, problem: &Problem) -> Result<(), InputError
     }
     if let Some(routing) = &setup.routing {
         non_empty(&routing.layer_role, || "routing.layer_role".to_string())?;
-        if routing.width_um.is_nan() || routing.width_um <= 0.0 {
-            return doc.fail("routing.width_um", "must be greater than 0");
+        if !routing.width_um.is_finite() || routing.width_um <= 0.0 {
+            return doc.fail("routing.width_um", "must be finite and greater than 0");
         }
     }
     non_empty(&setup.options.cell_name, || "options.cell_name".to_string())?;
@@ -551,10 +557,10 @@ fn report_path<'a>(setup: &'a ComposeSetup, block: &str, variant: Option<&str>) 
 /// Writes a `klt gen-compose` request for a placement the checker accepts.
 ///
 /// `base` is the directory of the setup document, against which its response
-/// paths resolve. Each response is read, checked against the block's footprint
-/// in the problem, and written into the request inline. A block's origins are
-/// its placement's, in micrometres; a placement that breaks a constraint is
-/// refused with its report, and so is every intent the request cannot carry.
+/// paths resolve. A response's relative `gds_path` is resolved against the
+/// response's directory and made absolute before inlining. Each response is
+/// checked against the footprint in the problem. Origins are in micrometres.
+/// A placement that breaks a constraint is refused with its checker report.
 pub fn emit(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -575,13 +581,19 @@ pub fn emit(
         if !routing.pairs.is_empty() {
             return Err(EmitError::RoutingPairs(routing.pairs.clone()));
         }
+        if setup.routing.is_some() {
+            return Err(EmitError::RoutingConstraints);
+        }
     }
     if setup.routing.is_some() && !problem.keep_outs.is_empty() {
         let ids = problem.keep_outs.iter().map(|k| k.id.clone()).collect();
         return Err(EmitError::KeepOuts(ids));
     }
 
-    let mut responses = Vec::new();
+    let micrometres = |dbu: i64| (dbu * problem.dbu_nm) as f64 / 1000.0;
+    let mut blocks = Vec::new();
+    let mut order = Vec::new();
+    let mut origins = BTreeMap::new();
     let mut ports = Vec::new();
     for (i, block) in problem.blocks.iter().enumerate() {
         let at = |path: &str, message: String| EmitError::Report {
@@ -595,14 +607,15 @@ pub fn emit(
             .iter()
             .position(|s| s.id == block.id)
             .expect("checked");
-        let text = std::fs::read_to_string(base.join(path)).map_err(|e| {
+        let report_file = base.join(path);
+        let text = std::fs::read_to_string(&report_file).map_err(|e| {
             InputError::new(
                 Document::ComposeSetup,
                 format!("blocks[{entry}].generator_report"),
                 format!("cannot read {path}: {e}"),
             )
         })?;
-        let inline: Json =
+        let mut inline: Json =
             serde_json::from_str(&text).map_err(|e| at(".", format!("not JSON: {e}")))?;
         let response: GenReport =
             parse(Document::GeneratorReport, &text).map_err(|e| at(&e.path, e.message))?;
@@ -615,16 +628,33 @@ pub fn emit(
                 ),
             ));
         }
-        if response.dbu_um.is_nan() || response.dbu_um <= 0.0 {
-            return Err(at("dbu_um", "must be greater than 0".to_owned()));
+        for field in ["generator", "cell_name", "gds_path"] {
+            if !inline[field]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+            {
+                return Err(at(field, "must be a non-empty string".to_owned()));
+            }
         }
-        let unit = response.dbu_um * 1000.0;
-        if (unit - problem.dbu_nm as f64).abs() > UNIT_TOLERANCE * unit.abs().max(1.0) {
-            return Err(EmitError::DatabaseUnit {
-                block: block.id.clone(),
-                report_dbu_um: response.dbu_um,
-                problem_dbu_nm: problem.dbu_nm,
-            });
+        let stream = inline["gds_path"].as_str().expect("checked");
+        if stream.contains('\0') {
+            return Err(at("gds_path", "must not contain a null byte".to_owned()));
+        }
+        if Path::new(stream).is_relative() {
+            let path = report_file.with_file_name(stream);
+            let absolute = std::path::absolute(&path).map_err(|e| {
+                at(
+                    "gds_path",
+                    format!("cannot resolve {}: {e}", path.display()),
+                )
+            })?;
+            let absolute = absolute
+                .to_str()
+                .ok_or_else(|| at("gds_path", "absolute path is not UTF-8".to_owned()))?;
+            inline["gds_path"] = Json::String(absolute.to_owned());
+        }
+        if !response.dbu_um.is_finite() || response.dbu_um <= 0.0 {
+            return Err(at("dbu_um", "must be finite and greater than 0".to_owned()));
         }
         if response.pdk.variant != setup.pdk.variant {
             return Err(EmitError::Variant {
@@ -635,63 +665,81 @@ pub fn emit(
         }
         let shape = resolved.shapes[i];
         let bbox = &response.bbox_um;
-        let corner = |name: &str, um: f64| {
+        let report_grid = |path: &str, um: f64| {
             grid(um, response.dbu_um).ok_or_else(|| {
                 at(
-                    &format!("bbox_um.{name}"),
-                    format!("{um} is not a multiple of {} um", response.dbu_um),
+                    path,
+                    format!(
+                        "{um} um is not representable on the {} um grid",
+                        response.dbu_um
+                    ),
                 )
             })
         };
+        let mut block_ports = BTreeMap::new();
+        for (j, port) in response.ports.into_iter().enumerate() {
+            let x = report_grid(&format!("ports[{j}].x_um"), port.x_um)?;
+            let y = report_grid(&format!("ports[{j}].y_um"), port.y_um)?;
+            if port.name.is_empty() || block_ports.insert(port.name, (x, y)).is_some() {
+                return Err(at(
+                    &format!("ports[{j}].name"),
+                    "must be non-empty and unique".to_owned(),
+                ));
+            }
+        }
         let reported = [
-            corner("x0", bbox.x0)?,
-            corner("y0", bbox.y0)?,
-            corner("x1", bbox.x1)?,
-            corner("y1", bbox.y1)?,
+            report_grid("bbox_um.x0", bbox.x0)?,
+            report_grid("bbox_um.y0", bbox.y0)?,
+            report_grid("bbox_um.x1", bbox.x1)?,
+            report_grid("bbox_um.y1", bbox.y1)?,
         ];
         let declared = [shape.bbox.x0, shape.bbox.y0, shape.bbox.x1, shape.bbox.y1];
-        if reported != declared {
+        let problem_grid = |dbu| grid(micrometres(dbu), response.dbu_um);
+        if declared.map(problem_grid) != reported.map(Some) {
             return Err(EmitError::Footprint {
                 block: block.id.clone(),
                 mismatch: Mismatch::Bbox(declared, reported),
             });
         }
         for pin in shape.pins {
-            let found = response
-                .ports
-                .iter()
-                .enumerate()
-                .find(|(_, port)| port.name == pin.name);
-            let position = match found {
-                None => None,
-                Some((j, port)) => {
-                    let position = |axis: &str, um: f64| {
-                        grid(um, response.dbu_um).ok_or_else(|| {
-                            at(
-                                &format!("ports[{j}].{axis}_um"),
-                                format!("{um} is not a multiple of {} um", response.dbu_um),
-                            )
-                        })
-                    };
-                    Some((position("x", port.x_um)?, position("y", port.y_um)?))
-                }
-            };
-            if position != Some((pin.x, pin.y)) {
+            let position = block_ports.get(&pin.name).copied();
+            let declared = problem_grid(pin.x).zip(problem_grid(pin.y));
+            if position.is_none() || position != declared {
                 return Err(EmitError::Footprint {
                     block: block.id.clone(),
                     mismatch: Mismatch::Pin(pin.name.clone(), (pin.x, pin.y), position),
                 });
             }
         }
-        responses.push(inline);
-        ports.push(response.ports);
+        let placed = resolved.placed[i];
+        let origin = |axis, coordinate| {
+            problem_grid(coordinate).ok_or_else(|| EmitError::DatabaseUnit {
+                block: block.id.clone(),
+                axis,
+                coordinate,
+                report_dbu_um: response.dbu_um,
+                problem_dbu_nm: problem.dbu_nm,
+            })?;
+            Ok::<_, EmitError>(micrometres(coordinate))
+        };
+        origins.insert(
+            block.id.clone(),
+            UmPoint {
+                x: origin("x", placed.x)?,
+                y: origin("y", placed.y)?,
+            },
+        );
+        order.push(block.id.clone());
+        blocks.push(RequestBlock {
+            id: block.id.clone(),
+            generator_report: inline,
+            orientation: placed.orientation,
+        });
+        ports.push(block_ports);
     }
 
     for label in &setup.pins {
-        if !ports[resolved.blocks[label.block.as_str()]]
-            .iter()
-            .any(|port| port.name == label.port)
-        {
+        if !ports[resolved.blocks[label.block.as_str()]].contains_key(&label.port) {
             return Err(EmitError::UnknownPort {
                 net: label.net.clone(),
                 block: label.block.clone(),
@@ -714,26 +762,6 @@ pub fn emit(
         }
     }
 
-    let micrometres = |dbu: i64| dbu as f64 * problem.dbu_nm as f64 / 1000.0;
-    let mut blocks = Vec::new();
-    let mut order = Vec::new();
-    let mut origins = BTreeMap::new();
-    for (i, block) in problem.blocks.iter().enumerate() {
-        let placed = resolved.placed[i];
-        blocks.push(RequestBlock {
-            id: block.id.clone(),
-            generator_report: responses[i].clone(),
-            orientation: placed.orientation,
-        });
-        order.push(block.id.clone());
-        origins.insert(
-            block.id.clone(),
-            UmPoint {
-                x: micrometres(placed.x),
-                y: micrometres(placed.y),
-            },
-        );
-    }
     Ok(ComposeRequest {
         schema: COMPOSE_REQUEST_SCHEMA,
         pdk: setup.pdk.clone(),

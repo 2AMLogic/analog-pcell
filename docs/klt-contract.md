@@ -155,21 +155,29 @@ What the planner has to allow for:
 `analog-pcell emit` writes the request from four documents: the problem, the
 layout plan it names, a placement and a compose setup. The first three are the
 planner's own and hold none of what the request needs beyond the placement, so
-the setup carries it. Its paths are relative to the setup file. Unknown fields
-are errors, located by JSON path as for the problem.
+the setup carries it. Unknown fields are errors, located by JSON path as for
+the problem.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `schema` | yes | `"analog-pcell.compose_setup/1"` |
 | `pdk.variant` | yes | The variant every response was generated against, as `klt pdk find --pdk` takes it. |
 | `pdk.root` | no | An install root. Absent, `klt` resolves the variant. |
-| `blocks[]` | yes | One entry per block of the problem. |
+| `blocks[]` | yes | One entry per block of the problem, with at least one block. |
 | `blocks[].id` | yes | A block of the problem. |
 | `blocks[].generator_report` | for a rigid block | Path of the block's `klt gen` response, relative to the setup file. |
 | `blocks[].variants[]` | for a variant-bearing block | `{variant_id, generator_report}`: one response per shape the block offers, so whichever the placement selects is at hand. |
 | `routing` | no | `{layer_role, width_um}`: the plane and width of every net. Absent, no metal is drawn: `klt` validates the nets and reports each one `unrouted`. |
-| `pins[]` | no | `{net, block, port}`: a net of one pin, labelled where it is. |
+| `pins[]` | no | `{net, block, port}`: a net of one pin, labelled where it is. Its net name must be unique across the labels and the problem's nets. |
 | `options.cell_name`, `options.output` | yes | The composed cell and its stream. |
+
+Each selected generator report names its stream in `gds_path`. A relative
+`gds_path` is resolved from the directory containing that report. Save the
+report beside the stream, or give the stream's absolute path when saving the
+report elsewhere. `emit` writes an absolute stream path into the inline
+report, so the request file and the `klt gen-compose` working directory can
+be elsewhere. The stream must still be accessible there. `pdk.root` and
+`options.output` are passed on to `klt` as supplied.
 
 `emit` runs the checker on the placement first. A placement that breaks a
 constraint is refused with the checker's report on standard output (exit
@@ -194,13 +202,13 @@ Not written: `blocks[].abuts`, since the planner declares no abutment;
 
 ### Units in both directions
 
-The problem's database unit must be the generator's: a response's `dbu_um`
-times 1000 is the problem's `dbu_nm`, or the block is refused. The origins are
-then exact by construction, and `klt` recovers each placement coordinate as
-`round(origin_um / dbu_um)`. The other direction, reading a response's
-`bbox_um` and `ports[]` to hold them against the problem, is `round(um /
-dbu_um)` and accepts a quotient within 1e-12 of an integer, relative to its
-magnitude and absolutely below 1; anything further from the grid is an error.
+The problem and the generator can use different database units. `emit`
+converts the problem's coordinates to micrometres (`dbu * dbu_nm / 1000`),
+then compares footprints as integer counts on the report's `dbu_um` grid.
+Every report bounding-box coordinate and every port coordinate must lie on
+that grid, including ports used only for labels. Each emitted placement
+origin must also be representable on its block's generator grid. Grid
+conversion allows only floating-point roundoff near an integer count.
 
 ### What `emit` refuses
 
@@ -213,13 +221,14 @@ command writes no request.
 | `Unchecked` | The layout plan has `rows`, `abutment` or a `device_groups[].orientation`, which the checker does not verify and the request would drop. |
 | `KeepOuts` | The problem has `keep_outs` and the setup has `routing`: the router of `klt gen-compose` never sees a keep-out, so a route could cross one. Without `routing` no metal is drawn, and the keep-outs hold as checked. |
 | `RoutingPairs` | The problem's `routing.pairs` is not empty: `klt gen-compose` routes each net on its own and mirrors nothing. |
-| `DatabaseUnit` | A response's `dbu_um` is not the problem's `dbu_nm`, so no coordinate of that block converts exactly to `klt` units. |
+| `RoutingConstraints` | The problem declares a two-layer `routing` model and the setup requests metal. `klt gen-compose` cannot honor that model's layers, widths, spacings, via, grid, obstructions and pin layers. Omit setup `routing` to validate connectivity without drawing metal. |
+| `DatabaseUnit` | A placement origin cannot be represented on its block's generator grid. |
 | `Footprint` | A block's `bbox` in the problem differs from its response's `bbox_um`, or a pin has no port of its name at its position. The placement was then computed on geometry `klt` will not draw. |
 | `Variant` | A response names another `pdk.variant` than the setup. |
 | `UnknownPort` | A `pins[]` label names a port its block's response does not have. |
 | `LabelOnNet` | A `pins[]` label lands on a port a routed net already connects, which `klt` rejects. |
-| `Report` | A response is not JSON, is not `schema_version` 1, has no `pdk` or a `dbu_um` of 0 or less, or has a coordinate off its own grid. The path is inside the response. |
-| `Input` | A document is malformed, or the setup disagrees with the problem: a block missing or entered twice, a rigid block given `variants` or a variant-bearing one given `generator_report`, a shape without a response, an empty name, a `width_um` of 0 or less, or a label on an unknown block or twice on one port. Located as for the other documents. |
+| `Report` | A response is malformed, lacks a non-empty `generator`, `cell_name` or `gds_path`, has an invalid port name, or has a coordinate off its own grid. The path is inside the response. |
+| `Input` | A document is malformed, there are no blocks to compose, or the setup disagrees with the problem. This includes a missing or duplicate block, a wrong response shape, an invalid option, a duplicate net name, an unknown label block or a port labelled twice. |
 
 ## What is read back
 
@@ -450,9 +459,11 @@ scripts/klt-emit.py update     # the same, rewriting results/
 scripts/klt-emit.py selftest   # needs the binary, but neither klt nor a PDK; run in CI
 ```
 
-The script generates each block's response under `gen/`, where
+The script saves each block's response under `gen/`, where
 [`compose-setup.json`](../fixtures/placed-ota/compose-setup.json) names it,
-because a response carries its `gds_path` and is not committed. It exits with
+with an absolute path to the generated stream. It records the composed
+report's source paths relative to the work directory so the results can be
+compared across runs. It exits with
 2 before generating anything when the `klt` it runs is not the pinned build,
 and with 2 when `place` finds no placement or `emit` refuses; with 3 when
 `klt` leaves a net unrouted, reports a violation, or composes a block

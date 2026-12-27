@@ -314,18 +314,107 @@ fn routed_net_pairs_are_refused() {
 }
 
 #[test]
-fn a_report_on_another_database_unit_is_refused() {
+fn two_layer_routing_constraints_are_refused_while_metal_is_drawn() {
     let scratch = Scratch::new();
-    let (problem, plan, placement) = five_transistor(&scratch);
+    let (mut problem, plan, placement) = five_transistor(&scratch);
+    problem["routing"] = json!({
+        "layers": [
+            {"id": "lower", "width": 1000, "spacing": 2000, "sheet_resistance": 1},
+            {"id": "upper", "width": 1000, "spacing": 2000, "sheet_resistance": 1}
+        ],
+        "via": {"size": 500, "resistance": 1},
+        "grid": {"pitch": 3000, "x": 0, "y": 0},
+        "pairs": []
+    });
+    for block in problem["blocks"].as_array_mut().unwrap() {
+        block["obstructs"] = json!(["upper"]);
+        for pin in block["pins"].as_array_mut().unwrap() {
+            pin["layer"] = json!("lower");
+        }
+    }
+    let mut setup = committed_setup();
+    let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
+    assert_eq!(error, EmitError::RoutingConstraints);
+    assert!(error.to_string().contains("routing.layers"));
+    setup.as_object_mut().unwrap().remove("routing");
+    assert!(run(&scratch, &problem, &plan, &placement, &setup)
+        .unwrap()
+        .routing
+        .is_none());
+}
+
+#[test]
+fn an_exact_conversion_between_problem_and_report_grids_preserves_the_request() {
+    let scratch = Scratch::new();
+    let (mut problem, plan, mut placement) = five_transistor(&scratch);
     let setup = committed_setup();
-    let mut other = report(&problem["blocks"][0]);
-    other["dbu_um"] = json!(0.005);
-    scratch.write("gen/m1.json", &other.to_string());
+    let expected = run(&scratch, &problem, &plan, &placement, &setup).unwrap();
+
+    let rescale = |value: &mut Json| {
+        let nm = value.as_i64().unwrap();
+        assert_eq!(nm % 5, 0);
+        *value = json!(nm / 5);
+    };
+    problem["dbu_nm"] = json!(5);
+    rescale(&mut problem["min_spacing"]);
+    rescale(&mut problem["spacings"][0]["min"]);
+    for block in problem["blocks"].as_array_mut().unwrap() {
+        for edge in block["bbox"].as_object_mut().unwrap().values_mut() {
+            rescale(edge);
+        }
+        for pin in block["pins"].as_array_mut().unwrap() {
+            rescale(&mut pin["x"]);
+            rescale(&mut pin["y"]);
+        }
+    }
+    placement.dbu_nm = 5;
+    for block in &mut placement.blocks {
+        assert_eq!((block.x % 5, block.y % 5), (0, 0));
+        block.x /= 5;
+        block.y /= 5;
+    }
+    for axis in &mut placement.axes {
+        assert_eq!(axis.twice_position % 5, 0);
+        axis.twice_position /= 5;
+    }
+    assert_eq!(
+        run(&scratch, &problem, &plan, &placement, &setup).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn an_origin_off_the_generator_grid_is_refused() {
+    let scratch = Scratch::new();
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [{"id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "pins": []}]
+    });
+    let plan = json!({"device_groups": [{"id": "a"}]});
+    let mut response = report(&problem["blocks"][0]);
+    response["dbu_um"] = json!(0.005);
+    scratch.write("gen/a.json", &response.to_string());
+    let setup = json!({
+        "schema": "analog-pcell.compose_setup/1", "pdk": {"variant": "sky130A"},
+        "blocks": [{"id": "a", "generator_report": "gen/a.json"}],
+        "options": {"cell_name": "top", "output": "top.gds"}
+    });
+    let mut placement = Placement::from_json(
+        r#"{"schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": -5, "y": 10}]}"#,
+    )
+    .unwrap();
+    let request = run(&scratch, &problem, &plan, &placement, &setup).unwrap();
+    assert_eq!(origin(&request, "a", 0.005), (-1, 2));
+
+    placement.blocks[0].y = 11;
     let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
     assert_eq!(
         error,
         EmitError::DatabaseUnit {
-            block: "m1".into(),
+            block: "a".into(),
+            axis: "y",
+            coordinate: 11,
             report_dbu_um: 0.005,
             problem_dbu_nm: 1
         }
@@ -418,6 +507,15 @@ fn a_report_this_crate_does_not_read_is_refused_by_path() {
         response[field] = value;
         refuse("m5", &response, path);
     }
+    for field in ["generator", "cell_name", "gds_path"] {
+        let mut response = report(&problem["blocks"][0]);
+        response.as_object_mut().unwrap().remove(field);
+        refuse("m1", &response, field);
+        for invalid in [json!(""), json!(123)] {
+            response[field] = invalid;
+            refuse("m1", &response, field);
+        }
+    }
     let mut off_grid = report(&problem["blocks"][0]);
     off_grid["bbox_um"]["x0"] = json!(-0.1245);
     refuse("m1", &off_grid, "bbox_um.x0");
@@ -444,6 +542,28 @@ fn a_report_this_crate_does_not_read_is_refused_by_path() {
     assert_eq!(e.document, Document::ComposeSetup);
     assert_eq!(e.path, "blocks[0].generator_report");
     assert!(e.message.contains("gen/m1.json"), "{}", e.message);
+}
+
+#[test]
+fn a_port_used_only_by_a_label_is_checked_against_the_generator_grid() {
+    let scratch = Scratch::new();
+    let (mut problem, plan, placement) = five_transistor(&scratch);
+    let mut response = report(&problem["blocks"][0]);
+    problem["blocks"][0]["pins"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin["name"] != "U0_G");
+    let setup = committed_setup();
+    assert!(run(&scratch, &problem, &plan, &placement, &setup).is_ok());
+
+    response["ports"][2]["x_um"] = json!(0.5455);
+    scratch.write("gen/m1.json", &response.to_string());
+    let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
+    assert!(
+        matches!(&error, EmitError::Report { block, path, .. }
+        if block == "m1" && path == "ports[2].x_um"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -491,6 +611,52 @@ fn a_label_naming_no_port_or_a_routed_port_is_refused() {
             block: "m1".into(),
             port: "U0_D".into()
         }
+    );
+}
+
+#[test]
+fn labels_cannot_share_a_net_name_with_each_other_or_with_problem_nets() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement) = five_transistor(&scratch);
+    for name in ["VINP", "VDD"] {
+        let mut setup = committed_setup();
+        setup["pins"][1]["net"] = json!(name);
+        let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
+        let EmitError::Input(error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(error.document, Document::ComposeSetup);
+        assert_eq!(error.path, "pins[1].net");
+        assert_eq!(error.message, format!("duplicate \"{name}\""));
+    }
+}
+
+#[test]
+fn an_empty_checked_placement_cannot_be_composed() {
+    let scratch = Scratch::new();
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json", "blocks": []
+    });
+    let plan = json!({"device_groups": []});
+    let placement = Placement::from_json(
+        r#"{"schema": "analog-pcell.placement/1", "dbu_nm": 1, "blocks": []}"#,
+    )
+    .unwrap();
+    let (checked_problem, checked_plan) = typed(&problem, &plan);
+    assert!(
+        analog_pcell::check(&checked_problem, &checked_plan, &placement)
+            .unwrap()
+            .satisfied
+    );
+    let setup = json!({
+        "schema": "analog-pcell.compose_setup/1", "pdk": {"variant": "sky130A"},
+        "blocks": [], "options": {"cell_name": "top", "output": "top.gds"}
+    });
+    let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
+    assert!(
+        matches!(&error, EmitError::Input(e)
+        if e.document == Document::ComposeSetup && e.path == "blocks"),
+        "{error:?}"
     );
 }
 
@@ -628,7 +794,10 @@ fn a_variant_bearing_block_takes_the_response_of_its_selected_shape() {
     });
     let request = run(&scratch, &problem, &plan, &placement, &setup).unwrap();
     assert_eq!(request.blocks[0].generator_report["cell_name"], "a_wide");
-    assert_eq!(request.blocks[0].generator_report["gds_path"], "a_wide.gds");
+    assert_eq!(
+        request.blocks[0].generator_report["gds_path"],
+        scratch.path().join("gen/a_wide.gds").to_str().unwrap()
+    );
     assert_eq!(origin(&request, "b", 0.001), (0, 20000));
 
     let mut missing = setup.clone();
@@ -669,8 +838,12 @@ fn command(
     scratch.write("problem.json", &problem.to_string());
     scratch.write("placement.json", &placement_json(placement));
     scratch.write("compose-setup.json", &setup.to_string());
-    let output = scratch.path().join("compose-request.json");
+    let output = scratch.path().join("build/compose-request.json");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    let emit_cwd = scratch.path().join("emit-cwd");
+    std::fs::create_dir_all(&emit_cwd).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_analog-pcell"))
+        .current_dir(emit_cwd)
         .arg("emit")
         .arg("--problem")
         .arg(scratch.path().join("problem.json"))
@@ -737,12 +910,43 @@ fn the_command_writes_a_request_or_nothing() {
 }
 
 #[test]
+fn each_inlined_stream_resolves_from_an_unrelated_consumer_directory() {
+    let scratch = Scratch::new();
+    let (problem, _, placement) = five_transistor(&scratch);
+    scratch.write("gen/m1.gds", "stream beside report m1");
+    scratch.write("streams/m2.gds", "stream at absolute path for m2");
+    let absolute = scratch.path().join("streams/m2.gds");
+    let mut response = json_of(&scratch.path().join("gen/m2.json"));
+    response["gds_path"] = json!(absolute);
+    scratch.write("gen/m2.json", &response.to_string());
+    let (done, output) = command(&scratch, &problem, &placement, &committed_setup());
+    assert_eq!(done.status.code(), Some(0), "{done:?}");
+    let request = json_of(&output);
+
+    let consumer = scratch.path().join("compose-cwd");
+    scratch.write("compose-cwd/m1.gds", "another stream with the same name");
+    let read_stream = |index: usize| {
+        let path = Path::new(
+            request["blocks"][index]["generator_report"]["gds_path"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(path.is_absolute());
+        read(&consumer.join(path))
+    };
+    assert_eq!(read_stream(0), "stream beside report m1");
+    assert_eq!(read_stream(1), "stream at absolute path for m2");
+}
+
+#[test]
 fn a_typed_error_names_what_it_refused() {
     let show = |error: EmitError| error.to_string();
     assert!(show(EmitError::KeepOuts(vec!["core".into()])).contains("core"));
     assert!(show(EmitError::Unchecked(vec!["layout_plan.rows"])).contains("layout_plan.rows"));
     assert!(show(EmitError::DatabaseUnit {
         block: "m1".into(),
+        axis: "x",
+        coordinate: 3,
         report_dbu_um: 0.005,
         problem_dbu_nm: 1
     })

@@ -63,6 +63,7 @@
 //! # let dir = std::env::temp_dir().join(format!("analog-pcell-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&dir).unwrap();
 //! # std::fs::write(dir.join("m1.json"), r#"{"schema_version": 1, "dbu_um": 0.001,
+//! #     "generator": "mos_array", "cell_name": "m1", "gds_path": "m1.gds",
 //! #     "pdk": {"variant": "sky130A"}, "bbox_um": {"x0": 0.0, "y0": 0.0, "x1": 0.01, "y1": 0.01},
 //! #     "ports": [{"name": "a", "x_um": 0.0, "y_um": 0.005}, {"name": "b", "x_um": 0.01, "y_um": 0.005}]}"#).unwrap();
 //! let plan = LayoutPlan::from_json(r#"{"device_groups": [{"id": "m1"}, {"id": "m2"}]}"#)?;
