@@ -63,7 +63,10 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - run: cargo build -p analog-pcell
       - run: python3 scripts/klt-case.py selftest
+      - run: python3 scripts/klt-emit.py selftest
 
   licence:
     name: licence gate

@@ -3,9 +3,10 @@
 //! This crate currently holds the placement problem and placement documents,
 //! the checker that judges one against the other, a symmetry-aware placer that
 //! searches for a placement, a matched-net router with the checker that
-//! judges its routes, and a generator of unit-cell patterns for ratioed
-//! devices with the measurements that rank them. The documents and every
-//! measurement are defined in `docs/formats.md` in the repository.
+//! judges its routes, a generator of unit-cell patterns for ratioed devices
+//! with the measurements that rank them, and the writer of a `klt gen-compose`
+//! request from a checked placement. The documents and every measurement are
+//! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.
 //!
 //! ```
 //! # use analog_pcell::{check, LayoutPlan, Placement, Problem};
@@ -38,7 +39,58 @@
 //! # Ok::<(), analog_pcell::InputError>(())
 //! ```
 
+//! Two devices of two units each cross-couple in a square array, with every
+//! centroid exactly at the centre:
+//!
+//! ```
+//! # use analog_pcell::{pattern, PatternOptions, PatternRequest, Search};
+//! let request = PatternRequest::from_json(
+//!     r#"{"schema": "analog-pcell.pattern_request/1",
+//!         "devices": [{"id": "a", "units": 2}, {"id": "b", "units": 2}],
+//!         "rows": {"min": 2, "max": 2}}"#,
+//! )?;
+//! let report = pattern(&request, &PatternOptions { search: Search::Auto })?;
+//! assert_eq!(report.pattern.matrix, ["AB", "BA"]);
+//! assert_eq!(report.measurements.offset.numerator, 0);
+//! # Ok::<(), analog_pcell::InputError>(())
+//! ```
+//!
+//! A checked placement becomes a `klt gen-compose` request, whose origins are
+//! the placement's in micrometres:
+//!
+//! ```
+//! # use analog_pcell::{emit, ComposeSetup, LayoutPlan, Placement, Problem};
+//! # let dir = std::env::temp_dir().join(format!("analog-pcell-doc-{}", std::process::id()));
+//! # std::fs::create_dir_all(&dir).unwrap();
+//! # std::fs::write(dir.join("m1.json"), r#"{"schema_version": 1, "dbu_um": 0.001,
+//! #     "generator": "mos_array", "cell_name": "m1", "gds_path": "m1.gds",
+//! #     "pdk": {"variant": "sky130A"}, "bbox_um": {"x0": 0.0, "y0": 0.0, "x1": 0.01, "y1": 0.01},
+//! #     "ports": [{"name": "a", "x_um": 0.0, "y_um": 0.005}, {"name": "b", "x_um": 0.01, "y_um": 0.005}]}"#).unwrap();
+//! let plan = LayoutPlan::from_json(r#"{"device_groups": [{"id": "m1"}, {"id": "m2"}]}"#)?;
+//! let problem = Problem::from_json(
+//!     r#"{"schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+//!         "blocks": [{"id": "m1", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "pins": [
+//!             {"name": "a", "x": 0, "y": 5}, {"name": "b", "x": 10, "y": 5}]},
+//!           {"id": "m2", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}}],
+//!         "nets": [{"name": "n", "pins": [{"block": "m1", "pin": "a"}, {"block": "m1", "pin": "b"}]}]}"#,
+//! )?;
+//! let placement = Placement::from_json(
+//!     r#"{"schema": "analog-pcell.placement/1", "dbu_nm": 1,
+//!         "blocks": [{"id": "m1", "x": 1000, "y": 0}, {"id": "m2", "x": 0, "y": 1000}]}"#,
+//! )?;
+//! let setup = ComposeSetup::from_json(
+//!     r#"{"schema": "analog-pcell.compose_setup/1", "pdk": {"variant": "sky130A"},
+//!         "blocks": [{"id": "m1", "generator_report": "m1.json"}, {"id": "m2", "generator_report": "m1.json"}],
+//!         "options": {"cell_name": "top", "output": "top.gds"}}"#,
+//! )?;
+//! let request = emit(&problem, &plan, &placement, &setup, &dir)?;
+//! assert_eq!(request.placement.origins_um["m1"].x, 1.0);
+//! # std::fs::remove_dir_all(&dir).unwrap();
+//! # Ok::<(), analog_pcell::EmitError>(())
+//! ```
+
 mod check;
+mod emit;
 mod error;
 mod geometry;
 mod model;
@@ -51,6 +103,11 @@ mod validate;
 
 pub use check::{
     check, Kind, Quantity, Relation, Report, Value, Violation, MAX_VIOLATIONS, REPORT_SCHEMA,
+};
+pub use emit::{
+    emit, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection, EmitError,
+    ExplicitPlacement, Label, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions, SetupBlock,
+    SetupVariant, UmPoint, COMPOSE_REQUEST_SCHEMA, COMPOSE_SETUP_SCHEMA, GEN_REPORT_SCHEMA_VERSION,
 };
 pub use error::{Document, InputError};
 pub use model::{
