@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use analog_pcell::{
-    check, pattern, place, route, Document, InputError, LayoutPlan, Options, PatternOptions,
-    PatternReport, PatternRequest, PlaceReport, Placement, Problem, Report, RouteOutcome,
-    RouteReport, Search, Status,
+    check, pattern, place, route, ComposeSetup, Document, EmitError, InputError, LayoutPlan,
+    Options, PatternOptions, PatternReport, PatternRequest, PlaceReport, Placement, Problem,
+    Report, RouteOutcome, RouteReport, Search, Status,
 };
 use serde::Serialize;
 
@@ -21,6 +21,7 @@ const USAGE: &str = "usage: analog-pcell check --problem <file> --placement <fil
        analog-pcell place --problem <file> [--seed <n>] [--moves <n>]
        analog-pcell route --problem <file> --placement <file>
        analog-pcell pattern --request <file>
+       analog-pcell emit --problem <file> --placement <file> --setup <file> --output <file>
 
 check prints a JSON report of the constraints the placement breaks.
 place prints a JSON report of a placement it searched for, with the area,
@@ -32,10 +33,12 @@ pattern prints a JSON report of the unit-cell pattern it made for the
 ratioed devices of the request: the array, the search that filled it, and
 for every device and pair the centroid offset, dispersion and residuals
 under unit linear and quadratic gradients.
+emit writes a klt gen-compose request, with explicit origins in micrometres,
+for a placement the checker accepts, to the output file.
 The layout plan is read from the path the problem names, relative to it.
 Exit status: 0 satisfied, placed, routed without a defect or a pattern,
-1 violations, no placement, no route or a defect, 2 the inputs could not
-be used.";
+or a request written, 1 violations, no placement, no route, a defect or a
+placement emit refuses, 2 the inputs could not be used.";
 
 fn read(document: Document, path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
@@ -84,6 +87,34 @@ fn run_pattern(request_path: &Path) -> Result<PatternReport, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Writes the request to `output`; `false` when the placement breaks a
+/// constraint, whose report is then printed instead.
+fn run_emit(
+    problem_path: &Path,
+    placement_path: &Path,
+    setup_path: &Path,
+    output: &Path,
+) -> Result<bool, String> {
+    let (problem, plan) = load(problem_path)?;
+    let placement = Placement::from_json(&read(Document::Placement, placement_path)?)
+        .map_err(|e| e.to_string())?;
+    let setup = ComposeSetup::from_json(&read(Document::ComposeSetup, setup_path)?)
+        .map_err(|e| e.to_string())?;
+    let base = setup_path.parent().unwrap_or(Path::new(""));
+    let request = match analog_pcell::emit(&problem, &plan, &placement, &setup, base) {
+        Ok(request) => request,
+        Err(EmitError::Violations(report)) => {
+            emit(&report)?;
+            return Ok(false);
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let json = serde_json::to_string_pretty(&request).map_err(|e| e.to_string())?;
+    std::fs::write(output, format!("{json}\n"))
+        .map_err(|e| format!("{}: cannot write: {e}", output.display()))?;
+    Ok(true)
+}
+
 fn emit<T: Serialize>(value: &T) -> Result<(), String> {
     let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| e.to_string())
@@ -111,6 +142,12 @@ enum Command {
     Pattern {
         request: PathBuf,
     },
+    Emit {
+        problem: PathBuf,
+        placement: PathBuf,
+        setup: PathBuf,
+        output: PathBuf,
+    },
 }
 
 /// Pairs each argument with the next as a flag and its value.
@@ -136,6 +173,7 @@ fn arguments(args: &[OsString]) -> Option<Command> {
         "check" | "route" => &["--problem", "--placement"],
         "place" => &["--problem", "--seed", "--moves"],
         "pattern" => &["--request"],
+        "emit" => &["--problem", "--placement", "--setup", "--output"],
         _ => return None,
     };
     if flags.iter().any(|(f, _)| !known.contains(f)) {
@@ -154,6 +192,12 @@ fn arguments(args: &[OsString]) -> Option<Command> {
         }),
         "pattern" => Some(Command::Pattern {
             request: path("--request")?,
+        }),
+        "emit" => Some(Command::Emit {
+            problem: path("--problem")?,
+            placement: path("--placement")?,
+            setup: path("--setup")?,
+            output: path("--output")?,
         }),
         "place" => Some(Command::Place {
             problem: path("--problem")?,
@@ -190,6 +234,12 @@ fn main() -> ExitCode {
         Some(Command::Pattern { request }) => {
             run_pattern(&request).and_then(|report| emit(&report).map(|()| true))
         }
+        Some(Command::Emit {
+            problem,
+            placement,
+            setup,
+            output,
+        }) => run_emit(&problem, &placement, &setup, &output),
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

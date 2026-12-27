@@ -7,22 +7,32 @@ to a `klayout-tools` **layout plan** for the matching intent.
 symmetry axes, and judges the routes.
 `analog-pcell pattern` makes a unit-cell **pattern** for ratioed devices from a
 **pattern request**, and measures it.
+`analog-pcell emit` writes a `klt gen-compose` request for a placement the
+checker accepts.
 
 ```sh
 analog-pcell check --problem problem.json --placement placement.json
 analog-pcell place --problem problem.json --seed 7 --moves 20000
 analog-pcell route --problem problem.json --placement placement.json
 analog-pcell pattern --request request.json
+analog-pcell emit --problem problem.json --placement placement.json --setup compose-setup.json --output compose-request.json
 ```
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. `pattern`: a pattern was returned. The report is on standard output. |
-| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. `pattern` never exits with 1. |
+| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. `pattern`: a pattern was returned. `emit`: the request was written. The report is on standard output. |
+| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. `emit`: the placement breaks a constraint; the checker's report is on standard output and no request is written. `pattern` never exits with 1. |
 | 2 | The inputs could not be used. The error is on standard error. |
 
 Complete examples are in
 [`analog-pcell/tests/fixtures/`](../analog-pcell/tests/fixtures).
+
+`emit` reads a fourth document, the **compose setup**, which carries what
+`klt gen-compose` needs and the problem, its plan and the placement do not:
+each block's `klt gen` response, the PDK variant, the routing plane, the
+one-pin nets to label and the output cell. Its fields, the request it gives
+and every input `emit` refuses are in
+[`docs/klt-contract.md`](klt-contract.md).
 
 ## Conventions
 

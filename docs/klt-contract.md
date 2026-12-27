@@ -150,6 +150,77 @@ What the planner has to allow for:
   error, `2` a usage error, `3` some net left unrouted. Gate on
   `unrouted_nets[]` ([gen-compose.md, Exit codes and errors][compose-exits]).
 
+## The compose setup document (`analog-pcell.compose_setup/1`)
+
+`analog-pcell emit` writes the request from four documents: the problem, the
+layout plan it names, a placement and a compose setup. The first three are the
+planner's own and hold none of what the request needs beyond the placement, so
+the setup carries it. Its paths are relative to the setup file. Unknown fields
+are errors, located by JSON path as for the problem.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema` | yes | `"analog-pcell.compose_setup/1"` |
+| `pdk.variant` | yes | The variant every response was generated against, as `klt pdk find --pdk` takes it. |
+| `pdk.root` | no | An install root. Absent, `klt` resolves the variant. |
+| `blocks[]` | yes | One entry per block of the problem. |
+| `blocks[].id` | yes | A block of the problem. |
+| `blocks[].generator_report` | for a rigid block | Path of the block's `klt gen` response, relative to the setup file. |
+| `blocks[].variants[]` | for a variant-bearing block | `{variant_id, generator_report}`: one response per shape the block offers, so whichever the placement selects is at hand. |
+| `routing` | no | `{layer_role, width_um}`: the plane and width of every net. Absent, no metal is drawn: `klt` validates the nets and reports each one `unrouted`. |
+| `pins[]` | no | `{net, block, port}`: a net of one pin, labelled where it is. |
+| `options.cell_name`, `options.output` | yes | The composed cell and its stream. |
+
+`emit` runs the checker on the placement first. A placement that breaks a
+constraint is refused with the checker's report on standard output (exit
+status 1, nothing written). One that passes gives the request, field by field:
+
+| Request field | From |
+| --- | --- |
+| `schema` | `"klt.gen_compose.request/1"`. |
+| `pdk` | The setup's `pdk`. |
+| `blocks[]` | Every block of the problem, in the problem's order, with its response inline and the placement's `orientation`. The response is the one for the shape the placement selects. |
+| `placement.strategy`, `.order` | `"explicit"`, and every block id in the problem's order. |
+| `placement.origins_um` | Each block's `(x, y)` from the placement, in micrometres. Never `target_bbox_um`, which would move a block whose `bbox_um` does not start at `0`. |
+| `connectivity[]` | The problem's `nets[]`, in document order, each pin naming the `port` of its name. The order is the order `klt` routes in, and every route is an obstacle for the next net. |
+| `pins[]` | The setup's `pins[]`. |
+| `routing` | The setup's `routing`. |
+| `options.check_placement` | `true`: the checker has passed, so `klt` refuses an overlap rather than composing one. |
+| `options.cell_name`, `options.output` | The setup's. |
+
+Not written: `blocks[].abuts`, since the planner declares no abutment;
+`waypoints_um` and `legs[]`, since the planner's own routes are not handed to
+`klt` yet; and the per-net `layer_role` and `width_um`.
+
+### Units in both directions
+
+The problem's database unit must be the generator's: a response's `dbu_um`
+times 1000 is the problem's `dbu_nm`, or the block is refused. The origins are
+then exact by construction, and `klt` recovers each placement coordinate as
+`round(origin_um / dbu_um)`. The other direction, reading a response's
+`bbox_um` and `ports[]` to hold them against the problem, is `round(um /
+dbu_um)` and accepts a quotient within 1e-12 of an integer, relative to its
+magnitude and absolutely below 1; anything further from the grid is an error.
+
+### What `emit` refuses
+
+Each is a typed error, `EmitError`, naming the block, net or field, and the
+command writes no request.
+
+| Error | When |
+| --- | --- |
+| `Violations` | The checker finds a constraint broken. The report is carried. |
+| `Unchecked` | The layout plan has `rows`, `abutment` or a `device_groups[].orientation`, which the checker does not verify and the request would drop. |
+| `KeepOuts` | The problem has `keep_outs` and the setup has `routing`: the router of `klt gen-compose` never sees a keep-out, so a route could cross one. Without `routing` no metal is drawn, and the keep-outs hold as checked. |
+| `RoutingPairs` | The problem's `routing.pairs` is not empty: `klt gen-compose` routes each net on its own and mirrors nothing. |
+| `DatabaseUnit` | A response's `dbu_um` is not the problem's `dbu_nm`, so no coordinate of that block converts exactly to `klt` units. |
+| `Footprint` | A block's `bbox` in the problem differs from its response's `bbox_um`, or a pin has no port of its name at its position. The placement was then computed on geometry `klt` will not draw. |
+| `Variant` | A response names another `pdk.variant` than the setup. |
+| `UnknownPort` | A `pins[]` label names a port its block's response does not have. |
+| `LabelOnNet` | A `pins[]` label lands on a port a routed net already connects, which `klt` rejects. |
+| `Report` | A response is not JSON, is not `schema_version` 1, has no `pdk` or a `dbu_um` of 0 or less, or has a coordinate off its own grid. The path is inside the response. |
+| `Input` | A document is malformed, or the setup disagrees with the problem: a block missing or entered twice, a rigid block given `variants` or a variant-bearing one given `generator_report`, a shape without a response, an empty name, a `width_um` of 0 or less, or a label on an unknown block or twice on one port. Located as for the other documents. |
+
 ## What is read back
 
 | Report | Fields read | Source |
@@ -301,6 +372,94 @@ The committed files:
 name the block. It changes one value of every other kind of field as well, and
 it checks that the version guard refuses a development build, another release,
 another commit and another KLayout version.
+
+## The solver-placed five-transistor OTA case
+
+The circuit above with every device its own block, so that `place` has a pair
+of one size to mirror: `mos_array` draws `m1` to `m5` as one unit each, with
+W = 1.0 µm and L = 0.15 µm. Nothing in the case is placed by hand. It is under
+[`fixtures/placed-ota/`](../fixtures/placed-ota/).
+
+### Blocks
+
+| Block | Generator | Parameters | `bbox_um` | Ports |
+| --- | --- | --- | --- | --- |
+| `m1`, `m2`, `m5` | `mos_array` | one unit, no dummies, NFET, contacted gate | (-0.125, -0.15) to (1.215, 1.97) | `U0_S`, `U0_D`, `U0_G` |
+| `m3`, `m4` | `mos_array` | one unit, no dummies, PFET, contacted gate | (-0.15, -0.15) to (1.24, 2.27) | `U0_S`, `U0_D`, `U0_G` |
+
+The requests are in [`blocks.json`](../fixtures/placed-ota/blocks.json). The
+gates are contacted because `m3`'s and `m4`'s are on the routed net `N1`:
+without `gate_contact`, `U0_G` is bare poly and `klt gen-compose` refuses to
+route to it. A contacted gate moves `U0_G` onto the local-interconnect layer
+and grows the unit by 0.4 µm.
+
+### Problem
+
+[`problem.json`](../fixtures/placed-ota/problem.json) takes each `bbox` from
+`bbox_um` and each `pins` from `ports[]`, in database units. `m1` and `m2`
+mirror about the horizontal axis `diff`, with `m5` centred on it, so the
+sources of the pair face the same way and `TAIL` joins them in a line. `m3`
+and `m4` mirror about the vertical axis `load`. `min_spacing` is 0.5 µm, and
+the PMOS pair has 1.3 µm between them: each carries its own well, and the
+PDK's `nwell.2a` keeps distinct wells 1.27 µm apart, which `klt drc` reports
+as `nwell.space.1` when they are closer. The nets are in the order `VOUT`,
+`VDD`, `N1`, `TAIL`, which is the order `klt gen-compose` routes them in.
+`VDD` and `VOUT` need the higher planes that `klt` climbs to when `metal` is
+refused; routed after `N1`, their via landing pads land on its routes.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update` with the pinned build, from the
+placement `place --seed 7 --moves 20000` finds (`moves_used` 2516, area
+33 292 800 and wirelength 20 165 database units). The same placement is found
+for every seed tried.
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (1.965, 0.15) | `none` |
+| `m2` | (1.965, 5.09) | `mirror_y` |
+| `m3` | (0.15, 5.89) | `none` |
+| `m4` | (3.93, 5.89) | `mirror_x` |
+| `m5` | (0.125, 1.71) | `none` |
+
+| Stage | Result |
+| --- | --- |
+| `klt gen` | Five blocks, no `warnings`. |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets routed: `VOUT` 2.005 µm, `VDD` 3.36 µm, `N1` 19.145 µm, `TAIL` 6.28 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (0, 0) to (4.08, 8.16) µm. Every `blocks[].bbox_um` equals the placement's placed box, in database units. |
+| `klt drc` | Exit 0. `status: clean`, 0 violations. 98 rules checked, 56 inapplicable, none unchecked or unknown. |
+
+`klt lvs` is not run on this case yet.
+
+### What the case does not show
+
+- **The routes are `klt`'s, not the planner's.** `klt gen-compose` routes each
+  leg as an exit stub, one corner and an entry stub, and climbs to a higher
+  plane when that is refused. `N1` is 19 µm long because of it.
+- **The placement is not chosen for routability.** The axes and the net order
+  were found by trying. With a vertical axis for the input pair, or with `N1`
+  routed first, `klt` leaves nets unrouted; the placer minimises area and
+  wirelength and knows nothing of the router.
+- **Bodies, pins and the rule set**: as for the first case.
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check      # place, emit, run klt, and compare with the committed results
+scripts/klt-emit.py update     # the same, rewriting results/
+scripts/klt-emit.py selftest   # needs the binary, but neither klt nor a PDK; run in CI
+```
+
+The script generates each block's response under `gen/`, where
+[`compose-setup.json`](../fixtures/placed-ota/compose-setup.json) names it,
+because a response carries its `gds_path` and is not committed. It exits with
+2 before generating anything when the `klt` it runs is not the pinned build,
+and with 2 when `place` finds no placement or `emit` refuses; with 3 when
+`klt` leaves a net unrouted, reports a violation, or composes a block
+somewhere other than the placement put it; and with 1 when a stage passed but
+a regenerated result differs from the committed one. `selftest` places the
+problem again and requires the committed `klt gen-compose` answer to put every
+block where the fresh placement does.
 
 [gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
 [gen-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#response

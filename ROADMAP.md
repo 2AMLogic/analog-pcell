@@ -9,8 +9,10 @@ the live queue is the issue tracker.
 ## Where it stands
 
 The constraint model and checker exist ([`docs/formats.md`](docs/formats.md)),
-with a first pattern generator, a first symmetry-aware placer and a first
-matched-net router. The licence gate, format, clippy and test jobs run in CI.
+with a first pattern generator, a first symmetry-aware placer, a first
+matched-net router, and a first emitter of `klt gen-compose` requests from a
+checked placement ([`docs/klt-contract.md`](docs/klt-contract.md)). The
+licence gate, format, clippy and test jobs run in CI.
 
 ## Now
 
@@ -23,7 +25,11 @@ matched-net router. The licence gate, format, clippy and test jobs run in CI.
 ## Later
 
 4. Matched-net router.
-5. `klayout-tools` plan emission and retargeting.
+5. `klayout-tools` plan emission and retargeting. A first `emit` writes the
+   request from a placement the checker accepts, and
+   [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose` and
+   `klt drc` on it for one `sky130` case. Left: `klt lvs` on the placed case,
+   the planner's own routes handed to `klt`, and the other two processes.
 
 ## Not planned
 

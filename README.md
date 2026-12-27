@@ -2,15 +2,16 @@
 
 A from-scratch, MIT-licensed Rust library and CLI that turns an analog netlist and its matching constraints into a placement and routing plan: symmetry, common-centroid and proximity groups solved against a PDK's spacing rules.
 
-**Status: early.** Steps 1 to 4 of the plan below exist in first forms: the
+**Status: early.** Steps 1 to 5 of the plan below exist in first forms: the
 problem and placement documents and the checker; a generator of
 common-centroid and interdigitated unit-cell patterns that measures the
 centroid offset, dispersion and gradient residuals of every pattern exactly;
 a symmetry-aware placer over sequence pairs, which also selects among the
-shapes a block offers and searches small problems exactly; and a matched-net
+shapes a block offers and searches small problems exactly; a matched-net
 router that mirrors each declared net pair about its axis, reports each
 net's resistance and each pair's mismatch, and has its routes checked by
-code separate from the router.
+code separate from the router; and an emitter of `klt gen-compose` requests
+from a placement the checker accepts.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -26,6 +27,10 @@ cargo run -p analog-pcell -- pattern \
 cargo run -p analog-pcell -- route \
   --problem analog-pcell/tests/fixtures/route/problem.json \
   --placement analog-pcell/tests/fixtures/route/placement.json
+
+cargo run -p analog-pcell -- emit \
+  --problem fixtures/placed-ota/problem.json --placement placement.json \
+  --setup fixtures/placed-ota/compose-setup.json --output compose-request.json
 ```
 
 `check` prints a JSON report of each broken constraint and exits with status
@@ -42,7 +47,9 @@ wires each declared net pair about its symmetry axis as mirror images when
 the pins allow it, and otherwise routes the two nets apart and says so; it
 reports the length per layer, via count and resistance of every net, the
 resistance mismatch of every pair, and a separate checker's verdict on
-shorts, spacing and opens. The document formats, what each check measures,
+shorts, spacing and opens. `emit` writes a `klt gen-compose` request with
+explicit origins in micrometres for a placement the checker accepts, and
+refuses, naming it, anything the request cannot carry. The document formats, what each check measures,
 the placer's guarantees, the router's and what a pattern measures are in
 [`docs/formats.md`](docs/formats.md).
 
@@ -65,7 +72,9 @@ It does not draw devices, write design-rule decks or run DRC and LVS. Those stay
 The `klt` fields step 5 reads and writes are recorded in
 [`docs/klt-contract.md`](docs/klt-contract.md), with a runnable `sky130` case
 whose block footprints are committed under
-[`fixtures/`](fixtures/five-transistor-ota/).
+[`fixtures/`](fixtures/five-transistor-ota/), and a solver-placed case that
+[`scripts/klt-emit.py`](scripts/klt-emit.py) carries from `place` through
+`klt gen-compose` and `klt drc`.
 
 ## Correctness
 

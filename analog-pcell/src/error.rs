@@ -15,6 +15,10 @@ pub enum Document {
     PatternRequest,
     /// A pattern given to be measured.
     Pattern,
+    /// The compose setup document `emit` reads.
+    ComposeSetup,
+    /// A `klt gen` response a compose setup names.
+    GeneratorReport,
 }
 
 impl fmt::Display for Document {
@@ -26,6 +30,8 @@ impl fmt::Display for Document {
             Document::Routes => "routes",
             Document::PatternRequest => "pattern request",
             Document::Pattern => "pattern",
+            Document::ComposeSetup => "compose setup",
+            Document::GeneratorReport => "generator report",
         })
     }
 }
