@@ -4,7 +4,8 @@
 to a `klayout-tools` **layout plan** for the matching intent.
 `analog-pcell place` searches for a placement of the same problem.
 `analog-pcell route` wires the net pairs the problem declares about their
-symmetry axes, and judges the routes.
+symmetry axes (and, when the problem asks, every other net), and judges the
+routes.
 `analog-pcell compact` shrinks a legal placement and states what holds its
 width and height.
 `analog-pcell pattern` makes a unit-cell **pattern** for ratioed devices from a
@@ -91,8 +92,9 @@ and every input `emit` refuses are in
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
 | `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance, max_current_per_width}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square; `max_current_per_width` is optional, at least 1, the most current one database unit of width carries, in the nets' unit. Every layer needs it when any net has a `current`. A wire may run in either direction on either layer. |
 | `routing.via` | yes | `{size, resistance, max_current}`: the side of the via's square, at most each wire width; its resistance in milliohms; and `max_current`, optional and at least 1, the most current one via carries. Needed when any net has a `current`. |
-| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every net of a pair for its own width on each layer (Width and vias). |
+| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every routed net for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
+| `routing.route_unpaired` | no | `true` routes every net in no pair too, after the pairs, in `nets[]` order; the problem then has at most 256 nets. Default `false`: only the nets of the pairs are routed. |
 
 ## Placement document (`analog-pcell.placement/1`)
 
@@ -420,9 +422,11 @@ Routed wires are not compacted, and no channel is sized from them.
 ## Routing
 
 A problem with `routing` is routed by `analog-pcell route` over a two-layer
-grid. With no pair there is nothing to route and the report is empty. The
+grid. The routed nets are those of `routing.pairs` and, with
+`routing.route_unpaired`, every other net of `nets[]`. With no pair and the
+flag off there is nothing to route and the report is empty. The
 outline is the routing region, so it is required: a node exists wherever the
-widest wire any net of a pair draws fits inside it, and at most 262 144 nodes
+widest wire any routed net draws fits inside it, and at most 262 144 nodes
 per layer are allowed. Every pin on a net must be a node, and about every axis that has a pair the
 grid must map onto itself, so that node `i` has a mirror image that is a
 node; an axis on a half database unit needs a pitch and origin that allow
@@ -454,9 +458,9 @@ change. The limits come from the document; no process numbers are built in.
 
 A `current` without `routing` is an error, and so is a net with a `current`
 when a layer or the via has no limit, a width above 2^30, a via count above
-4096, and, for a net of a pair, a width that with its layer's `max(spacing,
+4096, and, for a routed net, a width that with its layer's `max(spacing,
 1)` exceeds the grid's `pitch`: each names the net's `current`, the last
-saying how much width the pitch holds. Only the nets of the pairs meet the
+saying how much width the pitch holds. Only the routed nets meet the
 grid; a hand-drawn route of another net is judged by the checker at any
 width. Each net sees the obstacles inflated by its own wire on each layer,
 and the via row lies within that wire's width, so wherever the wire goes,
@@ -476,6 +480,12 @@ both sides of the axis (`crosses_axis`) or `b`'s pins do not mirror `a`'s
 (`pins_differ`). An independently routed pair reserves its mirror images
 too, so a later pair that mirrors about the same axis is still valid; it
 may still find no room, and then it is routed apart as well.
+
+**Unpaired nets.** With `routing.route_unpaired`, the nets in no pair are
+routed after all the pairs, one at a time in `nets[]` order, over the whole
+grid, against the real obstacles and every earlier route. They cannot change
+a pair's route, so a mirrored pair stays mirrored. An earlier net never
+makes way for a later one.
 
 **The search.** Each net becomes a tree: its first pin starts it, and every
 other pin is joined by a path of least resistance from the tree so far. A
@@ -583,11 +593,11 @@ checker has judged it; what it carries and what it refuses is in
 
 | Status | Meaning | Other fields |
 | --- | --- | --- |
-| `routed` | Every pair was routed. | `routes`, `nets`, `pairs`, `check`, `not_routed`, `not_routed_count` |
+| `routed` | Every net of a pair, and with `route_unpaired` every net, was routed. | `routes`, `nets`, `pairs`, `check`, `not_routed`, `not_routed_count` |
 | `failed` | Nothing is routed. | `cause` |
 
-`routes` is a routes document with every net of every pair, in routing
-order. `nets` holds the same nets: `length` on each layer in layer order,
+`routes` is a routes document with every routed net, in routing order: the
+pairs' nets, then the unpaired ones. `nets` holds the same nets: `length` on each layer in layer order,
 the number of via squares `vias`, and `resistance_uohm`; when the net or its
 partner declares a `current`, also `width` on each layer in layer order, the
 widths chosen for the pair, and `vias_per_change`, the via squares at each
@@ -595,9 +605,9 @@ of its layer changes. `pairs` follows
 `routing.pairs`: `mirrored` says whether `b` is the exact mirror image of
 `a`; when it is false, `asymmetry` is one of `crosses_axis`, `pins_differ`
 and `no_symmetric_route` as described under Routing. `check` is the route
-checker's verdict on `routes`. `not_routed` names the nets in no pair, in
-document order, at most `max_not_routed` of them; `not_routed_count` counts
-all of them. The same problem and placement give the same bytes on every
+checker's verdict on `routes`. `not_routed` names the nets left unrouted,
+those in no pair, in document order, at most `max_not_routed` of them;
+`not_routed_count` counts all of them; with `route_unpaired` there are none. The same problem and placement give the same bytes on every
 platform.
 
 A problem without currents gives the report above, byte for byte. For a
@@ -844,6 +854,7 @@ arithmetic is used.
   and is safe. The limits come from the document: no process numbers are
   built in, no width step is assumed, and no electromigration limit is
   derived from the layer or the via.
-- **Only the nets of `routing.pairs` are routed**, and only about one axis
-  each. General signal and power routing, and extraction, belong to
-  `klayout-tools` and `pex`.
+- **Only the nets of `routing.pairs` are routed** unless
+  `routing.route_unpaired` is set, and a pair only about one axis. Unpaired
+  nets are routed one at a time with no rip-up or reordering. General signal
+  and power routing, and extraction, belong to `klayout-tools` and `pex`.
