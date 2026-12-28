@@ -246,6 +246,12 @@ json_object! {
         pub name: String,
         /// At least two; a pin is on at most one net.
         pub pins: Vec<NetPin>,
+        /// The whole current the net carries, in the user's integer unit.
+        /// It sizes every wire of the net; a pair is sized for the larger
+        /// of its two nets. Absent, the layers' own widths serve.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub current: Option<i64>,
     }
 }
 
@@ -256,12 +262,18 @@ json_object! {
     pub struct Layer {
         /// Unique among the routing layers.
         pub id: String,
-        /// Width of every wire on the layer.
+        /// Width of every wire on the layer, and the least width a net's
+        /// current may ask for.
         pub width: i64,
         /// Least gap between shapes of different nets on the layer.
         pub spacing: i64,
         /// Sheet resistance, in milliohms per square.
         pub sheet_resistance: i64,
+        /// Most current one database unit of width carries, in the nets'
+        /// unit. Needed by every layer when any net has a `current`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub max_current_per_width: Option<i64>,
     }
 }
 
@@ -274,6 +286,11 @@ json_object! {
         pub size: i64,
         /// Resistance of one via, in milliohms.
         pub resistance: i64,
+        /// Most current one via carries, in the nets' unit. Needed when
+        /// any net has a `current`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub max_current: Option<i64>,
     }
 }
 
@@ -447,6 +464,14 @@ json_object! {
     }
 }
 
+fn one() -> usize {
+    1
+}
+
+fn is_one(count: &usize) -> bool {
+    *count == 1
+}
+
 json_object! {
     /// A straight wire on one layer, from `(x0, y0)` to `(x1, y1)`.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -462,6 +487,27 @@ json_object! {
         pub x1: i64,
         /// End y.
         pub y1: i64,
+        /// Width of the wire about its line. Absent, the layer's `width`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub width: Option<i64>,
+    }
+}
+
+json_object! {
+    /// One layer change: `count` via squares side by side in a row along x,
+    /// centred on `(x, y)`, all carrying the net's current in parallel.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ViaChange {
+        /// x of the row's centre.
+        pub x: i64,
+        /// y of the row.
+        pub y: i64,
+        /// Via squares, 1 when absent.
+        #[serialize(skip_serializing_if = "is_one")]
+        #[serde(default = "one")]
+        pub count: usize,
     }
 }
 
@@ -472,12 +518,13 @@ json_object! {
     pub struct Route {
         /// A net of the problem.
         pub name: String,
-        /// Wires, each of the full width of its layer.
+        /// Wires, each of one width per layer, the layer's own unless the
+        /// net's current asks for more.
         #[serde(default)]
         pub segments: Vec<Segment>,
-        /// Centres of the vias between the two layers.
+        /// The layer changes between the two layers.
         #[serde(default)]
-        pub vias: Vec<Point>,
+        pub vias: Vec<ViaChange>,
     }
 }
 
