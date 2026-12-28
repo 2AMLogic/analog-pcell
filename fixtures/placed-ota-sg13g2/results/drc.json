@@ -1,0 +1,292 @@
+{
+  "schema_version": 3,
+  "deck": "sg13g2",
+  "dbu_um": 0.001,
+  "status": "clean",
+  "violation_count": 0,
+  "rule_counts": {},
+  "metrics": {
+    "drc__error__count": 0
+  },
+  "violations": [],
+  "coverage": {
+    "layers_checked": [
+      "1/0",
+      "5/0",
+      "6/0",
+      "8/0",
+      "10/0",
+      "14/0",
+      "19/0",
+      "29/0",
+      "30/0",
+      "31/0",
+      "49/0",
+      "50/0"
+    ],
+    "layers_in_stream_without_rules": [
+      "8/25",
+      "10/25",
+      "30/25"
+    ],
+    "rules_checked": [
+      "activ.enclosing.cont.1",
+      "activ.space.1",
+      "activ.width.1",
+      "cont.ongrid.1",
+      "cont.space.1",
+      "cont.width.1",
+      "gatpoly.enclosing.cont.1",
+      "gatpoly.separation.activ.1",
+      "gatpoly.space.1",
+      "gatpoly.width.1",
+      "metal1.enclosing.cont.1",
+      "metal1.enclosing.via1.1",
+      "metal1.space.1",
+      "metal1.width.1",
+      "metal2.enclosing.via1.1",
+      "metal2.enclosing.via2.1",
+      "metal2.space.1",
+      "metal2.width.1",
+      "metal3.enclosing.via2.1",
+      "metal3.enclosing.via3.1",
+      "metal3.space.1",
+      "metal3.width.1",
+      "metal4.enclosing.via3.1",
+      "metal4.space.1",
+      "metal4.width.1",
+      "nwell.enclosing.pactiv.1",
+      "nwell.enclosing.pactiv.dig.1",
+      "nwell.enclosing.pactiv.hv.1",
+      "nwell.space.1",
+      "nwell.space.pactiv.1",
+      "nwell.space.pactiv.dig.1",
+      "nwell.space.pactiv.hv.1",
+      "nwell.width.1",
+      "psd.area.1",
+      "psd.space.1",
+      "psd.width.1",
+      "via1.space.1",
+      "via1.width.1",
+      "via2.space.1",
+      "via2.width.1",
+      "via3.space.1",
+      "via3.width.1"
+    ],
+    "voltage_domain_warnings": [],
+    "unchecked_rules": [
+      {
+        "rule": "Cnt.g1",
+        "layer": "14/0",
+        "description": "Minimum pSD space to Cont on nSD-Activ is 0.09 um."
+      },
+      {
+        "rule": "Cnt.g2",
+        "layer": "14/0",
+        "description": "Minimum pSD overlap of Cont on pSD-Activ is 0.09 um."
+      },
+      {
+        "rule": "NW.b1",
+        "layer": "31/0",
+        "description": "NW.b1 (min. PWell width between NWell regions of different nets, 1.80 um) is net-aware and this engine has no net-aware spacing check; wells on different nets closer than 1.80 um are not flagged. Only the geometric nwell.space.1 (0.62 um) ran."
+      },
+      {
+        "rule": "pSD.c",
+        "layer": "14/0",
+        "description": "Minimum pSD enclosure of P+ Activ in NWell is 0.18 um."
+      },
+      {
+        "rule": "pSD.c1",
+        "layer": "14/0",
+        "description": "Minimum pSD enclosure of P+ Activ in PWell is 0.03 um."
+      },
+      {
+        "rule": "pSD.d",
+        "layer": "14/0",
+        "description": "Minimum pSD space to unrelated N+ Activ in PWell is 0.18 um."
+      },
+      {
+        "rule": "pSD.d1",
+        "layer": "14/0",
+        "description": "Minimum pSD spacing to N+ Activ in NWell is 0.03 um."
+      }
+    ],
+    "marker_blind_layers_in_stream": [],
+    "schema_version": 1,
+    "known": true,
+    "checked": [
+      "activ.enclosing.cont.1",
+      "activ.space.1",
+      "activ.width.1",
+      "cont.ongrid.1",
+      "cont.space.1",
+      "cont.width.1",
+      "gatpoly.enclosing.cont.1",
+      "gatpoly.separation.activ.1",
+      "gatpoly.space.1",
+      "gatpoly.width.1",
+      "metal1.enclosing.cont.1",
+      "metal1.enclosing.via1.1",
+      "metal1.space.1",
+      "metal1.width.1",
+      "metal2.enclosing.via1.1",
+      "metal2.enclosing.via2.1",
+      "metal2.space.1",
+      "metal2.width.1",
+      "metal3.enclosing.via2.1",
+      "metal3.enclosing.via3.1",
+      "metal3.space.1",
+      "metal3.width.1",
+      "metal4.enclosing.via3.1",
+      "metal4.space.1",
+      "metal4.width.1",
+      "nwell.enclosing.pactiv.1",
+      "nwell.enclosing.pactiv.dig.1",
+      "nwell.enclosing.pactiv.hv.1",
+      "nwell.space.1",
+      "nwell.space.pactiv.1",
+      "nwell.space.pactiv.dig.1",
+      "nwell.space.pactiv.hv.1",
+      "nwell.width.1",
+      "psd.area.1",
+      "psd.space.1",
+      "psd.width.1",
+      "via1.space.1",
+      "via1.width.1",
+      "via2.space.1",
+      "via2.width.1",
+      "via3.space.1",
+      "via3.width.1"
+    ],
+    "skipped": [],
+    "inapplicable": [
+      {
+        "id": "metal4.enclosing.via4.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.enclosing.mim.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.enclosing.topvia1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.enclosing.via4.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.width.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "mim.enclosing.topvia1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.enclosing.nactiv.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.enclosing.nactiv.dig.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.enclosing.nactiv.hv.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.space.nactiv.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.space.nactiv.dig.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "nwell.space.nactiv.hv.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal1.enclosing.topvia1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal1.enclosing.topvia2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal1.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal1.width.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal2.enclosing.topvia2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal2.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topmetal2.width.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topvia1.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topvia1.width.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topvia2.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "topvia2.width.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "via4.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "via4.width.1",
+        "reason": "no_applicable_geometry"
+      }
+    ],
+    "unknown": [],
+    "nothing_checked": false,
+    "nothing_checked_reasons": []
+  },
+  "top": "ota5_placed",
+  "provenance": {
+    "klt_version": "0.10.10",
+    "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+    "klt_reinstall_spec": "klayout-tools==0.10.10",
+    "klayout_version": "0.30.14",
+    "deck": {
+      "name": "sg13g2",
+      "content_hash": "sha256:789879d45726d1c53e23e10c81beadab09be23121de330965428cb7df882d592",
+      "released": true
+    },
+    "input": {
+      "content_hash": "sha256:968d21b9f538c806214185db716c12a0817194afc5bbacd8372c67fb8b34f01a",
+      "role": "layout"
+    },
+    "pdk": {
+      "name": "ihp-sg13g2",
+      "version": "IHP-Open-PDK e73adb4045731ddec21634146d536380057f6a26"
+    }
+  }
+}
