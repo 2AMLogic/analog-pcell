@@ -90,6 +90,7 @@
 //! ```
 
 mod check;
+mod compact;
 mod emit;
 mod error;
 mod geometry;
@@ -103,6 +104,11 @@ mod validate;
 
 pub use check::{
     check, Kind, Quantity, Relation, Report, Value, Violation, MAX_VIOLATIONS, REPORT_SCHEMA,
+};
+pub use compact::{
+    compact, Case, CaseSplit, Certificate, CompactError, Proves, Report as CompactReport, Sense,
+    Side, Slack, Term, TermKind, Variable, COMPACT_SCHEMA, MAX_CASES, MAX_COMPACT_BLOCKS,
+    MAX_COMPACT_NETS, MAX_COMPACT_PINS, MAX_SLACK_ENTRIES, MAX_TERMS,
 };
 pub use emit::{
     emit, ComposeLayer, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection,
