@@ -235,8 +235,9 @@ in this order:
 
 1. **Select the landing checkout before anything is previewed, applied or
    staged.** Select `$LAND` and reserve the private scratch directory for
-   this update before the first preview. For a staged Loom resync, the
-   updater writes to `$APPLY` and the resulting commit fast-forwards `$LAND`.
+   this update before the first preview. An update that will be committed is
+   written to `$APPLY`, a private worktree, and the resulting commit
+   fast-forwards `$LAND`.
 2. **Update the source clone first, then preview the update in `$LAND`.**
    If the source clone has local modifications or `--ff-only` fails, report it
    and skip that tool rather than resolving on your own. Prefer a tool's C7
@@ -257,19 +258,16 @@ in this order:
    fallback**, used only when resync cannot resolve the drift. Confirm that
    separately with the user; do not escalate to it just because a resync pass
    exited non-zero — see the re-run caveat first.
-4. **Take the pre-update footprint snapshot before applying.** For the
-   default commit flow, read item 1 of
-   `.claude/skills/repo/references/update-tools-landing.md` (or
-   `.agents/skills/repo/references/update-tools-landing.md`) now and run its
-   pre-update snapshot command in `$LAND`.
-5. **Apply the confirmed update.** Only now run the tool's own updater or
-   installer in `$LAND`. Never hand-copy files. If the operator chose
-   **apply and re-patch**, re-apply the local modification immediately.
+4. **Apply the confirmed update.** Run the apply block in the update reference.
+   It runs the tool's own updater or installer in `$APPLY`, after recording the
+   pre-update footprint snapshot where needed. Never hand-copy files. If the
+   operator chose **apply and re-patch**, re-apply the local modification in
+   `$APPLY` immediately.
 
 After updating, re-read each metadata file to confirm the new version and show
-a summary of what changed (`git status --short`). Unless `--no-commit` was
+a summary of what changed (`git -C "$APPLY" status --short`). Unless `--no-commit` was
 passed, complete step 5 for this tool before starting the next one so its
-pre-update snapshot is still available.
+staged update is landed first.
 
 **Read before running this step:** `.claude/skills/repo/references/update-tools-update.md` (or `.agents/skills/repo/references/update-tools-update.md`) — the landing-checkout selection blocks, the per-tool update commands, the `layout_version` rule, the repo-local modification check and Loom's destructive fallback.
 
@@ -290,12 +288,11 @@ uncommitted for manual review instead (the old behavior).
 
 Land each tool's bump as its own commit on the branch selected in step 4.
 
-1. **Isolate the installer's footprint.** Use the pre-update snapshot taken
-   in step 4, then take the post-update snapshot and compare the two so a
-   pre-existing dirty tree is never folded into the update commit. Stage
-   **only** the paths the installer actually changed — never `git add -A`.
-   For staged Loom updates, use only the managed paths in the resync's
-   own recipe. Stop on an existing staged change or a withheld recipe.
+1. **Stage the installer's footprint** in `$APPLY`, so nothing written in
+   `$LAND` by anything else is folded into the update commit. Stage **only** the
+   paths the installer actually changed — never `git add -A`. For Loom, use only
+   the managed paths in the resync's own recipe. Stop on an existing staged
+   change or a withheld recipe.
 2. **Cross-check the flagged set before committing.** **Any file from step 4's
    `LOCAL MODIFICATIONS` set whose net delta is negative must be called out by
    name in the landing summary** — never let it land silently. If the operator
@@ -304,8 +301,8 @@ Land each tool's bump as its own commit on the branch selected in step 4.
    patch will not re-apply cleanly, stop and report rather than committing the
    loss.
 3. **Commit + land on the checkout step 4 selected — without ever committing
-   straight to the default branch.** Exactly one of three blocks fires, keyed
-   on `$LAND_SHAPE`: `default`, `feature` or `tooling`. **Loom's commit subject
+   straight to the default branch.** One re-runnable block commits in `$APPLY`
+   and fast-forwards the `default`, `feature` or `tooling` branch. **Loom's commit subject
    is not negotiable**: `chore(loom): resync installed Loom to v<new>`; every
    other tool uses `chore(tooling): update <tool> <old>→<new>`.
 
@@ -336,7 +333,7 @@ Land each tool's bump as its own commit on the branch selected in step 4.
    shape's PR, once opened, is already shared; report its URL instead of a
    push reminder.
 
-**Read before running this step:** `.claude/skills/repo/references/update-tools-landing.md` (or `.agents/skills/repo/references/update-tools-landing.md`) — the footprint snapshot, the net-line cross-check and the three landing-shape commit blocks.
+**Read before running this step:** `.claude/skills/repo/references/update-tools-landing.md` (or `.agents/skills/repo/references/update-tools-landing.md`) — the footprint snapshot, the net-line cross-check and the commit-and-land block.
 
 ## Safety Rules
 

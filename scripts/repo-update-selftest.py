@@ -51,9 +51,111 @@ class UpdateTests(unittest.TestCase):
     def stage(self, operation, check=True):
         if operation == "snapshot":
             return self.run_cmd([sys.executable, HELPER, operation, self.repo, self.tmp], check=check)
-        self.env.update(APPLY=str(self.repo), UPDATE_RUN=str(self.tmp), FOOTPRINT=str(HELPER))
-        self.env["LAND"] = str(self.repo if operation == "stage-direct" else self.tmp)
-        return self.run_cmd(["bash", "-c", block("landing", "stage-loom")], check=check)
+        self.env.update(APPLY=str(self.repo), UPDATE_RUN=str(self.tmp), LAND=str(ROOT))
+        root = ".claude" if operation == "stage-direct" else ".loom"
+        code = block("landing", "stage-loom").replace("<tool-root>", root)
+        return self.run_cmd(["bash", "-c", code], check=check)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                 "commit", "-qm", message)
+
+    def staged_update(self):
+        """Apply a direct update from a foreign cwd, in a shell of its own."""
+        (self.repo / "scripts").mkdir()
+        shutil.copy2(HELPER, self.repo / "scripts")
+        (self.repo / "managed").write_text("old\n")
+        self.commit("installed")
+        run = self.tmp / "run"
+        run.mkdir()
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        branch = self.git("symbolic-ref", "--short", "HEAD").strip()
+        self.env.update(APPLY=str(run / "worktree"), UPDATE_RUN=str(run), CUR=branch,
+                        LAND_SHAPE="feature", GIT_AUTHOR_NAME="Fixture",
+                        GIT_AUTHOR_EMAIL="fixture@localhost", GIT_COMMITTER_NAME="Fixture",
+                        GIT_COMMITTER_EMAIL="fixture@localhost")
+        apply_block = block("update", "check-guards-installed.sh").replace("<tool-root>", ".claude")
+        code = f'cd "{elsewhere}"\nRESYNC=(sh -c "echo new > managed")\n' + apply_block
+        self.run_cmd(["bash", "-c", code])
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        return Path(self.env["APPLY"])
+
+    def stage_update(self):
+        code = block("landing", "stage-loom").replace("<tool-root>", ".claude")
+        self.run_cmd(["bash", "-c", code])
+
+    def land(self):
+        code = 'MSG="update"\n' + block("landing", "merge-base")
+        return self.run_cmd(["bash", "-c", code], check=False)
+
+    def test_direct_update_excludes_concurrent_writes(self):
+        apply = self.staged_update()
+        self.assertEqual((self.repo / "managed").read_text(), "old\n")
+        (self.repo / "draft").write_text("unrelated")
+        self.stage_update()
+        self.assertEqual(self.git("-C", str(apply), "diff", "--cached", "--name-only"), "managed\n")
+        result = self.land()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.repo / "managed").read_text(), "new\n")
+        self.assertEqual(self.git("status", "--porcelain"), "?? draft\n")
+        self.assertFalse(apply.exists())
+
+    def test_landing_resumes_after_commit(self):
+        apply = self.staged_update()
+        self.stage_update()
+        self.git("-C", str(apply), "commit", "-qm", "update")
+        update = self.git("-C", str(apply), "rev-parse", "HEAD")
+        result = self.land()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), update)
+        self.assertFalse(apply.exists())
+
+    def test_refused_landing_keeps_the_update(self):
+        apply = self.staged_update()
+        self.stage_update()
+        (self.repo / "managed").write_text("local edit\n")
+        for _ in range(2):
+            result = self.land()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(apply.exists())
+        self.assertEqual((self.repo / "managed").read_text(), "local edit\n")
+
+    def test_local_modification_candidates_match_each_producer(self):
+        # Repo Skills: run the installed resync against a minimal source clone.
+        source = self.tmp / "source"
+        files = {
+            "install.sh": "",
+            "VERSION": "9.9.9\n",
+            "skills/repo/SKILL.md": "new\n",
+            "commands/repo/help.md": "upstream\n",
+            "lib/render.sh": "render() { cat; }\nrender_repo_identity() { :; }\n"
+                             "render_assert_no_placeholders() { :; }\n",
+            "lib/metadata.sh": "REPO_SKILLS_LAYOUT_VERSION=1\n",
+        }
+        for rel, body in files.items():
+            (source / rel).parent.mkdir(parents=True, exist_ok=True)
+            (source / rel).write_text(body)
+        for rel, body in {".claude/skills/repo/install-metadata.json": '{"layout_version": 1}',
+                          ".claude/commands/repo/help.md": "local\n"}.items():
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_text(body)
+        resync = ROOT / ".claude/skills/repo/scripts/resync-installed.sh"
+        preview = self.run_cmd(["bash", str(resync), "--dry-run", "--source", str(source)],
+                               check=False)
+        self.assertEqual(preview.returncode, 2, preview.stderr)
+        # Loom: execute the installed script's own preview line.
+        script = (ROOT / ".loom/scripts/resync-installed.sh").read_text()
+        line = re.search(r"^ *printf .*would \$\{verb_pres\}.*$", script, re.M)
+        self.assertIsNotNone(line, "Loom's resync preview format changed upstream")
+        loom = self.run_cmd(["bash", "-c", "BOLD= NC= verb_pres=update rel=roles/guide.md\n"
+                             + line.group()]).stdout
+        (self.tmp / "dryrun.log").write_text(preview.stdout + loom)
+        self.env["UPDATE_RUN"] = str(self.tmp)
+        self.run_cmd(["bash", "-c", block("update", "> candidates.txt")])
+        self.assertEqual((self.tmp / "candidates.txt").read_text().splitlines(),
+                         [".claude/commands/repo/help.md", "roles/guide.md"])
 
     def test_registered_cloud_guard(self):
         # The registered launcher resolves the primary git checkout. An independent
@@ -89,7 +191,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_exit_75_checks_staged_guards(self):
         self.env.update(APPLY=str(self.tmp / "staged"), UPDATE_RUN=str(self.tmp))
-        apply_block = block("update", "check-guards-installed.sh")
+        apply_block = block("update", "check-guards-installed.sh").replace("<tool-root>", ".loom")
         checker = Path(self.env["APPLY"]) / ".loom/scripts/check-guards-installed.sh"
         checker.parent.mkdir(parents=True)
         checker.write_text('#!/bin/sh\n[ "$1" = --root ] && [ "$2" = "$APPLY" ] && '
@@ -136,8 +238,11 @@ class UpdateTests(unittest.TestCase):
             (self.repo / name).touch()
         # Exercise the caller's actual printf %q recipe, including its ordering.
         script = (ROOT / ".loom/scripts/resync-installed.sh").read_text()
-        funcs = [re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S).group()
-                 for name in ["_resync_stage_command", "print_output_mode_next_steps"]]
+        funcs = []
+        for name in ["_resync_stage_command", "print_output_mode_next_steps"]:
+            match = re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S)
+            self.assertIsNotNone(match, f"Loom's resync reshaped {name} upstream")
+            funcs.append(match.group())
         fixture = """
 OUTPUT_DIR=$LAND STAGING_WORKTREE_CREATED=1 DRY_RUN=0 N_FAILED=0 N_BLOCKED=0
 RESYNC_FOREIGN_DIRT=1 RESYNC_DIRT_PATHS=("$@")
