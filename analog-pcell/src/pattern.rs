@@ -320,7 +320,7 @@ impl Ratio {
         Ratio { num: 0, den: 1 }
     }
 
-    fn reduced(self) -> Fraction {
+    pub(crate) fn reduced(self) -> Fraction {
         let (mut a, mut b) = (self.num.unsigned_abs(), self.den.unsigned_abs());
         while b != 0 {
             (a, b) = (b, a % b);

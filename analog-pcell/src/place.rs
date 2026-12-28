@@ -51,7 +51,7 @@ use crate::model::{
     Axis, AxisPosition, Block, Edge, LayoutPlan, Orientation, Pin, PlacedBlock, Placement, Problem,
     Rect, SymmetryAxis, MAX_COORDINATE, PLACEMENT_SCHEMA,
 };
-use crate::pattern::Fraction;
+use crate::pattern::{Fraction, Ratio};
 use crate::validate;
 use crate::{Kind, Report as CheckReport};
 
@@ -271,8 +271,8 @@ pub fn place(
         // rigid problem keeps its report.
         let selected = (!model.groups.is_empty()).then(|| {
             (
-                fraction(found.dead_space, found.area),
-                fraction(found.area - found.dead_space, found.area),
+                Ratio::new(found.dead_space, found.area).reduced(),
+                Ratio::new(found.area - found.dead_space, found.area).reduced(),
             )
         });
         Outcome::Placed {
@@ -288,19 +288,6 @@ pub fn place(
         Outcome::Exhausted { broken }
     };
     Ok(report(moves_used, outcome))
-}
-
-/// `num / den` in lowest terms, for `num >= 0` and `den > 0`.
-fn fraction(num: i128, den: i128) -> Fraction {
-    let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    let gcd = a.max(1) as i128;
-    Fraction {
-        numerator: num / gcd,
-        denominator: den / gcd,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1778,7 +1765,7 @@ mod tests {
             ]
         );
 
-        let fraction_of = |num, den| fraction(num, den);
+        let fraction_of = |num, den| Ratio::new(num, den).reduced();
         assert_eq!(
             fraction_of(265, 666),
             Fraction {
