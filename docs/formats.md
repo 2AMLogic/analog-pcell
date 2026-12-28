@@ -5,6 +5,8 @@ to a `klayout-tools` **layout plan** for the matching intent.
 `analog-pcell place` searches for a placement of the same problem.
 `analog-pcell route` wires the net pairs the problem declares about their
 symmetry axes, and judges the routes.
+`analog-pcell compact` shrinks a legal placement and states what holds its
+width and height.
 `analog-pcell pattern` makes a unit-cell **pattern** for ratioed devices from a
 **pattern request**, and measures it.
 `analog-pcell emit` writes a `klt gen-compose` request for a placement the
@@ -14,14 +16,15 @@ checker accepts.
 analog-pcell check --problem problem.json --placement placement.json
 analog-pcell place --problem problem.json --seed 7 --moves 20000
 analog-pcell route --problem problem.json --placement placement.json
+analog-pcell compact --problem problem.json --placement placement.json
 analog-pcell pattern --request request.json
 analog-pcell emit --problem problem.json --placement placement.json --setup compose-setup.json --output compose-request.json
 ```
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `route`: every pair was routed and the route checker found no defect. `pattern`: a pattern was returned. `emit`: the request was written. The report is on standard output. |
-| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `route`: a net had no route, or the route checker found a defect. `emit`: the placement breaks a constraint; the checker's report is on standard output and no request is written. `pattern` never exits with 1. |
+| 0 | `check`: every checked constraint holds. `place`: a placement was returned. `compact`: the placement was compacted. `route`: every pair was routed and the route checker found no defect. `pattern`: a pattern was returned. `emit`: the request was written. The report is on standard output. |
+| 1 | `check`: at least one constraint is broken. `place`: no placement was returned; the report says why. `compact`: the input placement breaks a constraint; the checker's report is on standard output. `route`: a net had no route, or the route checker found a defect. `emit`: the placement breaks a constraint; the checker's report is on standard output and no request is written. `pattern` never exits with 1. |
 | 2 | The inputs could not be used. The error is on standard error. |
 
 Complete examples are in
@@ -291,6 +294,128 @@ other variant-bearing blocks, are selected by the search:
   search: `placed`, or `exhausted` with `broken` naming what it still broke.
   The proofs of `pair_size`, `parity` and `no_legal_position` consider every
   shape a block may take before anything is searched.
+
+## Compaction (`analog-pcell.compact/1`)
+
+`analog-pcell compact` takes a problem and a placement the checker accepts and
+prints a placement of the same topology whose bounding box has the least width
+and the least height. A placement that breaks a constraint is not compacted.
+
+### What is held fixed
+
+- Every block keeps its orientation and variant.
+- Every pair of blocks keeps **one** side: left, right, below or above. So
+  does every block with each keep-out. The side is read from the input. Each
+  axis has a room to spare, the separation on it less the required spacing
+  (0 for a keep-out); the pair is held apart on the axis with more, on x when
+  they tie. The result is the best for this choice. Another choice for a
+  diagonal pair may allow a smaller box.
+- With those sides fixed, x and y share no constraint. Width is solved with x
+  alone and height with y alone, and their order does not matter.
+
+Constraints are those of the checker, which `compact` applies as inequalities:
+spacings on the chosen side, symmetry, proximity (on both axes), alignments,
+keep-outs, the outline and the coordinate range. Symmetry ties a pair to its
+axis, so the problem is an exact integer linear program, not a longest path.
+
+### Which placement is returned
+
+For each axis, in this order:
+
+1. The least extent.
+2. The least half-perimeter wirelength of the problem's `nets` at that extent,
+   over every legal position. Blocks that hold the extent may still move if
+   their coupling lets them.
+3. The low edge of the box nearest the input's, the lower of two equally near.
+   When the problem has no keep-out and no outline, and the input is well
+   inside the coordinate range, this is the input's low edge.
+4. Each block in the problem's order takes its least low edge. This is the
+   tie-break.
+
+The same inputs give the same bytes.
+
+### Report
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `"analog-pcell.compact/1"` |
+| `placement` | The compacted `analog-pcell.placement/1`, blocks and axes in the problem's order. |
+| `bbox_before`, `bbox_after` | `{x0, y0, x1, y1}` of the blocks; all 0 with no blocks. |
+| `area_reduction_fraction` | `1 - area_after / area_before` as `{numerator, denominator}` in lowest terms. |
+| `wirelength_before`, `wirelength_after` | Half-perimeter wirelength, as in the placer report. |
+| `width`, `height` | The certificates, below. |
+| `max_cases`, `max_terms` | 64 and 512, the listing limits of a certificate's `cases` and a case's `terms`. |
+| `slack[]` | `{id, x, y}` per block in the problem's order. |
+| `slack_count`, `max_slack_entries` | Number of blocks, and the listing limit, 64. |
+
+**Slack** is how far a block's low edge can move on an axis over all legal
+positions that have the least extent and the reported low edge of the box.
+Wirelength does not restrict it. Each block's range is taken alone, with every
+other block free to follow. Blocks coupled by symmetry or another constraint
+therefore each report the range, and cannot use it independently: two mirrored
+blocks with slack 10 move toward or away from their axis together.
+
+### Certificates
+
+`width` is `{extent, case_count, truncated, cases}`; `height` likewise. A
+certificate proves that no placement with the fixed sides is narrower, or
+shorter, than `extent`, which the returned placement achieves. It is one
+sufficient set of constraints, not every tight one.
+
+A **term** is an inequality `left >= minimum` that every such placement obeys,
+with a positive `coefficient`. Below, `p` is a block's low edge on the
+certificate's axis, `s` its size on it, `L` and `R` the box's edges and `t`
+twice the position of a symmetry axis.
+
+| `kind` | `blocks`, other fields | Inequality |
+| --- | --- | --- |
+| `block_low` | `[a]` | `p(a) - L >= 0` |
+| `block_high` | `[a]` | `R - p(a) >= s(a)` |
+| `clearance` | `[a, b]`, `gap` | `p(b) - p(a) >= s(a) + gap` |
+| `keep_out` | `[a]`, `constraint`, `side` | `side: high`: `-p(a) >= s(a) - k0`; `low`: `p(a) >= k1`, for a keep-out from `k0` to `k1` |
+| `outline` | `[a]`, `side` | `low`: `p(a) >= o0`; `high`: `-p(a) >= s(a) - o1` |
+| `coordinate_range` | `[a]` or `[]` with an axis `constraint`, `side` | The block's origin, or `t`, stays within the document limits |
+| `symmetry_pair` | `[a, b]`, `constraint`, `sense` | Across the axis: `p(a) + p(b) - t = -s(a)`. Along it: `p(b) - p(a) = 0` |
+| `symmetry_self` | `[a]`, `constraint`, `sense` | `2 p(a) - t = -s(a)` |
+| `alignment` | `[reference, other]`, `constraint`, `sense` | `p(other) - p(reference)` = the difference of the two offsets of the aligned line |
+| `proximity` | `[a, b]`, `constraint` | `p(a) - p(b) >= -(s(a) + max_gap)` |
+| `anchor` | `[]`, `sense` | `L` = the input's low edge; only when step 3 above holds it, since any placement can then be translated there |
+
+An equality gives two inequalities: `sense: at_least` reads it as `>=`, and
+`at_most` negates both sides.
+
+A **case** is `{splits, proves, bound, term_count, terms}`. Multiply each
+term, and each split, by its coefficient and add them:
+
+- `proves: "extent"`: the left side is `R - L`, and the right side is `bound`.
+  `R - L` is an integer, so `R - L >= ceil(bound)`, which is at least `extent`.
+- `proves: "empty"`: the left side cancels to 0 and `bound` is positive, so no
+  placement is in this case.
+
+Usually there is one case with no splits. Integer positions can require more
+than rounding: a self-symmetric block of odd width puts its axis on a half
+unit, which can force a mirrored gap one unit wider than its spacing. The
+proof then divides on integer bounds. A **split** is `{variable, sense, value,
+coefficient}` and states `p - L` of a block, or `t - 2L` of an axis, is
+`at_most` or `at_least` `value`. The cases form a tree that covers every
+integer: cases sharing earlier splits divide next on one variable into
+`<= v` and `>= v + 1`.
+
+`truncated` is true when `case_count` exceeds `max_cases` or some
+`term_count` exceeds `max_terms`; such a certificate proves nothing.
+`verify_compaction` in the library checks a report against its inputs. It
+rebuilds every inequality from the documents, sums each case in integers,
+checks that the cases cover, and checks that the placement is legal and has
+the stated extents. It shares no code with the solver. It does not check
+`slack` or `wirelength_after`.
+
+### Limits
+
+At most 64 blocks, 128 nets and 512 pins on nets. A larger problem is an input
+error. A search that reaches 4096 branch nodes on one solve, or arithmetic
+that leaves 128 bits, is an error with no placement.
+
+Routed wires are not compacted, and no channel is sized from them.
 
 ## Routing
 

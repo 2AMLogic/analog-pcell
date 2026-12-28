@@ -15,7 +15,8 @@ from a placement the checker accepts, which with `--routes` hands the
 router's routes to `klt` as the paths it draws. The five-transistor OTA is
 placed, emitted and verified on `sky130`, `gf180mcu` and `sg13g2` from one
 constraint document, and an input pair with a split tail is placed, routed
-and verified on `sky130` with the planner's own routes.
+and verified on `sky130` with the planner's own routes. A compactor shrinks a
+legal placement and certifies which constraints hold its width and height.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -24,6 +25,10 @@ cargo run -p analog-pcell -- check \
 
 cargo run -p analog-pcell -- place \
   --problem analog-pcell/tests/fixtures/place/problem.json --seed 7 --moves 20000
+
+cargo run -p analog-pcell -- compact \
+  --problem analog-pcell/tests/fixtures/compact/ota/problem.json \
+  --placement analog-pcell/tests/fixtures/compact/ota/placement.json
 
 cargo run -p analog-pcell -- pattern \
   --request analog-pcell/tests/fixtures/pattern/request.json

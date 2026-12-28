@@ -973,7 +973,11 @@ pub fn compact(
             })
             .collect(),
     };
-    debug_assert!(check(problem, plan, &output).is_ok_and(|r| r.satisfied));
+    // The rows state every constraint, so anything else is a defect here.
+    assert!(
+        check(problem, plan, &output).is_ok_and(|r| r.satisfied),
+        "compaction broke a constraint"
+    );
 
     let bbox = |low: [&[i64]; 2]| {
         let end = |k: usize| {

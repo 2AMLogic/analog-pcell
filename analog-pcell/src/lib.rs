@@ -3,7 +3,8 @@
 //! This crate currently holds the placement problem and placement documents,
 //! the checker that judges one against the other, a symmetry-aware placer that
 //! searches for a placement, a matched-net router with the checker that
-//! judges its routes, a generator of unit-cell patterns for ratioed devices
+//! judges its routes, a compactor that shrinks a legal placement and
+//! certifies what holds its size, with the verifier of that certificate, a generator of unit-cell patterns for ratioed devices
 //! with the measurements that rank them, and the writer of a `klt gen-compose`
 //! request from a checked placement. The documents and every measurement are
 //! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.

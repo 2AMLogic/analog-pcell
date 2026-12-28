@@ -196,6 +196,19 @@ fn parity_needs_a_case_split_and_the_split_is_verified() {
 }
 
 #[test]
+fn a_distant_keep_out_does_not_change_the_search_or_the_size() {
+    // With anything fixed in the plane, the placement is free to slide up to
+    // the coordinate limit; branching must not follow it there.
+    let mut case = Case::fixture("parity");
+    case.problem["keep_outs"] =
+        json!([{"id": "far", "rect": {"x0": 1000, "y0": 1000, "x1": 1001, "y1": 1001}}]);
+    let report = case.solved();
+    assert_eq!(size(&report), [25, 24]);
+    // The box stays where the input's was.
+    assert_eq!((report.bbox_after.x0, report.bbox_after.y0), (0, 0));
+}
+
+#[test]
 fn the_verifier_rejects_a_certificate_that_does_not_prove_its_extent() {
     let case = Case::fixture("asb");
     let report = case.solved();
