@@ -3,15 +3,21 @@
 //! inequality is rebuilt here from the documents, and the combinations are
 //! summed in integers over a common denominator.
 
+mod routes;
+
 use std::collections::BTreeMap;
 
 use crate::check::check;
 use crate::compact::{
-    Case, CaseSplit, Certificate, Proves, Report, Sense, Side, Term, TermKind, Variable,
+    Case, CaseSplit, Certificate, Proves, Report, RouteCompaction, Sense, Side, Term, TermKind,
+    Variable,
 };
-use crate::model::{Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, MAX_COORDINATE};
+use crate::model::{
+    Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, MAX_COORDINATE,
+};
 use crate::pattern::Fraction;
 use crate::validate::{resolve, Resolved};
+use routes::Geometry;
 
 type Outcome<T> = Result<T, String>;
 
@@ -77,6 +83,8 @@ struct View<'a> {
     boxes: Vec<Rect>,
     /// 0 for x, 1 for y.
     axis: usize,
+    /// The input routes, when they were compacted.
+    wires: Option<&'a Geometry<'a>>,
 }
 
 /// `sum(coefficient * variable) >= minimum`.
@@ -122,14 +130,22 @@ impl View<'_> {
         axis == self.axis && above >= 0
     }
 
-    /// Whether nothing fixes positions in the plane, so `L` may be held.
-    fn free(&self) -> bool {
-        let lows = self.boxes.iter().map(|&r| self.low(r));
-        let low = lows.clone().min().unwrap_or(0);
+    /// The input's box on this axis, of the blocks and any wires and vias.
+    fn hull(&self) -> (i64, i64) {
+        let low = self.boxes.iter().map(|&r| self.low(r)).min().unwrap_or(0);
         let high = (0..self.boxes.len())
             .map(|i| self.low(self.boxes[i]) + self.size(i))
             .max()
             .unwrap_or(0);
+        match self.wires.and_then(|w| w.hull(self.axis)) {
+            Some(w) => (low.min(w.0), high.max(w.1)),
+            None => (low, high),
+        }
+    }
+
+    /// Whether nothing fixes positions in the plane, so `L` may be held.
+    fn free(&self) -> bool {
+        let (low, high) = self.hull();
         let range = |v: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&v);
         self.problem.keep_outs.is_empty()
             && self.problem.outline.is_none()
@@ -305,10 +321,21 @@ impl View<'_> {
                     -(self.size(i) + group.max_gap),
                 )
             }
+            (
+                K::RouteSpanLow
+                | K::RouteSpanHigh
+                | K::RouteClearance
+                | K::RouteContact
+                | K::RouteOrder
+                | K::RouteOutline
+                | K::RouteAttach
+                | K::RouteMirror
+                | K::RouteRange,
+                _,
+            ) => self.wires.ok_or_else(what)?.rebuild(self.axis, t),
             (K::Anchor, []) => {
                 require(self.free(), what)?;
-                let low = self.boxes.iter().map(|&r| self.low(r)).min().unwrap_or(0);
-                sense(vec![(Variable::Low, 1)], low)
+                sense(vec![(Variable::Low, 1)], self.hull().0)
             }
             _ => Err(what()),
         }
@@ -349,7 +376,7 @@ impl View<'_> {
             })?;
             // Every case split is on an integer: `p - L` or `t - 2L`.
             let weight = match split.variable {
-                Variable::Block(_) => 1,
+                Variable::Block(_) | Variable::Route(_) => 1,
                 Variable::Axis(_) => 2,
                 Variable::Low | Variable::High => {
                     return Err("a case splits on a block or an axis".to_owned())
@@ -472,15 +499,60 @@ fn certificate(view: &View<'_>, certificate: &Certificate) -> Outcome<()> {
     Ok(())
 }
 
+/// The box each block covers, in problem order.
+fn footprints(problem: &Problem, plan: &LayoutPlan, placement: &Placement) -> Outcome<Vec<Rect>> {
+    let resolved = resolve(problem, plan, placement).map_err(|e| e.to_string())?;
+    Ok((0..problem.blocks.len())
+        .map(|i| footprint(&resolved, placement, problem, i))
+        .collect())
+}
+
 /// Checks a compaction report against its inputs: the placement satisfies
 /// [`check`], is as wide and tall as the report says, and each certificate
 /// proves that no placement of the input's topology is narrower or shorter.
 ///
-/// Returns what is wrong. A truncated certificate is not accepted.
+/// Returns what is wrong. A truncated certificate is not accepted, nor is a
+/// report with compacted routes, which needs [`verify_compaction_routes`].
 pub fn verify_compaction(
     problem: &Problem,
     plan: &LayoutPlan,
     input: &Placement,
+    report: &Report,
+) -> Result<(), String> {
+    require(
+        !matches!(report.routes, Some(RouteCompaction::Compacted { .. })),
+        || "the report has routes, so it needs the input routes".to_owned(),
+    )?;
+    verify(problem, plan, input, None, report)
+}
+
+/// [`verify_compaction`] for a report of
+/// [`compact_routes`](crate::compact_routes). When the routes were compacted
+/// it also checks that the returned routes are the input's wires and vias,
+/// pass [`check_routes`](crate::check_routes()) and keep what the report says
+/// of them, and that each certificate, with its route terms, proves the least
+/// extent of placements that keep the routes' topology.
+pub fn verify_compaction_routes(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    input: &Placement,
+    routes: &Routes,
+    report: &Report,
+) -> Result<(), String> {
+    match &report.routes {
+        None => Err("the report says nothing of the routes".to_owned()),
+        Some(RouteCompaction::Redraw { .. }) => verify(problem, plan, input, None, report),
+        Some(RouteCompaction::Compacted { .. }) => {
+            verify(problem, plan, input, Some(routes), report)
+        }
+    }
+}
+
+fn verify(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    input: &Placement,
+    routes: Option<&Routes>,
     report: &Report,
 ) -> Result<(), String> {
     for (name, placement) in [("input", input), ("output", &report.placement)] {
@@ -489,21 +561,35 @@ pub fn verify_compaction(
             format!("the {name} placement breaks constraints")
         })?;
     }
+    let boxes = footprints(problem, plan, input)?;
+    let wires = routes
+        .map(|r| Geometry::new(problem, plan, input, r, &boxes))
+        .transpose()?;
+    // The returned routes, rebuilt for their extent.
+    let mut drawn = None;
+    let out_boxes = footprints(problem, plan, &report.placement)?;
+    if let Some(wires) = &wires {
+        wires.returned(plan, report)?;
+        if let Some(RouteCompaction::Compacted { routes, .. }) = &report.routes {
+            drawn = Some(Geometry::new(
+                problem,
+                plan,
+                &report.placement,
+                routes,
+                &out_boxes,
+            )?);
+        }
+    }
     for (axis, stated) in [&report.width, &report.height].into_iter().enumerate() {
-        let resolved = resolve(problem, plan, input).map_err(|e| e.to_string())?;
-        let boxes = (0..problem.blocks.len())
-            .map(|i| footprint(&resolved, input, problem, i))
-            .collect();
         let view = View {
             problem,
-            resolved,
-            boxes,
+            resolved: resolve(problem, plan, input).map_err(|e| e.to_string())?,
+            boxes: boxes.clone(),
             axis,
+            wires: wires.as_ref(),
         };
-        let out = resolve(problem, plan, &report.placement).map_err(|e| e.to_string())?;
         let (mut low, mut high) = (i64::MAX, i64::MIN);
-        for i in 0..problem.blocks.len() {
-            let r = footprint(&out, &report.placement, problem, i);
+        for &r in &out_boxes {
             low = low.min(view.low(r));
             high = high.max([r.x1, r.y1][axis]);
         }
@@ -512,6 +598,9 @@ pub fn verify_compaction(
                 "no block has a nonzero extent".to_owned()
             })?;
             continue;
+        }
+        if let Some(w) = drawn.as_ref().and_then(|w| w.hull(axis)) {
+            (low, high) = (low.min(w.0), high.max(w.1));
         }
         require(high - low == stated.extent, || {
             format!(
