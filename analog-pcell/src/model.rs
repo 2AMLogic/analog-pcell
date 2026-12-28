@@ -336,6 +336,10 @@ json_object! {
         /// Net pairs, routed in this order. A net is in at most one pair.
         #[serde(default)]
         pub pairs: Vec<NetPair>,
+        /// Whether every net in no pair is routed too, after the pairs, in
+        /// `nets` order.
+        #[serde(default)]
+        pub route_unpaired: bool,
     }
 }
 

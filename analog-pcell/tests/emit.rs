@@ -1640,3 +1640,37 @@ fn the_command_hands_routes_over_or_prints_the_report_of_the_routes_it_refuses()
     assert_eq!(report["satisfied"], false);
     assert!(!output.exists(), "no request was written");
 }
+
+#[test]
+fn the_routers_routes_of_unpaired_nets_are_handed_over() {
+    let scratch = Scratch::new();
+    let (mut problem, plan, placement, _) = tee(&scratch);
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 400, "y1": 320});
+    problem["routing"]["grid"]["pitch"] = json!(50);
+    problem["routing"]["route_unpaired"] = json!(true);
+    problem["nets"].as_array_mut().unwrap().push(
+        json!({"name": "M", "pins": [{"block": "a", "pin": "N"}, {"block": "b", "pin": "N"}]}),
+    );
+    let (typed_problem, typed_plan) = typed(&problem, &plan);
+    let report = route(&typed_problem, &typed_plan, &placement)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let RouteOutcome::Routed { routes, .. } = report.outcome else {
+        panic!("{:?}", report.outcome);
+    };
+    let request = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&routes),
+    )
+    .unwrap();
+    let [tree, two] = request.connectivity.as_slice() else {
+        panic!("{:?}", request.connectivity);
+    };
+    assert_eq!((tree.net.as_str(), two.net.as_str()), ("N", "M"));
+    assert!(!tree.legs.is_empty() && tree.waypoints_um.is_empty());
+    assert!(two.legs.is_empty() && !two.waypoints_um.is_empty());
+}

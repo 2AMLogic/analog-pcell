@@ -249,8 +249,9 @@ way.
 the placement, and refuses routes it finds defective with `RouteViolations`.
 It then needs every net of the problem to have a route there
 (`UnroutedNets` otherwise), since a net without one would be drawn by `klt`
-alone; `analog-pcell route` routes the nets of `routing.pairs` only, so a
-net in no pair needs a hand-drawn route or the problem needs no such net.
+alone; `analog-pcell route` routes the nets of `routing.pairs` only, unless
+the problem sets `routing.route_unpaired`. Without it, a net in no pair needs
+a hand-drawn route or the problem needs no such net.
 With routes, `RoutingPairs` and `RoutingConstraints` no longer apply: the
 routes carry the two-layer model. `KeepOuts` still does, with or without
 routes, because `klt`'s own stubs and via ladders never see a keep-out.
@@ -1011,8 +1012,8 @@ the blocks draw nothing. The grid has pitch 0.335 µm, the least the widths
 and spacings allow, and the outline is the routing region around the row.
 
 The pairs are `VBIAS` with `VSS` and `TAILP` with `TAILN`, in that order. The
-first pair is declared so that the router routes both nets at all, since it
-routes the nets of `routing.pairs` only: each of the two is symmetric about
+first pair is declared so that the router routes both nets at all, since
+without `routing.route_unpaired` it routes the nets of `routing.pairs` only: each of the two is symmetric about
 the axis on its own, joining the two tail units across it, so each has a pin
 on either side and the router reports the pair `mirrored: false` with
 `asymmetry: "crosses_axis"` and routes them apart. The second pair is the
