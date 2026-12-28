@@ -1,0 +1,39 @@
+{
+  "schema": "analog-pcell.placement/1",
+  "dbu_nm": 1,
+  "blocks": [
+    {
+      "id": "in_l",
+      "x": 25,
+      "y": 60
+    },
+    {
+      "id": "in_r",
+      "x": 135,
+      "y": 60,
+      "orientation": "mirror_x"
+    },
+    {
+      "id": "load_l",
+      "x": 35,
+      "y": 140
+    },
+    {
+      "id": "load_r",
+      "x": 125,
+      "y": 140,
+      "orientation": "mirror_x"
+    },
+    {
+      "id": "tail",
+      "x": 50,
+      "y": 0
+    }
+  ],
+  "axes": [
+    {
+      "id": "mid",
+      "twice_position": 160
+    }
+  ]
+}

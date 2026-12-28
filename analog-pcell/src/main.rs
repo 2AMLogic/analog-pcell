@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use analog_pcell::{
-    check, pattern, place, route, ComposeSetup, Document, EmitError, InputError, LayoutPlan,
-    Options, PatternOptions, PatternReport, PatternRequest, PlaceReport, Placement, Problem,
-    Report, RouteOutcome, RouteReport, Routes, Search, Status,
+    check, compact, pattern, place, route, CompactError, ComposeSetup, Document, EmitError,
+    InputError, LayoutPlan, Options, PatternOptions, PatternReport, PatternRequest, PlaceReport,
+    Placement, Problem, Report, RouteOutcome, RouteReport, Routes, Search, Status,
 };
 use serde::Serialize;
 
@@ -20,6 +20,7 @@ const DEFAULT_MOVES: u64 = 10_000;
 const USAGE: &str = "usage: analog-pcell check --problem <file> --placement <file>
        analog-pcell place --problem <file> [--seed <n>] [--moves <n>]
        analog-pcell route --problem <file> --placement <file>
+       analog-pcell compact --problem <file> --placement <file>
        analog-pcell pattern --request <file>
        analog-pcell emit --problem <file> --placement <file> --setup <file> --output <file>
                          [--routes <file>]
@@ -30,6 +31,9 @@ wirelength, dead space, seed, moves used and the checker's verdict.
 route prints a JSON report of the matched nets it wired about their axes,
 with each net's route, widths, lengths and resistance, each pair's
 mismatch, and the route checker's verdict on the routes.
+compact prints a JSON report of the placement shrunk to the least width and
+height its topology allows, with a certificate of what holds each, each
+block's slack, and the wirelength before and after.
 pattern prints a JSON report of the unit-cell pattern it made for the
 ratioed devices of the request: the array, the search that filled it, and
 for every device and pair the centroid offset, dispersion and residuals
@@ -40,7 +44,7 @@ also hands the planner's routes to klt as the paths it draws, after the
 route checker has found them sound.
 The layout plan is read from the path the problem names, relative to it.
 Exit status: 0 satisfied, placed, routed without a defect or a pattern,
-or a request written, 1 violations, no placement, no route, a defect or a
+or a request written, 1 violations (also an input compact refuses), no placement, no route, a defect or a
 placement emit refuses, 2 the inputs could not be used.";
 
 fn read(document: Document, path: &Path) -> Result<String, String> {
@@ -76,6 +80,19 @@ fn run_route(problem_path: &Path, placement_path: &Path) -> Result<RouteReport, 
     let placement = Placement::from_json(&read(Document::Placement, placement_path)?)
         .map_err(|e| e.to_string())?;
     route(&problem, &plan, &placement).map_err(|e| e.to_string())
+}
+
+/// Prints the compaction report; `false` when the placement breaks a
+/// constraint, whose report is then printed instead.
+fn run_compact(problem_path: &Path, placement_path: &Path) -> Result<bool, String> {
+    let (problem, plan) = load(problem_path)?;
+    let placement = Placement::from_json(&read(Document::Placement, placement_path)?)
+        .map_err(|e| e.to_string())?;
+    match compact(&problem, &plan, &placement) {
+        Ok(report) => emit(&report).map(|()| true),
+        Err(CompactError::Violations(report)) => emit(&report).map(|()| false),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn run_pattern(request_path: &Path) -> Result<PatternReport, String> {
@@ -154,6 +171,10 @@ enum Command {
         problem: PathBuf,
         placement: PathBuf,
     },
+    Compact {
+        problem: PathBuf,
+        placement: PathBuf,
+    },
     Pattern {
         request: PathBuf,
     },
@@ -186,7 +207,7 @@ fn arguments(args: &[OsString]) -> Option<Command> {
     let (command, rest) = args.split_first()?;
     let flags = flags(rest)?;
     let known: &[&str] = match command.to_str()? {
-        "check" | "route" => &["--problem", "--placement"],
+        "check" | "route" | "compact" => &["--problem", "--placement"],
         "place" => &["--problem", "--seed", "--moves"],
         "pattern" => &["--request"],
         "emit" => &[
@@ -209,6 +230,10 @@ fn arguments(args: &[OsString]) -> Option<Command> {
             placement: path("--placement")?,
         }),
         "route" => Some(Command::Route {
+            problem: path("--problem")?,
+            placement: path("--placement")?,
+        }),
+        "compact" => Some(Command::Compact {
             problem: path("--problem")?,
             placement: path("--placement")?,
         }),
@@ -254,6 +279,7 @@ fn main() -> ExitCode {
             .and_then(|report| emit(&report).map(|()| report.outcome.status() == Status::Placed)),
         Some(Command::Route { problem, placement }) => run_route(&problem, &placement)
             .and_then(|report| emit(&report).map(|()| routed(&report.outcome))),
+        Some(Command::Compact { problem, placement }) => run_compact(&problem, &placement),
         Some(Command::Pattern { request }) => {
             run_pattern(&request).and_then(|report| emit(&report).map(|()| true))
         }

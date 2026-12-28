@@ -1,0 +1,213 @@
+{
+  "schema": "analog-pcell.compact/1",
+  "placement": {
+    "schema": "analog-pcell.placement/1",
+    "dbu_nm": 1,
+    "blocks": [
+      {
+        "id": "in_l",
+        "x": 25,
+        "y": 30,
+        "orientation": "none"
+      },
+      {
+        "id": "in_r",
+        "x": 115,
+        "y": 30,
+        "orientation": "mirror_x"
+      },
+      {
+        "id": "load_l",
+        "x": 33,
+        "y": 70,
+        "orientation": "none"
+      },
+      {
+        "id": "load_r",
+        "x": 107,
+        "y": 70,
+        "orientation": "mirror_x"
+      },
+      {
+        "id": "tail",
+        "x": 40,
+        "y": 0,
+        "orientation": "none"
+      }
+    ],
+    "axes": [
+      {
+        "id": "mid",
+        "twice_position": 140
+      }
+    ]
+  },
+  "bbox_before": {
+    "x0": 25,
+    "y0": 0,
+    "x1": 135,
+    "y1": 170
+  },
+  "bbox_after": {
+    "x0": 25,
+    "y0": 0,
+    "x1": 115,
+    "y1": 100
+  },
+  "area_reduction_fraction": {
+    "numerator": 97,
+    "denominator": 187
+  },
+  "wirelength_before": 194,
+  "wirelength_after": 60,
+  "width": {
+    "extent": 90,
+    "case_count": 1,
+    "truncated": false,
+    "cases": [
+      {
+        "splits": [],
+        "proves": "extent",
+        "bound": {
+          "numerator": 90,
+          "denominator": 1
+        },
+        "term_count": 3,
+        "terms": [
+          {
+            "kind": "block_low",
+            "blocks": [
+              "in_l"
+            ],
+            "minimum": 0,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "block_high",
+            "blocks": [
+              "in_r"
+            ],
+            "minimum": 40,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "clearance",
+            "blocks": [
+              "in_l",
+              "in_r"
+            ],
+            "gap": 10,
+            "minimum": 50,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "height": {
+    "extent": 100,
+    "case_count": 1,
+    "truncated": false,
+    "cases": [
+      {
+        "splits": [],
+        "proves": "extent",
+        "bound": {
+          "numerator": 100,
+          "denominator": 1
+        },
+        "term_count": 4,
+        "terms": [
+          {
+            "kind": "block_high",
+            "blocks": [
+              "load_l"
+            ],
+            "minimum": 30,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "block_low",
+            "blocks": [
+              "tail"
+            ],
+            "minimum": 0,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "clearance",
+            "blocks": [
+              "in_l",
+              "load_l"
+            ],
+            "gap": 10,
+            "minimum": 40,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "clearance",
+            "blocks": [
+              "tail",
+              "in_l"
+            ],
+            "gap": 10,
+            "minimum": 30,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "max_cases": 64,
+  "max_terms": 512,
+  "slack_count": 5,
+  "max_slack_entries": 64,
+  "slack": [
+    {
+      "id": "in_l",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "in_r",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "load_l",
+      "x": 10,
+      "y": 0
+    },
+    {
+      "id": "load_r",
+      "x": 10,
+      "y": 0
+    },
+    {
+      "id": "tail",
+      "x": 0,
+      "y": 0
+    }
+  ]
+}

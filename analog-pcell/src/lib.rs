@@ -3,7 +3,8 @@
 //! This crate currently holds the placement problem and placement documents,
 //! the checker that judges one against the other, a symmetry-aware placer that
 //! searches for a placement, a matched-net router with the checker that
-//! judges its routes, a generator of unit-cell patterns for ratioed devices
+//! judges its routes, a compactor that shrinks a legal placement and
+//! certifies what holds its size, with the verifier of that certificate, a generator of unit-cell patterns for ratioed devices
 //! with the measurements that rank them, and the writer of a `klt gen-compose`
 //! request from a checked placement. The documents and every measurement are
 //! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.
@@ -90,6 +91,8 @@
 //! ```
 
 mod check;
+mod compact;
+mod compact_verify;
 mod emit;
 mod error;
 mod geometry;
@@ -104,6 +107,12 @@ mod validate;
 pub use check::{
     check, Kind, Quantity, Relation, Report, Value, Violation, MAX_VIOLATIONS, REPORT_SCHEMA,
 };
+pub use compact::{
+    compact, Case, CaseSplit, Certificate, CompactError, Proves, Report as CompactReport, Sense,
+    Side, Slack, Term, TermKind, Variable, COMPACT_SCHEMA, MAX_CASES, MAX_COMPACT_BLOCKS,
+    MAX_COMPACT_NETS, MAX_COMPACT_PINS, MAX_SLACK_ENTRIES, MAX_TERMS,
+};
+pub use compact_verify::verify_compaction;
 pub use emit::{
     emit, ComposeLayer, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection,
     EmitError, ExplicitPlacement, Label, Leg, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions,
