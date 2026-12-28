@@ -19,12 +19,24 @@ planner documents, and the answers this repository relies on:
     results/compose.json       the recorded gen-compose answer
     results/drc.json           the recorded drc answer
     results/lvs.json           the recorded lvs answer
+    results/route.json         the recorded route report, for a case whose
+                               problem routes; its `outcome.routes` is the
+                               routes document `emit --routes` hands to `klt`
 
 `fixtures/placed-ota` runs on `sky130A` and `fixtures/placed-ota-gf180mcu`
 on `gf180mcuD`; `--case` selects one. Nothing here depends on the process:
 `case.json` names the variant and the pins. The two cases share their
 symmetry axes and nets through `fixtures/placed-ota.shared.json`, which
 `scripts/shared-constraints.py` keeps each `problem.json` equal to.
+
+A case whose problem declares `routing.pairs` is routed between `place` and
+`emit`: `analog-pcell route` wires every pair, `emit --routes` hands the
+routes to `klt gen-compose` as the paths it draws, and the script judges the
+drawn result: every leg `klt` reports for a named path is `routed`, and the
+two nets of a pair the router reports as `mirrored` have the same
+`route_length_um` to within one database unit. `fixtures/routed-pair` is
+such a case. A path there runs from pin centre to pin centre and klt adds
+no stub length to it, so the lengths agree to floating-point roundoff.
 
 Commands
     check     place, emit, generate, compose and run DRC and LVS in a temporary
@@ -74,6 +86,53 @@ case = load_case_module()
 CaseError = case.CaseError
 EXIT_OK, EXIT_DRIFT, EXIT_USAGE, EXIT_FAILED = case.EXIT_OK, case.EXIT_DRIFT, case.EXIT_USAGE, case.EXIT_FAILED
 COPIED = ("plan.json", "problem.json", "compose-setup.json", "drc-request.json", "lvs-request.json")
+
+
+def routed_case(problem):
+    """Whether the problem declares net pairs for the router."""
+    return bool((problem.get("routing") or {}).get("pairs"))
+
+
+def route(binary, work, say):
+    """Route every pair of the problem and save the routes document emit reads."""
+    report = run_planner(binary, ["route", "--problem", "problem.json", "--placement", "placement.json"], work)
+    outcome = report["outcome"]
+    if outcome.get("status") != "routed":
+        cause = outcome.get("cause") or outcome.get("status")
+        raise CaseError(f"analog-pcell route: no route (status {outcome.get('status')}): {cause}")
+    if not outcome["check"]["satisfied"]:
+        check = outcome["check"]
+        defects = ", ".join(f"{d['kind']} {d.get('net', '')}".strip() for d in check["defects"][:5])
+        raise CaseError(f"analog-pcell route: the route checker found {check['defect_count']} defect(s): {defects}")
+    case.write_json(work / "routes.json", outcome["routes"])
+    for pair in outcome["pairs"]:
+        why = "" if pair["mirrored"] else f" ({pair['asymmetry']})"
+        say(f"analog-pcell route: {pair['a']} mirrors {pair['b']} about {pair['axis']}: {pair['mirrored']}{why}")
+    return report
+
+
+def route_problems(route_report, compose):
+    """What `klt` drew against what the planner asked for, for a routed case."""
+    problems = []
+    nets = {net["net"]: net for net in compose.get("nets") or []}
+    for net in nets.values():
+        for leg in net.get("legs") or []:
+            if not leg.get("routed"):
+                (a, b) = (f"{pin['block']}.{pin['port']}" for pin in leg["pins"])
+                problems.append(f"klt gen-compose did not draw the path of {net['net']} between {a} and {b}: {leg.get('reason')}")
+    dbu = compose.get("dbu_um")
+    if not isinstance(dbu, (int, float)) or not math.isfinite(dbu) or dbu <= 0:
+        problems.append(f"klt gen-compose reports invalid dbu_um {dbu!r}")
+        return problems
+    for pair in route_report["outcome"]["pairs"]:
+        if not pair["mirrored"]:
+            continue
+        lengths = [nets.get(name, {}).get("route_length_um") for name in (pair["a"], pair["b"])]
+        if any(length is None for length in lengths):
+            problems.append(f"mirrored pair {pair['a']}/{pair['b']}: klt gen-compose reports no length for both nets")
+        elif abs(lengths[0] - lengths[1]) > dbu:
+            problems.append(f"mirrored pair {pair['a']}/{pair['b']}: klt gen-compose drew {lengths[0]} um and {lengths[1]} um, more than {dbu} um apart")
+    return problems
 
 
 def run_planner(binary, arguments, work, json_output=True):
@@ -158,7 +217,7 @@ def placement_differences(problem, placement, compose):
     return messages
 
 
-def stage_problems(results, misplaced):
+def stage_problems(results, misplaced, route_report=None):
     compose = results["compose"]
     problems = []
     unrouted = compose.get("unrouted_nets") or []
@@ -169,6 +228,8 @@ def stage_problems(results, misplaced):
                 for leg in net.get("legs") or []:
                     if not leg.get("routed") and leg.get("reason"):
                         problems.append(f"  {net['net']}: {leg['reason'].split('; plane climb')[0]}")
+    if route_report is not None:
+        problems.extend(route_problems(route_report, compose))
     return problems + case.verification_problems(results["drc"], results["lvs"]) + misplaced
 
 
@@ -210,19 +271,20 @@ def regenerate(klt, binary, case_dir, work, say):
         case.write_json(work / entry["generator_report"], report)
         say(f"klt gen {entry['id']}: bbox {case.box(report['bbox_um'])}, {len(report.get('ports') or [])} ports")
     placement = place(binary, work, pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), say)
-    run_planner(
-        binary,
-        ["emit", "--problem", "problem.json", "--placement", "placement.json", "--setup", "compose-setup.json", "--output", "compose-request.json"],
-        work,
-        json_output=False,
-    )
-    say("analog-pcell emit: wrote compose-request.json")
     problem = case.load_json(work / "problem.json")
-    return problem, placement, case.run_stages(klt, pins, work)
+    route_report = route(binary, work, say) if routed_case(problem) else None
+    arguments = ["emit", "--problem", "problem.json", "--placement", "placement.json", "--setup", "compose-setup.json", "--output", "compose-request.json"]
+    if route_report is not None:
+        arguments += ["--routes", "routes.json"]
+    run_planner(binary, arguments, work, json_output=False)
+    say("analog-pcell emit: wrote compose-request.json")
+    return problem, placement, case.run_stages(klt, pins, work), route_report
 
 
-def record_results(fresh, work):
+def record_results(fresh, work, route_report):
     results = {stage: case.recorded(stage, report) for stage, report in fresh.items()}
+    if route_report is not None:
+        results["route"] = route_report
     # Compose echoes absolute stream paths. Keep the recording independent of the work directory.
     results["compose"]["blocks"] = [
         dict(block, source_path=os.path.relpath(block["source_path"], work))
@@ -247,12 +309,12 @@ def command_check(args, update):
     try:
         say = print
         say(f"analog-pcell: {binary}")
-        problem, placement, fresh = regenerate(args.klt, binary, case_dir, work, say)
+        problem, placement, fresh, route_report = regenerate(args.klt, binary, case_dir, work, say)
         for line in case.stage_summary(fresh, show_net_lengths=True):
             say(line)
         misplaced = placement_differences(problem, placement, fresh["compose"])
-        problems = stage_problems(fresh, misplaced)
-        results = record_results(fresh, work)
+        problems = stage_problems(fresh, misplaced, route_report)
+        results = record_results(fresh, work, route_report)
         if update:
             for stage, result in results.items():
                 case.write_json(case_dir / "results" / f"{stage}.json", result)
@@ -290,16 +352,30 @@ def command_selftest(args):
         committed = case.load_json(case_dir / "results" / "compose.json")
         lvs_request = case.load_json(case_dir / "lvs-request.json")
         lvs = case.load_json(case_dir / "results" / "lvs.json")
+        recorded_route = case.load_json(case_dir / "results" / "route.json") if routed_case(problem) else None
         with tempfile.TemporaryDirectory(prefix="klt-emit-selftest.") as scratch:
             for name in ("plan.json", "problem.json"):
                 shutil.copyfile(case_dir / name, Path(scratch) / name)
-            placement = place(binary, Path(scratch), pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), lambda line: None)
+            quiet = lambda line: None
+            placement = place(binary, Path(scratch), pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), quiet)
+            fresh_route = route(binary, Path(scratch), quiet) if recorded_route is not None else None
     except (CaseError, OSError, ValueError, KeyError) as error:
         print(f"klt-emit: error: {error}", file=sys.stderr)
         return EXIT_USAGE
 
     messages = placement_differences(problem, placement, committed)
     report(not messages, "a fresh place agrees with every block of the committed gen-compose answer", "\n        ".join(messages))
+    if fresh_route is not None:
+        differences = case.differences(recorded_route, fresh_route, "", "committed", "fresh")
+        report(not differences, "a fresh route report equals the committed one", "\n        ".join(differences))
+        pairs = fresh_route["outcome"]["pairs"]
+        report(any(pair["mirrored"] for pair in pairs), "the router mirrors at least one pair", ", ".join(f"{p['a']}/{p['b']}: {p['mirrored']}" for p in pairs))
+        for what, change in (
+            ("a leg klt did not draw", lambda: case.replaced(committed, "nets.0.legs.0.routed", False)),
+            ("a mirrored pair of unequal length", lambda: case.replaced(committed, "nets.1.route_length_um", committed["nets"][1]["route_length_um"] + 10 * committed["dbu_um"])),
+        ):
+            found = route_problems(fresh_route, change())
+            report(bool(found), f"route_problems names {what}", "\n        ".join(found))
     report(
         lvs_request.get("options", {}).get("anchor_top_level_pins") is True
         and lvs.get("top_level_pin_anchoring", {}).get("enabled") is True

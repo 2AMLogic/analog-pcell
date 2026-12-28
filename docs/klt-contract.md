@@ -116,11 +116,11 @@ The request names `klt.gen_compose.request/1`.
 | `placement.origins_um` | `{"x": …, "y": …}` per block: the translation added to the block's own `bbox_um` and ports. | [gen-compose.md, Request][compose-request] |
 | `placement.target_bbox_um` | The other form: where each block's `bbox_um` `(x0, y0)` corner lands. Never both. | [gen-compose.md, Request][compose-request] |
 | `connectivity[].net`, `.pins[].block`, `.pins[].port` | One entry per net with at least two pins. | [gen-compose.md, Request][compose-request] |
-| `connectivity[].waypoints_um` | For a two-pin net: composed-frame points the route must pass through. | [gen-compose.md, Request][compose-request] |
-| `connectivity[].legs[]` | Named legs of a net, each with its own `waypoints_um`. | [gen-compose.md, Request][compose-request] |
-| `connectivity[].layer_role`, `.width_um` | The plane and width of one net. | [gen-compose.md, Request][compose-request] |
+| `connectivity[].waypoints_um` | With a routes document, a net of one path: the corners and layer changes of the planner's route, its two pins included, as `[x, y]` or `[x, y, "layer_role"]`. Never written otherwise. | [gen-compose.md, Request][compose-request], [Changing plane mid-leg][compose-planes] |
+| `connectivity[].legs[]` | With a routes document, a net of several paths: `{from_pin, to_pin, layer_role, width_um, waypoints_um}` per path, between two pins of the net. | [gen-compose.md, Request][compose-request], [Known limitations][compose-legs] |
+| `connectivity[].layer_role`, `.width_um` | With a routes document, the plane and width of a net of one path, from the setup's `routing.layers` and the problem's layer width. | [gen-compose.md, Per-net routing planes][compose-planes] |
 | `pins[]` | `{net, block, port}` for a net that is labelled where it is, not routed. | [gen-compose.md, Request][compose-request] |
-| `routing.layer_role`, `routing.width_um` | Both required once any `routing` key is set. Omit `routing` to validate pins without drawing metal. | [gen-compose.md, Request][compose-request] |
+| `routing.layer_role`, `routing.width_um` | The setup's `routing`. With a routes document, the plane and width of the first path, since `klt` requires one and every net then names its own. Both required once any `routing` key is set. Omit `routing` to validate pins without drawing metal. | [gen-compose.md, Request][compose-request] |
 | `routing.cross_block_layer_role` | A second plane for a leg that would cross a block. | [gen-compose.md, Request][compose-request] |
 | `options.cell_name`, `options.output` | The composed cell and its stream. | [gen-compose.md, Request][compose-request] |
 | `options.check_placement` | `true` makes `klt gen-compose` refuse overlapping footprints and a block that outgrew its declared `bbox_um`. | [gen-compose.md, Opt-in placement gate][compose-gate] |
@@ -169,7 +169,7 @@ the problem.
 | `blocks[].id` | yes | A block of the problem. |
 | `blocks[].generator_report` | for a rigid block | Path of the block's `klt gen` response, relative to the setup file. |
 | `blocks[].variants[]` | for a variant-bearing block | `{variant_id, generator_report}`: one response per shape the block offers, so whichever the placement selects is at hand. |
-| `routing` | no | `{layer_role, width_um}`: the plane and width of every net. Absent, no metal is drawn: `klt` validates the nets and reports each one `unrouted`. |
+| `routing` | no | `{layer_role, width_um}`: the plane and width of every net, which `klt` then draws itself. With a routes document, `{layers: [{layer, layer_role}]}` instead: the `klt` role of each routing layer of the problem, each layer once and no two layers on one role; every path then names its own plane and width. Absent, no metal is drawn: `klt` validates the nets and reports each one `unrouted`. |
 | `pins[]` | no | `{net, block, port}`: a net of one pin, labelled where it is. Its net name must be unique across the labels and the problem's nets. |
 | `options.cell_name`, `options.output` | yes | The composed cell and its stream. |
 
@@ -199,8 +199,9 @@ status 1, nothing written). One that passes gives the request, field by field:
 | `options.cell_name`, `options.output` | The setup's. |
 
 Not written: `blocks[].abuts`, since the planner declares no abutment;
-`waypoints_um` and `legs[]`, since the planner's own routes are not handed to
-`klt` yet; and the per-net `layer_role` and `width_um`.
+`routing.cross_block_layer_role`, since a path that must change plane says so
+itself; and `waypoints_um`, `legs[]` and the per-net `layer_role` and
+`width_um` without a routes document, when `klt` draws every net itself.
 
 ### Units in both directions
 
@@ -222,21 +223,106 @@ command writes no request.
 | `Violations` | The checker finds a constraint broken. The report is carried. |
 | `Unchecked` | The layout plan has `rows`, `abutment` or a `device_groups[].orientation`, which the checker does not verify and the request would drop. |
 | `KeepOuts` | The problem has `keep_outs` and the setup has `routing`: the router of `klt gen-compose` never sees a keep-out, so a route could cross one. Without `routing` no metal is drawn, and the keep-outs hold as checked. |
-| `RoutingPairs` | The problem's `routing.pairs` is not empty: `klt gen-compose` routes each net on its own and mirrors nothing. |
-| `RoutingConstraints` | The problem declares a two-layer `routing` model and the setup requests metal. `klt gen-compose` cannot honor that model's layers, widths, spacings, via, grid, obstructions and pin layers. Omit setup `routing` to validate connectivity without drawing metal. |
+| `RoutingPairs` | The problem's `routing.pairs` is not empty and no routes document is given: `klt gen-compose` routes each net on its own and mirrors nothing. |
+| `RoutingConstraints` | The problem declares a two-layer `routing` model, the setup requests metal and no routes document is given. `klt gen-compose` cannot honor that model's layers, widths, spacings, via, grid, obstructions and pin layers. Omit setup `routing` to validate connectivity without drawing metal, or give the routes. |
+| `RouteViolations` | The route checker finds a rule broken in the routes document. Its report is printed instead, as for `Violations`. |
+| `UnroutedNets` | A net of the problem has no route in the routes document. `klt` would draw it on its own, without the planner's spacing, obstructions or other rules. |
+| `Route` | One route cannot be drawn as paths between pins; `net` names it and `problem` says what is wrong, as under [The planner's routes](#the-planners-routes). |
 | `DatabaseUnit` | A placement origin cannot be represented on its block's generator grid. |
 | `Footprint` | A block's `bbox` in the problem differs from its response's `bbox_um`, or a pin has no port of its name at its position. The placement was then computed on geometry `klt` will not draw. |
 | `Variant` | A response names another `pdk.variant` than the setup. |
 | `UnknownPort` | A `pins[]` label names a port its block's response does not have. |
 | `LabelOnNet` | A `pins[]` label lands on a port a routed net already connects, which `klt` rejects. |
 | `Report` | A response is malformed, lacks a non-empty `generator`, `cell_name` or `gds_path`, has an invalid port name, or has a coordinate off its own grid. The path is inside the response. |
-| `Input` | A document is malformed, there are no blocks to compose, or the setup disagrees with the problem. This includes a missing or duplicate block, a wrong response shape, an invalid option, a duplicate net name, an unknown label block or a port labelled twice. |
+| `Input` | A document is malformed, there are no blocks to compose, or the setup disagrees with the problem. This includes a missing or duplicate block, a wrong response shape, an invalid option, a duplicate net name, an unknown label block or a port labelled twice; and, for the routes, a routes document that disagrees with the problem, a `routing.layers` that names a layer the problem does not have, leaves one out, or puts two layers on one role, and `routing.layers` without a routes document. |
+
+## The planner's routes
+
+`analog-pcell emit --routes <file>` adds a fifth document, an
+`analog-pcell.routes/1`: the `outcome.routes` of `analog-pcell route`, or
+routes drawn by hand for the same placement ([formats.md](formats.md), Routes
+document). The planner's routes then reach the layout: `klt gen-compose`
+draws each one as the path it is told, instead of routing the net its own
+way.
+
+`emit` runs the route checker on the document first, with the problem and
+the placement, and refuses routes it finds defective with `RouteViolations`.
+It then needs every net of the problem to have a route there
+(`UnroutedNets` otherwise), since a net without one would be drawn by `klt`
+alone; `analog-pcell route` routes the nets of `routing.pairs` only, so a
+net in no pair needs a hand-drawn route or the problem needs no such net.
+With routes, `RoutingPairs` and `RoutingConstraints` no longer apply: the
+routes carry the two-layer model. `KeepOuts` still does, with or without
+routes, because `klt`'s own stubs and via ladders never see a keep-out.
+
+The setup's `routing.layers` maps each routing layer of the problem to a `klt`
+layer role. Each route becomes paths between the pins of its net:
+
+- **A net of two pins** is one path, written as the net's `layer_role`,
+  `width_um` and `waypoints_um`.
+- **A net of more pins** is a tree, as the router draws it. It is cut into
+  paths, each from a pin up to the nearest pin between it and the net's first
+  pin, which roots the tree. Every path is a `legs[]` entry between those two
+  pins. A path may run along a part of the tree another path already covers;
+  `klt` merges overlapping legs of one net ([gen-compose.md, Hand-routing
+  individual legs][compose-legs]).
+- **Waypoints** are the two pins and, between them, every corner and every
+  layer change of the path, in micrometres on the generator grid. A layer
+  change is `[x, y, "layer_role"]`, the role of the layer the path continues
+  on ([gen-compose.md, Changing plane mid-leg][compose-planes]). A layer
+  change right at a pin is not written: the leg's `layer_role` is the layer
+  of its first wire, and `klt` drops its own via from the pin to that plane.
+  With the pins as the first and last waypoint, `klt` draws the path from pin
+  centre to pin centre and nothing of its own between them; `waypoints_um`
+  may not be empty, which is why a straight path writes the two pins alone.
+- **Width** is the width of the path's wires on the problem's layer, the
+  layer's own unless the segment states one, in micrometres. A path of wires
+  of different widths is refused.
+
+A route is refused with `Route { net, problem }` when the form cannot carry
+it:
+
+| `problem` | When |
+| --- | --- |
+| `OffPath` | A wire or layer change lies at a point no path between two pins passes through: a branch that ends away from every pin, a piece apart from the rest, or a layer change nothing uses. |
+| `OffPin` | The route does not run through a pin of the net. The route checker is satisfied when a wire touches the pin's edge; a path cannot start anywhere but at the pin itself. |
+| `Coincident` | Two pins of the net are at one point, so the path between them has no length. |
+| `Loop` | The route joins two of its points twice. The router draws a tree, and paths between pins cannot cover a loop. |
+| `ViaRow` | A layer change of several via squares, where `klt` draws one via ladder. |
+| `Widths` | One path joins wires of different widths; `klt` draws one width per path. |
+| `Grid` | A waypoint or a width, in problem database units, is not representable on the `dbu_um` grid of a block's report. |
+
+What `emit` does not judge: whether the two nets of a pair mirror each other.
+The routes document holds geometry only; `analog-pcell route` reports each
+pair's `mirrored` and `asymmetry`, and `emit` carries the routes as drawn,
+mirrored or not. A pair is `crosses_axis` when each of its nets is symmetric
+about the axis on its own, as a net joining the two halves of a split device
+is, and such a pair is routed apart on purpose.
+
+What is handed on is the planner's centreline, not its geometry:
+
+- **klt's stubs and ladders.** `klt` draws its own approach stub at each pin
+  and its own via ladder at each layer change, the latter a cut with landing
+  pads of `klt`'s sizing; the problem's `routing.via.size` is not carried.
+  Where the planner's checker judged a via square, `klt` may draw a larger
+  pad, so `klt drc` on the composed stream stays the gate, as for any metal.
+- **Widths are floored by the deck.** `klt` refuses a path width below the
+  minimum of the plane it is drawn on, and of every plane it changes to, as
+  an application error ([gen-compose.md, Request][compose-request]). `emit`
+  writes the problem's widths; the script reports `klt`'s refusal.
+- **klt's obstacles are its own.** A path is checked against every block's
+  drawn geometry on its plane and against the routes drawn before it; a path
+  `klt` finds crossing a block is reported `routed: false` and, for a named
+  leg, the net may still be connected another way. So a caller reads
+  `nets[].legs[].routed`, not `nets[].status` ([gen-compose.md, Hand-routing
+  individual legs][compose-legs]). `scripts/klt-emit.py` refuses any leg not
+  `routed`.
 
 ## What is read back
 
 | Report | Fields read | Source |
 | --- | --- | --- |
-| `klt gen-compose`, `schema_version` 1 | `bbox_um`; `blocks[].offset_um`, `.bbox_um`, `.orientation`, `.placed_cell_name`, `.source_digest`; `nets[].status`, `.routed`, `.route_length_um`, `.legs[].reason`; `unrouted_nets[]`; `ports[]` and `pins[]`; `drc_hints.matched_groups[]`; `warnings[]` | [gen-compose.md, Response][compose-response], [`blocks[]` entries][compose-blocks], [`drc_hints` fields][compose-hints] |
+| `klt gen-compose`, `schema_version` 1 | `bbox_um`; `blocks[].offset_um`, `.bbox_um`, `.orientation`, `.placed_cell_name`, `.source_digest`; `nets[].status`, `.routed`, `.route_length_um`, `.legs[].routed`, `.legs[].pins`, `.legs[].route_length_um`, `.legs[].reason`; `unrouted_nets[]`; `ports[]` and `pins[]`; `drc_hints.matched_groups[]`; `warnings[]` | [gen-compose.md, Response][compose-response], [`blocks[]` entries][compose-blocks], [`drc_hints` fields][compose-hints] |
 | `klt drc`, `schema_version` 3 | `status`, `violation_count`, `rule_counts`, `violations[]`, `coverage` | [drc.md, Top-level fields][drc-fields] |
 | `klt lvs`, `schema_version` 3 | `status`, `counts`, `error_count`, `category_counts`, `mismatches[]`, `body_verification`, `device_parameter_coverage`, `net_correspondence[]`, `pin_set_difference` | [lvs.md, Top-level fields][lvs-fields] |
 
@@ -661,6 +747,149 @@ The exit codes are those of the `sky130` case. `scripts/shared-constraints.py
 check` compares both cases with the shared document, and `update` rewrites a
 case whose axes or nets differ from it.
 
+## The routed input pair case
+
+The planner's own routes reaching `klt`, under
+[`fixtures/routed-pair/`](../fixtures/routed-pair/): `scripts/klt-emit.py`
+runs `place`, `route`, `emit --routes`, `klt gen-compose`, `klt drc` and
+pin-anchored `klt lvs`, and judges what `klt` drew against what the planner
+asked for. It runs through the same script as the cases above with `--case`.
+
+### Circuit
+
+An NMOS input pair `M1`, `M2` whose tail is split into two units, `M5` and
+`M6`, one on each side of the axis, each drawn as its own block so that the
+two halves mirror each other. `TAILP` joins the drain-side terminal of `M1`
+to `M5`, `TAILN` those of `M2` and `M6`; the two tail gates are `VBIAS` and
+their other terminals `VSS`. `VINP` and `VINN` are the gates of `M1` and
+`M2`, `OUTP` and `OUTN` their other terminals, labelled where they are. Every
+device is drawn with `W` = 0.49 µm and `L` = 0.15 µm. The reference netlist
+is [`pair.spice`](../fixtures/routed-pair/pair.spice).
+
+### Blocks
+
+| Block | Generator | Parameters | `bbox_um` | Ports |
+| --- | --- | --- | --- | --- |
+| `t1`, `m1`, `m2`, `t2` | `mos_array` | one unit, no dummies, NFET, contacted gate | (-0.125, -0.15) to (1.215, 1.46) | `U0_S`, `U0_D`, `U0_G` |
+
+The requests are in [`blocks.json`](../fixtures/routed-pair/blocks.json).
+`W` is 0.49 µm so that the three ports of a unit share one 0.335 µm lattice
+in both directions: `U0_S` at (0.21, 0.245), `U0_D` at (0.88, 0.245) and
+`U0_G` at (0.545, 1.25). The router needs every pin of every net on a node
+of one grid, and `place` does not know of the grid, so the lattice is the
+one thing the case could not leave to the solver. At `W` = 1.0 µm the gate
+port stands 1.26 µm above the source and drain ports, three such pitches and
+0.255 µm, and no pitch that separates source from drain reaches it.
+
+### Problem
+
+[`problem.json`](../fixtures/routed-pair/problem.json) takes each `bbox` from
+`bbox_um` and each `pins` from `ports[]`, in database units, every pin on the
+problem's `li1` layer. `t1` and `t2` mirror about the vertical axis `diff`,
+and `m1` and `m2` do too, so the placer has two pairs of one size and no
+self-symmetric block. `min_spacing` is 0.67 µm, which the lattice accepts:
+the pair gaps the compacted packing leaves are even multiples of the pitch.
+
+The routing model names two layers, `li1` and `met1`, each 0.17 µm wide, and
+a 0.17 µm via. Every block obstructs `li1` and nothing else, which is what
+`mos_array` draws on: the router reaches a pin as a point and leaves it
+through a via, so every route runs on `met1` with a layer change at each of
+its pins. That is the form `klt` draws when a leg names the `metal2` plane,
+the sky130 role of `met1`, between two ports on `metal`, its role of `li1`:
+`klt` drops its own via at each pin and runs the backbone on `met1`, where
+the blocks draw nothing. The grid has pitch 0.335 µm, the least the widths
+and spacings allow, and the outline is the routing region around the row.
+
+The pairs are `VBIAS` with `VSS` and `TAILP` with `TAILN`, in that order. The
+first pair is declared so that the router routes both nets at all, since it
+routes the nets of `routing.pairs` only: each of the two is symmetric about
+the axis on its own, joining the two tail units across it, so each has a pin
+on either side and the router reports the pair `mirrored: false` with
+`asymmetry: "crosses_axis"` and routes them apart. The second pair is the
+mirrored one. The nets are in the order `TAILP`, `TAILN`, `VBIAS`, `VSS`,
+which is the order `klt gen-compose` routes them in; none crosses another.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update --case fixtures/routed-pair` with the
+pinned build, from the placement `place --seed 7 --moves 20000` finds
+(`moves_used` 2500, area 11 865 700 and wirelength 6030 database units). The
+same placement is found for every seed tried.
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (-1.875, -1.85) | `none` |
+| `t1` | (0.135, -1.85) | `none` |
+| `t2` | (3.235, -1.85) | `mirror_x` |
+| `m2` | (5.245, -1.85) | `mirror_x` |
+
+The axis `diff` is at x = 1.685 µm. `analog-pcell route` gives every net a
+straight `met1` wire with a layer change at each pin:
+
+| Net | From | To | Length | Pair |
+| --- | --- | --- | --- | --- |
+| `TAILP` | `m1.U0_D` | `t1.U0_S` | 1.34 µm | `TAILP` mirrors `TAILN`: `mirrored: true` |
+| `TAILN` | `m2.U0_D` | `t2.U0_S` | 1.34 µm | |
+| `VBIAS` | `t1.U0_G` | `t2.U0_G` | 2.01 µm | `VBIAS` with `VSS`: `mirrored: false`, `crosses_axis` |
+| `VSS` | `t1.U0_D` | `t2.U0_D` | 1.34 µm | |
+
+| Stage | Result |
+| --- | --- |
+| `klt gen` | Four blocks, no `warnings`. |
+| `emit --routes` | Four nets of two pins each, so four paths on `metal2` at 0.17 µm, each `waypoints_um` its two pins and nothing between: the wires have no corner and no layer change but at the pins. |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets routed and every leg `routed`: `TAILP` 1.34 µm, `TAILN` 1.34 µm, `VBIAS` 2.01 µm, `VSS` 1.34 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (-2, -2) to (5.37, -0.39) µm. |
+| `klt drc` | Exit 0. `status: clean`, 0 violations. 38 rules checked, 116 inapplicable, none unchecked or unknown. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. All 4 devices, 9 nets and 9 pins matched. 4 warnings: one `device.body_unverified`, two `topology` for the unused `pfet` and `pnp` classes, and `topology.top_level_pins_anchored`. |
+
+`TAILP` and `TAILN` are drawn as mirror images: `klt` reports 1.3399999999999999 µm
+and 1.3400000000000003 µm, which differ by floating-point roundoff, far
+inside the one database unit the script allows. No stub length is added,
+because each path's waypoints are the pins themselves and `klt` draws a
+backbone from waypoint to waypoint: `route_length_um` is the planner's own
+wire length. The [`route.json`](../fixtures/routed-pair/results/route.json)
+recorded beside the `klt` answers is the router's report, `mirrored` flags
+included.
+
+### What the case does not show
+
+- **A net of more than two pins, a corner or a layer change between pins.**
+  Every net here is a straight two-pin path, so the committed request uses
+  `waypoints_um` only. `legs[]`, corner waypoints and plane-bearing waypoints
+  are covered by the emitter's tests on hand-drawn routes, not by a `klt` run.
+- **The placement is not chosen for routability, but for the lattice.** The
+  compacted packing puts `m1`, `t1`, the axis, `t2`, `m2` in a row, and the
+  gaps it leaves are what make every pin a grid node. A tail drawn as one
+  self-symmetric block between the pair is stacked above or below it instead,
+  with its source and drain ports a whole device height from the pair's, and
+  the only pitch holding both rows is 0.005 µm, far finer than the wires
+  allow. That is why the tail is split into a pair.
+- **The routes are shorter than `klt`'s own.** The planner's `TAILP` is
+  1.34 µm against `klt`'s 19 µm `N1` above, but the two cases are different
+  circuits; the comparison to make is that no net here climbs a plane.
+- **Bodies, pins and rule coverage.** The layout draws no substrate tap, so
+  `body_verification.status` is `unverified`; the pins are labels, not routes
+  to an edge; and `klt drc` ran the curated `sky130` deck, a subset of the
+  PDK's rules.
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/routed-pair
+scripts/klt-emit.py update --case fixtures/routed-pair
+scripts/klt-emit.py selftest --case fixtures/routed-pair
+```
+
+The exit codes are those of the other solver-placed cases. For a case whose
+problem routes, `check` and `update` also run `analog-pcell route` between
+`place` and `emit`, record the router's report as `results/route.json` and
+compare it, and refuse the result when a leg `klt` reports for a named path
+is not `routed`, or when the two nets of a `mirrored` pair differ in
+`route_length_um` by more than one database unit. `selftest` places and
+routes again without `klt`, requires the fresh route report to equal the
+committed one and at least one pair to be mirrored, and checks that the
+length comparison tells a leg not drawn and a pair of unequal length apart.
+
 [gen-families]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#pdk-family-support-phase-2-generators
 
 [gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
@@ -682,6 +911,8 @@ case whose axes or nets differ from it.
 [compose-gate]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#opt-in-placement-gate-optionscheck_placement-6942
 [compose-orientation]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#block-orientation-mirrorrotate-1166
 [compose-rings]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#known-limitations-found-during-phase-3-bring-up-196
+[compose-planes]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#per-net-routing-planes-connectivitylayer_role-1655
+[compose-legs]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#known-limitations-found-during-phase-3-bring-up-196
 [compose-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen-compose.md#exit-codes-and-errors
 [drc-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#request-document
 [drc-fields]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/drc.md#top-level-fields

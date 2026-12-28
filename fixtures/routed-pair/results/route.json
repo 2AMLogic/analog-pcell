@@ -1,0 +1,190 @@
+{
+  "schema": "analog-pcell.route/1",
+  "max_not_routed": 256,
+  "outcome": {
+    "status": "routed",
+    "routes": {
+      "schema": "analog-pcell.routes/1",
+      "dbu_nm": 1,
+      "nets": [
+        {
+          "name": "VBIAS",
+          "segments": [
+            {
+              "layer": "met1",
+              "x0": 680,
+              "y0": -600,
+              "x1": 2690,
+              "y1": -600
+            }
+          ],
+          "vias": [
+            {
+              "x": 680,
+              "y": -600
+            },
+            {
+              "x": 2690,
+              "y": -600
+            }
+          ]
+        },
+        {
+          "name": "VSS",
+          "segments": [
+            {
+              "layer": "met1",
+              "x0": 1015,
+              "y0": -1605,
+              "x1": 2355,
+              "y1": -1605
+            }
+          ],
+          "vias": [
+            {
+              "x": 1015,
+              "y": -1605
+            },
+            {
+              "x": 2355,
+              "y": -1605
+            }
+          ]
+        },
+        {
+          "name": "TAILP",
+          "segments": [
+            {
+              "layer": "met1",
+              "x0": -995,
+              "y0": -1605,
+              "x1": 345,
+              "y1": -1605
+            }
+          ],
+          "vias": [
+            {
+              "x": -995,
+              "y": -1605
+            },
+            {
+              "x": 345,
+              "y": -1605
+            }
+          ]
+        },
+        {
+          "name": "TAILN",
+          "segments": [
+            {
+              "layer": "met1",
+              "x0": 3025,
+              "y0": -1605,
+              "x1": 4365,
+              "y1": -1605
+            }
+          ],
+          "vias": [
+            {
+              "x": 4365,
+              "y": -1605
+            },
+            {
+              "x": 3025,
+              "y": -1605
+            }
+          ]
+        }
+      ]
+    },
+    "nets": [
+      {
+        "name": "VBIAS",
+        "length": [
+          {
+            "layer": "li1",
+            "length": 0
+          },
+          {
+            "layer": "met1",
+            "length": 2010
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 20477941
+      },
+      {
+        "name": "VSS",
+        "length": [
+          {
+            "layer": "li1",
+            "length": 0
+          },
+          {
+            "layer": "met1",
+            "length": 1340
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 19985294
+      },
+      {
+        "name": "TAILP",
+        "length": [
+          {
+            "layer": "li1",
+            "length": 0
+          },
+          {
+            "layer": "met1",
+            "length": 1340
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 19985294
+      },
+      {
+        "name": "TAILN",
+        "length": [
+          {
+            "layer": "li1",
+            "length": 0
+          },
+          {
+            "layer": "met1",
+            "length": 1340
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 19985294
+      }
+    ],
+    "pairs": [
+      {
+        "a": "VBIAS",
+        "b": "VSS",
+        "axis": "diff",
+        "mirrored": false,
+        "asymmetry": "crosses_axis",
+        "resistance_mismatch_uohm": 492647
+      },
+      {
+        "a": "TAILP",
+        "b": "TAILN",
+        "axis": "diff",
+        "mirrored": true,
+        "asymmetry": null,
+        "resistance_mismatch_uohm": 0
+      }
+    ],
+    "check": {
+      "schema": "analog-pcell.route_check/1",
+      "satisfied": true,
+      "defect_count": 0,
+      "max_defects": 100,
+      "defects": []
+    },
+    "not_routed": [],
+    "not_routed_count": 0
+  }
+}

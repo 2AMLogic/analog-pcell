@@ -83,7 +83,7 @@
 //!         "blocks": [{"id": "m1", "generator_report": "m1.json"}, {"id": "m2", "generator_report": "m1.json"}],
 //!         "options": {"cell_name": "top", "output": "top.gds"}}"#,
 //! )?;
-//! let request = emit(&problem, &plan, &placement, &setup, &dir)?;
+//! let request = emit(&problem, &plan, &placement, &setup, &dir, None)?;
 //! assert_eq!(request.placement.origins_um["m1"].x, 1.0);
 //! # std::fs::remove_dir_all(&dir).unwrap();
 //! # Ok::<(), analog_pcell::EmitError>(())
@@ -105,9 +105,10 @@ pub use check::{
     check, Kind, Quantity, Relation, Report, Value, Violation, MAX_VIOLATIONS, REPORT_SCHEMA,
 };
 pub use emit::{
-    emit, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection, EmitError,
-    ExplicitPlacement, Label, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions, SetupBlock,
-    SetupVariant, UmPoint, COMPOSE_REQUEST_SCHEMA, COMPOSE_SETUP_SCHEMA, GEN_REPORT_SCHEMA_VERSION,
+    emit, ComposeLayer, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection,
+    EmitError, ExplicitPlacement, Label, Leg, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions,
+    RouteProblem, SetupBlock, SetupVariant, UmPoint, Waypoint, COMPOSE_REQUEST_SCHEMA,
+    COMPOSE_SETUP_SCHEMA, GEN_REPORT_SCHEMA_VERSION,
 };
 pub use error::{Document, InputError};
 pub use model::{

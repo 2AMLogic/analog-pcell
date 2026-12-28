@@ -5,8 +5,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use analog_pcell::{
-    emit, place, ComposeRequest, ComposeSetup, Document, EmitError, InputError, Kind, LayoutPlan,
-    Mismatch, Options, Orientation, Outcome, PlaceReport, Placement, Problem,
+    emit, place, route, ComposeRequest, ComposeRouting, ComposeSetup, Defect, Document, EmitError,
+    InputError, Kind, LayoutPlan, Leg, Mismatch, Options, Orientation, Outcome, PlaceReport,
+    Placement, Point, Problem, RouteOutcome, RouteProblem, Routes, Waypoint,
 };
 use serde_json::{json, Value as Json};
 
@@ -137,8 +138,26 @@ fn run(
     placement: &Placement,
     setup: &Json,
 ) -> Result<ComposeRequest, EmitError> {
+    run_routed(scratch, problem, plan, placement, setup, None)
+}
+
+fn run_routed(
+    scratch: &Scratch,
+    problem: &Json,
+    plan: &Json,
+    placement: &Placement,
+    setup: &Json,
+    routes: Option<&Routes>,
+) -> Result<ComposeRequest, EmitError> {
     let (problem, plan) = typed(problem, plan);
-    emit(&problem, &plan, placement, &setup_of(setup), scratch.path())
+    emit(
+        &problem,
+        &plan,
+        placement,
+        &setup_of(setup),
+        scratch.path(),
+        routes,
+    )
 }
 
 fn committed_setup() -> Json {
@@ -202,7 +221,7 @@ fn a_placement_of_the_five_transistor_case_becomes_the_request() {
         .collect();
     assert_eq!(nets, [("VOUT", 2), ("VDD", 2), ("N1", 4), ("TAIL", 3)]);
     assert_eq!(request.pins.len(), 4);
-    assert_eq!(request.routing.as_ref().unwrap().width_um, 0.17);
+    assert_eq!(request.routing.as_ref().unwrap().width_um, Some(0.17));
 }
 
 #[test]
@@ -951,4 +970,673 @@ fn a_typed_error_names_what_it_refused() {
         problem_dbu_nm: 1
     })
     .contains("m1"));
+}
+
+/// The committed routed case: placed, routed, and its routes document.
+fn routed_pair(scratch: &Scratch) -> (Json, Json, Placement, Routes) {
+    let case = repository().join("fixtures/routed-pair");
+    let problem = json_of(&case.join("problem.json"));
+    let plan = json_of(&case.join("plan.json"));
+    write_reports(scratch, &problem);
+    let (typed_problem, typed_plan) = typed(&problem, &plan);
+    let found: PlaceReport = place(
+        &typed_problem,
+        &typed_plan,
+        &Options {
+            seed: 7,
+            moves: 20_000,
+        },
+    )
+    .map_err(|e| e.to_string())
+    .unwrap();
+    let Outcome::Placed { placement, .. } = found.outcome else {
+        panic!("{:?}", found.outcome);
+    };
+    let report = route(&typed_problem, &typed_plan, &placement)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let RouteOutcome::Routed { routes, pairs, .. } = report.outcome else {
+        panic!("{:?}", report.outcome);
+    };
+    assert!(pairs.iter().any(|p| p.mirrored), "a pair is mirrored");
+    (problem, plan, placement, routes)
+}
+
+fn routed_setup() -> Json {
+    json_of(&repository().join("fixtures/routed-pair/compose-setup.json"))
+}
+
+fn json_text(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+fn waypoint(x: f64, y: f64) -> Waypoint {
+    Waypoint {
+        x,
+        y,
+        layer_role: None,
+    }
+}
+
+#[test]
+fn the_routed_case_hands_its_routes_to_klt_as_waypoints() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, routes) = routed_pair(&scratch);
+    let setup = routed_setup();
+    let request = run_routed(&scratch, &problem, &plan, &placement, &setup, Some(&routes)).unwrap();
+
+    assert_eq!(
+        request.routing,
+        Some(ComposeRouting {
+            layer_role: Some("metal2".into()),
+            width_um: Some(0.17),
+            layers: None,
+        })
+    );
+    let nets: Vec<&str> = request
+        .connectivity
+        .iter()
+        .map(|n| n.net.as_str())
+        .collect();
+    assert_eq!(nets, ["TAILP", "TAILN", "VBIAS", "VSS"]);
+    for net in &request.connectivity {
+        assert_eq!(net.layer_role.as_deref(), Some("metal2"), "{}", net.net);
+        assert_eq!(net.width_um, Some(0.17), "{}", net.net);
+        assert!(net.legs.is_empty(), "{}", net.net);
+        assert_eq!(net.waypoints_um.len(), 2, "{}", net.net);
+    }
+    assert_eq!(
+        request.connectivity[0].waypoints_um,
+        [waypoint(-0.995, -1.605), waypoint(0.345, -1.605)]
+    );
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        written["connectivity"][0]["waypoints_um"],
+        json_text("[[-0.995, -1.605], [0.345, -1.605]]")
+    );
+    assert!(written["connectivity"][0].get("legs").is_none());
+    assert_eq!(
+        written["routing"],
+        json!({"layer_role": "metal2", "width_um": 0.17})
+    );
+
+    // TAILN is the mirror image of TAILP about the axis at x = 1.685 um.
+    let (a, b) = (
+        &request.connectivity[0].waypoints_um,
+        &request.connectivity[1].waypoints_um,
+    );
+    for (p, q) in a.iter().zip(b) {
+        assert!((2.0 * 1.685 - p.x - q.x).abs() < 1e-12 && p.y == q.y);
+    }
+}
+
+#[test]
+fn the_routed_case_without_its_routes_is_refused_as_before() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, _routes) = routed_pair(&scratch);
+    let error = run(&scratch, &problem, &plan, &placement, &routed_setup()).unwrap_err();
+    let EmitError::Input(e) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        (e.document, e.path.as_str()),
+        (Document::ComposeSetup, "routing.layers")
+    );
+
+    let mut plain = routed_setup();
+    plain["routing"] = json!({"layer_role": "metal2", "width_um": 0.17});
+    let error = run(&scratch, &problem, &plan, &placement, &plain).unwrap_err();
+    let EmitError::RoutingPairs(pairs) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(pairs.len(), 2);
+}
+
+#[test]
+fn a_net_of_the_problem_without_a_route_is_refused_by_name() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, routes) = routed_pair(&scratch);
+    let without: Routes = serde_json::from_value(json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": routes.nets.iter().filter(|r| r.name != "VSS").map(|r| serde_json::to_value(r).unwrap()).collect::<Vec<_>>()
+    }))
+    .unwrap();
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &routed_setup(),
+        Some(&without),
+    )
+    .unwrap_err();
+    assert_eq!(error, EmitError::UnroutedNets(vec!["VSS".into()]));
+    assert!(error.to_string().contains("VSS"));
+}
+
+#[test]
+fn routes_the_checker_rejects_are_refused_with_its_report() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, mut routes) = routed_pair(&scratch);
+    routes
+        .nets
+        .iter_mut()
+        .find(|route| route.name == "TAILP")
+        .unwrap()
+        .segments[0]
+        .x1 -= 335;
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &routed_setup(),
+        Some(&routes),
+    )
+    .unwrap_err();
+    let EmitError::RouteViolations(report) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(!report.satisfied);
+    assert!(report
+        .defects
+        .iter()
+        .any(|d| matches!(d, Defect::Open { net, .. } if net == "TAILP")));
+}
+
+#[test]
+fn the_setup_names_a_distinct_role_for_every_routing_layer() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, routes) = routed_pair(&scratch);
+    let layers = |entries: Json| {
+        let mut setup = routed_setup();
+        setup["routing"] = json!({"layers": entries});
+        setup
+    };
+    let refused = |setup: &Json| {
+        let error =
+            run_routed(&scratch, &problem, &plan, &placement, setup, Some(&routes)).unwrap_err();
+        let EmitError::Input(e) = error else {
+            panic!("{error:?}");
+        };
+        (e.document, e.path)
+    };
+    assert_eq!(
+        refused(&layers(json!([{"layer": "li1", "layer_role": "metal"}]))),
+        (Document::ComposeSetup, "routing.layers".into())
+    );
+    assert_eq!(
+        refused(&layers(json!([
+            {"layer": "li1", "layer_role": "metal"},
+            {"layer": "li", "layer_role": "metal2"}
+        ]))),
+        (Document::ComposeSetup, "routing.layers[1].layer".into())
+    );
+    assert_eq!(
+        refused(&layers(json!([
+            {"layer": "li1", "layer_role": "metal"},
+            {"layer": "met1", "layer_role": "metal"}
+        ]))),
+        (
+            Document::ComposeSetup,
+            "routing.layers[1].layer_role".into()
+        )
+    );
+    assert_eq!(
+        refused(&layers(json!([
+            {"layer": "li1", "layer_role": "metal"},
+            {"layer": "li1", "layer_role": "metal2"}
+        ]))),
+        (Document::ComposeSetup, "routing.layers[1].layer".into())
+    );
+    assert_eq!(
+        refused(&layers(json!([]))),
+        (Document::ComposeSetup, "routing.layers".into())
+    );
+    let mut both = routed_setup();
+    both["routing"]["layer_role"] = json!("metal");
+    assert_eq!(refused(&both), (Document::ComposeSetup, "routing".into()));
+    assert!(run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &layers(json!([
+            {"layer": "met1", "layer_role": "metal2"},
+            {"layer": "li1", "layer_role": "metal"}
+        ])),
+        Some(&routes)
+    )
+    .is_ok());
+}
+
+/// A hand-drawn case: three blocks whose net joins a west pin, an east pin
+/// and a north pin, routed as a T on the upper layer.
+fn tee(scratch: &Scratch) -> (Json, Json, Placement, Routes) {
+    let pins = json!([
+        {"name": "W", "x": 0, "y": 50, "layer": "l1"},
+        {"name": "E", "x": 100, "y": 50, "layer": "l1"},
+        {"name": "N", "x": 50, "y": 100, "layer": "l1"}
+    ]);
+    let block = |id: &str| json!({"id": id, "bbox": {"x0": 0, "y0": 0, "x1": 100, "y1": 100}, "obstructs": [], "pins": pins});
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [block("a"), block("b"), block("c")],
+        "min_spacing": 20,
+        "nets": [{"name": "N", "pins": [{"block": "a", "pin": "E"}, {"block": "b", "pin": "W"}, {"block": "c", "pin": "N"}]}],
+        "routing": {
+            "layers": [
+                {"id": "l1", "width": 10, "spacing": 1, "sheet_resistance": 1},
+                {"id": "l2", "width": 10, "spacing": 1, "sheet_resistance": 1}
+            ],
+            "via": {"size": 5, "resistance": 1},
+            "grid": {"pitch": 20, "x": 0, "y": 0},
+            "pairs": []
+        }
+    });
+    let plan = json!({"device_groups": [{"id": "a"}, {"id": "b"}, {"id": "c"}]});
+    write_reports(scratch, &problem);
+    let placement = Placement::from_json(
+        r#"{"schema": "analog-pcell.placement/1", "dbu_nm": 1, "blocks": [
+            {"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 300, "y": 0}, {"id": "c", "x": 100, "y": 200}]}"#,
+    )
+    .unwrap();
+    let routes = tee_routes(&[
+        json!({"layer": "l2", "x0": 100, "y0": 50, "x1": 300, "y1": 50}),
+        json!({"layer": "l2", "x0": 200, "y0": 50, "x1": 200, "y1": 300}),
+        json!({"layer": "l2", "x0": 150, "y0": 300, "x1": 200, "y1": 300}),
+    ]);
+    (problem, plan, placement, routes)
+}
+
+fn tee_routes(segments: &[Json]) -> Routes {
+    routes_of(segments, &[[100, 50], [300, 50], [150, 300]])
+}
+
+fn routes_of(segments: &[Json], vias: &[[i64; 2]]) -> Routes {
+    let nets = json!([{
+        "name": "N",
+        "segments": segments,
+        "vias": vias.iter().map(|[x, y]| json!({"x": x, "y": y})).collect::<Vec<_>>(),
+    }]);
+    serde_json::from_value(json!({"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": nets}))
+        .unwrap()
+}
+
+fn tee_setup() -> Json {
+    let blocks: Vec<Json> = ["a", "b", "c"]
+        .iter()
+        .map(|id| json!({"id": id, "generator_report": format!("gen/{id}.json")}))
+        .collect();
+    json!({
+        "schema": "analog-pcell.compose_setup/1", "pdk": {"variant": "sky130A"},
+        "blocks": blocks,
+        "routing": {"layers": [{"layer": "l1", "layer_role": "metal"}, {"layer": "l2", "layer_role": "metal2"}]},
+        "options": {"cell_name": "top", "output": "top.gds"}
+    })
+}
+
+#[test]
+fn a_larger_net_becomes_named_legs_between_its_pins() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, routes) = tee(&scratch);
+    let request = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&routes),
+    )
+    .unwrap();
+    let [net] = request.connectivity.as_slice() else {
+        panic!("{:?}", request.connectivity);
+    };
+    assert!(net.layer_role.is_none() && net.width_um.is_none() && net.waypoints_um.is_empty());
+    let pins = |block: &str, port: &str| analog_pcell::PortRef {
+        block: block.into(),
+        port: port.into(),
+    };
+    assert_eq!(
+        net.legs,
+        [
+            Leg {
+                from_pin: pins("a", "E"),
+                to_pin: pins("b", "W"),
+                layer_role: "metal2".into(),
+                width_um: 0.01,
+                waypoints_um: vec![waypoint(0.1, 0.05), waypoint(0.3, 0.05)],
+            },
+            Leg {
+                from_pin: pins("a", "E"),
+                to_pin: pins("c", "N"),
+                layer_role: "metal2".into(),
+                width_um: 0.01,
+                waypoints_um: vec![
+                    waypoint(0.1, 0.05),
+                    waypoint(0.2, 0.05),
+                    waypoint(0.2, 0.3),
+                    waypoint(0.15, 0.3),
+                ],
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_layer_change_inside_a_leg_is_a_plane_bearing_waypoint() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, _) = tee(&scratch);
+    let routes = routes_of(
+        &[
+            json!({"layer": "l2", "x0": 100, "y0": 50, "x1": 300, "y1": 50}),
+            json!({"layer": "l2", "x0": 200, "y0": 50, "x1": 200, "y1": 300}),
+            json!({"layer": "l1", "x0": 150, "y0": 300, "x1": 200, "y1": 300}),
+        ],
+        &[[100, 50], [300, 50], [200, 300]],
+    );
+    let request = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&routes),
+    )
+    .unwrap();
+    assert_eq!(
+        request.connectivity[0].legs[1].waypoints_um,
+        [
+            waypoint(0.1, 0.05),
+            waypoint(0.2, 0.05),
+            Waypoint {
+                x: 0.2,
+                y: 0.3,
+                layer_role: Some("metal".into()),
+            },
+            waypoint(0.15, 0.3),
+        ]
+    );
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        written["connectivity"][0]["legs"][1]["waypoints_um"],
+        json_text("[[0.1, 0.05], [0.2, 0.05], [0.2, 0.3, \"metal\"], [0.15, 0.3]]")
+    );
+}
+
+#[test]
+fn a_route_the_legs_cannot_draw_is_refused_naming_the_net_and_what_is_wrong() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, _) = tee(&scratch);
+    let wire = |layer: &str, x0: i64, y0: i64, x1: i64, y1: i64, width: Option<i64>| {
+        let mut s = json!({"layer": layer, "x0": x0, "y0": y0, "x1": x1, "y1": y1});
+        if let Some(width) = width {
+            s["width"] = json!(width);
+        }
+        s
+    };
+    let refused = |segments: &[Json]| {
+        let routes = tee_routes(segments);
+        let error = run_routed(
+            &scratch,
+            &problem,
+            &plan,
+            &placement,
+            &tee_setup(),
+            Some(&routes),
+        )
+        .unwrap_err();
+        let EmitError::Route { net, problem } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(net, "N");
+        problem
+    };
+    let trunk = [
+        wire("l2", 100, 50, 300, 50, None),
+        wire("l2", 200, 50, 200, 300, None),
+        wire("l2", 150, 300, 200, 300, None),
+    ];
+    let mut dangling = trunk.to_vec();
+    dangling.push(wire("l2", 250, 50, 250, 100, None));
+    assert_eq!(
+        refused(&dangling),
+        RouteProblem::OffPath(Point { x: 250, y: 100 })
+    );
+
+    let mut spare_via = tee_routes(&trunk);
+    spare_via.nets[0].vias[0].count = 2;
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&spare_via),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        EmitError::Route {
+            net: "N".into(),
+            problem: RouteProblem::ViaRow {
+                at: Point { x: 100, y: 50 },
+                count: 2,
+            },
+        }
+    );
+
+    let mut looped = trunk.to_vec();
+    looped.extend([
+        wire("l2", 100, 50, 100, 100, None),
+        wire("l2", 100, 100, 300, 100, None),
+        wire("l2", 300, 50, 300, 100, None),
+    ]);
+    assert_eq!(
+        refused(&looped),
+        RouteProblem::Loop(Point { x: 200, y: 100 })
+    );
+
+    let mut widths = trunk.clone();
+    widths[1] = wire("l2", 200, 50, 200, 300, Some(20));
+    assert_eq!(
+        refused(&widths),
+        RouteProblem::Widths {
+            a: ("l2".into(), 10),
+            b: ("l2".into(), 20),
+        }
+    );
+
+    // The wire touches the first pin's edge without running through it.
+    let mut grazing = tee_routes(&[
+        wire("l2", 100, 55, 300, 55, None),
+        wire("l2", 300, 50, 300, 55, None),
+        wire("l2", 200, 55, 200, 300, None),
+        wire("l2", 150, 300, 200, 300, None),
+    ]);
+    grazing.nets[0].vias[0] = analog_pcell::ViaChange {
+        x: 100,
+        y: 55,
+        count: 1,
+    };
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&grazing),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        EmitError::Route {
+            net: "N".into(),
+            problem: RouteProblem::OffPin {
+                block: "a".into(),
+                port: "E".into(),
+            },
+        }
+    );
+}
+
+#[test]
+fn a_point_or_width_off_the_generator_grid_is_refused() {
+    let scratch = Scratch::new();
+    let (mut problem, plan, placement, _) = tee(&scratch);
+    for block in problem["blocks"].as_array_mut().unwrap() {
+        let mut response = report(block);
+        response["dbu_um"] = json!(0.005);
+        scratch.write(
+            &format!("gen/{}.json", block["id"].as_str().unwrap()),
+            &response.to_string(),
+        );
+    }
+    problem["routing"]["layers"][0]["width"] = json!(17);
+    problem["routing"]["layers"][1]["width"] = json!(17);
+    let routes = tee_routes(&[
+        json!({"layer": "l2", "x0": 100, "y0": 50, "x1": 300, "y1": 50}),
+        json!({"layer": "l2", "x0": 200, "y0": 50, "x1": 200, "y1": 300}),
+        json!({"layer": "l2", "x0": 150, "y0": 300, "x1": 200, "y1": 300}),
+    ]);
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&routes),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        EmitError::Route {
+            net: "N".into(),
+            problem: RouteProblem::Grid {
+                what: "width",
+                block: "a".into(),
+                coordinate: 17,
+                report_dbu_um: 0.005,
+                problem_dbu_nm: 1,
+            },
+        }
+    );
+
+    problem["routing"]["layers"][0]["width"] = json!(10);
+    problem["routing"]["layers"][1]["width"] = json!(10);
+    // A corner of the route is off the grid, the pins on it.
+    let routes = tee_routes(&[
+        json!({"layer": "l2", "x0": 100, "y0": 50, "x1": 300, "y1": 50}),
+        json!({"layer": "l2", "x0": 203, "y0": 50, "x1": 203, "y1": 300}),
+        json!({"layer": "l2", "x0": 150, "y0": 300, "x1": 203, "y1": 300}),
+    ]);
+    let error = run_routed(
+        &scratch,
+        &problem,
+        &plan,
+        &placement,
+        &tee_setup(),
+        Some(&routes),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        EmitError::Route {
+            net: "N".into(),
+            problem: RouteProblem::Grid {
+                what: "waypoint x",
+                block: "a".into(),
+                coordinate: 203,
+                report_dbu_um: 0.005,
+                problem_dbu_nm: 1,
+            },
+        }
+    );
+}
+
+#[test]
+fn a_typed_error_names_the_net_of_a_route_it_refused() {
+    let show = |problem: RouteProblem| {
+        EmitError::Route {
+            net: "N".into(),
+            problem,
+        }
+        .to_string()
+    };
+    assert!(show(RouteProblem::OffPath(Point { x: 3, y: 4 })).contains("(3, 4)"));
+    assert!(show(RouteProblem::OffPin {
+        block: "a".into(),
+        port: "E".into(),
+    })
+    .contains("a.E"));
+    assert!(show(RouteProblem::Coincident {
+        block: "a".into(),
+        port: "E2".into(),
+    })
+    .contains("a.E2"));
+    assert!(show(RouteProblem::ViaRow {
+        at: Point { x: 3, y: 4 },
+        count: 2,
+    })
+    .contains("2 via squares"));
+    assert!(show(RouteProblem::Widths {
+        a: ("l1".into(), 10),
+        b: ("l2".into(), 20),
+    })
+    .contains("\"l2\""));
+}
+
+#[test]
+fn the_command_hands_routes_over_or_prints_the_report_of_the_routes_it_refuses() {
+    let scratch = Scratch::new();
+    let (problem, _, placement, mut routes) = routed_pair(&scratch);
+    let case = repository().join("fixtures/routed-pair");
+    std::fs::copy(case.join("plan.json"), scratch.path().join("plan.json")).unwrap();
+    scratch.write("problem.json", &problem.to_string());
+    scratch.write("placement.json", &placement_json(&placement));
+    scratch.write("compose-setup.json", &routed_setup().to_string());
+    let output = scratch.path().join("build/compose-request.json");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    let run = |routes: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_analog-pcell"));
+        command
+            .current_dir(scratch.path())
+            .arg("emit")
+            .arg("--problem")
+            .arg("problem.json")
+            .arg("--placement")
+            .arg("placement.json")
+            .arg("--setup")
+            .arg("compose-setup.json")
+            .arg("--output")
+            .arg(&output);
+        if let Some(routes) = routes {
+            command.arg("--routes").arg(routes);
+        }
+        command.output().unwrap()
+    };
+    scratch.write("routes.json", &serde_json::to_string(&routes).unwrap());
+    let done = run(Some("routes.json"));
+    assert_eq!(done.status.code(), Some(0), "{done:?}");
+    let request: Json = serde_json::from_str(&read(&output)).unwrap();
+    assert_eq!(
+        request["connectivity"][2]["waypoints_um"],
+        json!([[0.68, -0.6], [2.69, -0.6]])
+    );
+    std::fs::remove_file(&output).unwrap();
+
+    routes
+        .nets
+        .iter_mut()
+        .find(|route| route.name == "TAILP")
+        .unwrap()
+        .segments[0]
+        .x1 -= 335;
+    scratch.write("routes.json", &serde_json::to_string(&routes).unwrap());
+    let done = run(Some("routes.json"));
+    assert_eq!(done.status.code(), Some(1), "{done:?}");
+    let report: Json = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(report["schema"], "analog-pcell.route_check/1");
+    assert_eq!(report["satisfied"], false);
+    assert!(!output.exists(), "no request was written");
 }

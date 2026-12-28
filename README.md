@@ -11,9 +11,11 @@ shapes a block offers and searches small problems exactly; a matched-net
 router that mirrors each declared net pair about its axis, reports each
 net's resistance and each pair's mismatch, and has its routes checked by
 code separate from the router; and an emitter of `klt gen-compose` requests
-from a placement the checker accepts. The five-transistor OTA is placed,
-emitted and verified on `sky130` and on `gf180mcu` from one constraint
-document.
+from a placement the checker accepts, which with `--routes` hands the
+router's routes to `klt` as the paths it draws. The five-transistor OTA is
+placed, emitted and verified on `sky130` and on `gf180mcu` from one
+constraint document, and an input pair with a split tail is placed, routed
+and verified on `sky130` with the planner's own routes.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -33,6 +35,11 @@ cargo run -p analog-pcell -- route \
 cargo run -p analog-pcell -- emit \
   --problem fixtures/placed-ota/problem.json --placement placement.json \
   --setup fixtures/placed-ota/compose-setup.json --output compose-request.json
+
+cargo run -p analog-pcell -- emit \
+  --problem fixtures/routed-pair/problem.json --placement placement.json \
+  --setup fixtures/routed-pair/compose-setup.json --routes routes.json \
+  --output compose-request.json
 ```
 
 `check` prints a JSON report of each broken constraint and exits with status
@@ -52,7 +59,9 @@ length per layer, the via count and the resistance of every net, the
 resistance mismatch of every pair, and a separate checker's verdict on
 widths, vias, shorts, spacing and opens. `emit` writes a `klt gen-compose` request with
 explicit origins in micrometres for a placement the checker accepts, and
-refuses, naming it, anything the request cannot carry. The document formats, what each check measures,
+refuses, naming it, anything the request cannot carry; given the routes
+document, it checks the routes, then writes each as the path `klt` draws.
+The document formats, what each check measures,
 the placer's guarantees, the router's and what a pattern measures are in
 [`docs/formats.md`](docs/formats.md).
 
@@ -80,7 +89,10 @@ whose block footprints are committed under
 carries from `place` through `klt gen-compose`, `klt drc` and `klt lvs`. The
 two take their symmetry axes and nets from one document,
 [`fixtures/placed-ota.shared.json`](fixtures/placed-ota.shared.json), and
-differ only in what the process changes.
+differ only in what the process changes. A third, the
+[`routed-pair`](fixtures/routed-pair/) case, goes from `place` and `route`
+through `emit --routes` to the same three `klt` stages, so the planner's
+routes are the ones drawn.
 
 ## Correctness
 

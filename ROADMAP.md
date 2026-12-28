@@ -26,12 +26,14 @@ licence gate, format, clippy and test jobs run in CI.
 
 4. Matched-net router.
 5. `klayout-tools` plan emission and retargeting. A first `emit` writes the
-   request from a placement the checker accepts, and
+   request from a placement the checker accepts, and with `--routes` hands
+   the router's own routes to `klt` as the paths it draws;
    [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose`,
    `klt drc` and pin-anchored `klt lvs` on it for the `sky130` and
    `gf180mcu` cases, which take their axes and nets from one constraint
-   document. Passing the planner's own routes to `klt` and running the case
-   on `sg13g2` remain open.
+   document, and for a `sky130` case whose mirrored pair is routed by the
+   planner. Routing the `gf180mcu` cases and running one on `sg13g2` remain
+   open.
 
 ## Not planned
 

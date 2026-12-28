@@ -1,0 +1,38 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    { "id": "t1", "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1460 }, "obstructs": ["li1"],
+      "pins": [ { "name": "U0_S", "x": 210, "y": 245, "layer": "li1" }, { "name": "U0_D", "x": 880, "y": 245, "layer": "li1" }, { "name": "U0_G", "x": 545, "y": 1250, "layer": "li1" } ] },
+    { "id": "m1", "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1460 }, "obstructs": ["li1"],
+      "pins": [ { "name": "U0_S", "x": 210, "y": 245, "layer": "li1" }, { "name": "U0_D", "x": 880, "y": 245, "layer": "li1" }, { "name": "U0_G", "x": 545, "y": 1250, "layer": "li1" } ] },
+    { "id": "m2", "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1460 }, "obstructs": ["li1"],
+      "pins": [ { "name": "U0_S", "x": 210, "y": 245, "layer": "li1" }, { "name": "U0_D", "x": 880, "y": 245, "layer": "li1" }, { "name": "U0_G", "x": 545, "y": 1250, "layer": "li1" } ] },
+    { "id": "t2", "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1460 }, "obstructs": ["li1"],
+      "pins": [ { "name": "U0_S", "x": 210, "y": 245, "layer": "li1" }, { "name": "U0_D", "x": 880, "y": 245, "layer": "li1" }, { "name": "U0_G", "x": 545, "y": 1250, "layer": "li1" } ] }
+  ],
+  "min_spacing": 670,
+  "symmetry_axes": [
+    { "id": "diff", "axis": "vertical", "pairs": [ { "a": "m1", "b": "m2" }, { "a": "t1", "b": "t2" } ] }
+  ],
+  "outline": { "x0": -2000, "y0": -2000, "x1": 6800, "y1": 0 },
+  "nets": [
+    { "name": "TAILP", "pins": [ { "block": "m1", "pin": "U0_D" }, { "block": "t1", "pin": "U0_S" } ] },
+    { "name": "TAILN", "pins": [ { "block": "m2", "pin": "U0_D" }, { "block": "t2", "pin": "U0_S" } ] },
+    { "name": "VBIAS", "pins": [ { "block": "t1", "pin": "U0_G" }, { "block": "t2", "pin": "U0_G" } ] },
+    { "name": "VSS", "pins": [ { "block": "t1", "pin": "U0_D" }, { "block": "t2", "pin": "U0_D" } ] }
+  ],
+  "routing": {
+    "layers": [
+      { "id": "li1", "width": 170, "spacing": 160, "sheet_resistance": 125 },
+      { "id": "met1", "width": 170, "spacing": 140, "sheet_resistance": 125 }
+    ],
+    "via": { "size": 170, "resistance": 9500 },
+    "grid": { "pitch": 335, "x": 10, "y": 70 },
+    "pairs": [
+      { "a": "VBIAS", "b": "VSS", "axis": "diff" },
+      { "a": "TAILP", "b": "TAILN", "axis": "diff" }
+    ]
+  }
+}
