@@ -408,7 +408,8 @@ rounded up to whole units of its variables.
 | `route_outline` | `[s]`, `side` | `low`: `lo(s) >= o0`; `high`: `hi(s) <= o1` |
 | `route_attach` | `[pin, pin]`, `sense` | The two pins stay level |
 | `route_mirror` | `[p, q]`, `constraint`, `sense` | Across the axis: `c(p) + c(q) = t`. Along it: `c(p) = c(q)` |
-| `route_range` | `[p]`, `side` | The coordinate stays within the document limits |
+| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the block's low edge |
+| `route_range` | `[p]`, `side` | The coordinate of a segment end or via, wherever a block carries it, stays within the document limits |
 
 `anchor` then takes the input's low edge of blocks, wires and vias.
 `verify_compaction_routes` checks a report with routes: it rebuilds these
@@ -487,6 +488,8 @@ minimal only for it:
   least half a unit when the spacing is 0, as touching is a short), a block
   that obstructs its layer (by the spacing; a via at the block's own pin is
   exempt) and a keep-out. The side is chosen as for two blocks.
+- A via that only that exemption lets be so near a block stays on the pin: it
+  keeps its position relative to the block, on both axes.
 - Wires and vias stay inside the outline.
 - A pair of `routing.pairs` whose input routes mirror each other stays
   mirrored about its axis. A pair that does not is not made to.

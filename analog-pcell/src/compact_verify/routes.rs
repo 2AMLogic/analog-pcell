@@ -453,16 +453,34 @@ impl<'a> Geometry<'a> {
         let Some(block) = b.block else {
             return Some((0, 0));
         };
+        let gap = self.obstruction(a, block, true)?;
+        Some((gap, 2 * gap))
+    }
+
+    /// The spacing drawn shape `a` owes `block`; `exempting` leaves out the
+    /// layers on which `a` is a via at the block's own pin.
+    fn obstruction(&self, a: &Shape, block: usize, exempting: bool) -> Option<i64> {
         let obstructs = self.problem.blocks[block].obstructs.as_ref()?;
-        let gap = (0..2)
+        (0..2)
             .filter(|&l| a.layers[l] && obstructs.contains(&self.routing.layers[l].id))
             .filter(|&l| {
-                !a.via
-                    .is_some_and(|[x, y]| self.block_pins[block].contains(&(x, y, l)))
+                !(exempting
+                    && a.via
+                        .is_some_and(|[x, y]| self.block_pins[block].contains(&(x, y, l))))
             })
-            .map(spacing)
-            .max()?;
-        Some((gap, 2 * gap))
+            .map(|l| self.routing.layers[l].spacing)
+            .max()
+    }
+
+    /// Whether shape `a` is clear of `block` only as a via on its pin, which
+    /// it must then stay on.
+    fn exempt(&self, a: &Shape, block: usize) -> bool {
+        a.drawn && self.obstruction(a, block, false) > self.obstruction(a, block, true)
+    }
+
+    /// Where point `p` is from the low edge of `block` on axis `k`, in the input.
+    fn offset_in(&self, p: usize, block: usize, k: usize) -> i64 {
+        self.points[p].input[k] - self.shapes[&format!("blocks[{block}]")].low[k].input / 2
     }
 
     /// Whether `p` is on segment `[s, e]`, which runs along axis `along`.
@@ -623,6 +641,17 @@ impl<'a> Geometry<'a> {
                 require(held, || format!("{m} and {n} have lost their contact"))?;
             }
         }
+        for (name, a) in &self.shapes {
+            for block in (0..self.problem.blocks.len()).filter(|&b| self.exempt(a, b)) {
+                let p = self.index[name];
+                let held = (0..2).all(|k| {
+                    out.offset_in(out.index[name], block, k) == self.offset_in(p, block, k)
+                });
+                require(held, || {
+                    format!("{name} has left the pin of blocks[{block}]")
+                })?;
+            }
+        }
         for (m, n, need) in self.kept_apart() {
             let side = Self::side(&self.shapes[m], &self.shapes[n], need);
             let held =
@@ -754,17 +783,33 @@ impl<'a> Geometry<'a> {
                     equality(vec![(vb, 1), (va, -1)], (ca.offset - cb.offset) / 2)
                 }
             }
+            (K::RouteExempt, [a, b]) => {
+                let via = shape(a)?;
+                let p = point(a)?;
+                let block = (0..self.problem.blocks.len())
+                    .find(|i| *b == format!("blocks[{i}]"))
+                    .ok_or_else(what)?;
+                require(self.exempt(via, block), what)?;
+                let at = self.centre(p, k);
+                let (v, own) = (
+                    at.variable.ok_or_else(what)?,
+                    self.block_variables[block].clone(),
+                );
+                require(v != own, what)?;
+                equality(
+                    vec![(own, 1), (v, -1)],
+                    at.offset / 2 - self.offset_in(p, block, k),
+                )
+            }
             (K::RouteRange, [a]) => {
                 let p = point(a)?;
-                require(
-                    self.points[p].class[k] == p && self.points[p].pin.is_none(),
-                    what,
-                )?;
+                require(self.points[p].pin.is_none(), what)?;
                 let sign = match t.side.ok_or_else(what)? {
                     Side::Low => 1,
                     Side::High => -1,
                 };
-                bound(&self.centre(p, k), sign, -MAX_COORDINATE)
+                let at = self.centre(p, k);
+                bound(&at, sign, -MAX_COORDINATE - sign * (at.offset / 2))
             }
             _ => Err(what()),
         }

@@ -157,6 +157,8 @@ struct Want {
 pub(super) struct Wires {
     shapes: Vec<Shape>,
     drawn: Vec<usize>,
+    /// The shape of each block.
+    obstacles: Vec<usize>,
     wants: Vec<Want>,
     /// Nodes that name a free variable, per axis.
     pub(super) free: [Vec<usize>; 2],
@@ -167,6 +169,9 @@ pub(super) struct Wires {
     attached: Vec<(usize, usize, usize)>,
     /// Mirrored node pairs, with the symmetry axis.
     mirrored: Vec<(usize, usize, usize)>,
+    /// Vias that are clear of a block only by sitting on its pin: the via's
+    /// node, the block, and the offset from its low edges they keep.
+    exempt: Vec<(usize, usize, [i64; 2])>,
     /// Node of the start and end of each segment, and of each via.
     segments: Vec<Vec<[usize; 2]>>,
     vias: Vec<Vec<usize>>,
@@ -439,12 +444,14 @@ impl Wires {
         let mut wires = Wires {
             shapes: Vec::new(),
             drawn: Vec::new(),
+            obstacles: Vec::new(),
             wants: Vec::new(),
             free,
             nodes,
             at,
             attached,
             mirrored: Vec::new(),
+            exempt: Vec::new(),
             segments,
             vias,
             outline: problem.outline,
@@ -561,8 +568,8 @@ impl Wires {
                 wire: false,
             });
         }
-        // Via centres and layers, for the exemption at a pin.
-        let mut via_at: BTreeMap<usize, [i64; 2]> = BTreeMap::new();
+        // The node of each via shape, for the exemption at a pin.
+        let mut via_at: BTreeMap<usize, usize> = BTreeMap::new();
         for (i, route) in routes.nets.iter().enumerate() {
             for (j, s) in route.segments.iter().enumerate() {
                 let [from, to] = self.segments[i][j];
@@ -589,7 +596,7 @@ impl Wires {
                 let size = routing.via.size;
                 let half = [v.count as i64 * size, size];
                 let shape = self.about(format!("nets[{i}].vias[{j}]"), node, half);
-                via_at.insert(shape, [v.x, v.y]);
+                via_at.insert(shape, node);
                 all.push(Drawn {
                     shape,
                     net: self.nodes[node].net,
@@ -656,24 +663,33 @@ impl Wires {
             }
         }
 
+        self.obstacles = obstacles.clone();
+
         for d in all.iter().filter(|d| d.wire) {
             for (b, block) in problem.blocks.iter().enumerate() {
                 let obstructs = block.obstructs.as_ref().expect("validated");
-                let gap = (0..2)
-                    .filter(|&l| d.layers[l] && obstructs.contains(&routing.layers[l].id))
-                    .filter(|&l| {
-                        // A via at the block's own pin on the layer is allowed.
-                        !via_at.get(&d.shape).is_some_and(|at| {
-                            resolved.shapes[b].pins.iter().any(|p| {
-                                let placed = resolved.placed[b];
-                                let (x, y) = orient_point(p.x, p.y, placed.orientation);
-                                p.layer.as_deref() == Some(routing.layers[l].id.as_str())
-                                    && [x + placed.x, y + placed.y] == *at
-                            })
+                let via = via_at.get(&d.shape).copied();
+                // A via at the block's own pin on the layer is allowed.
+                let at_pin = |l: usize| {
+                    via.is_some_and(|node| {
+                        resolved.shapes[b].pins.iter().any(|p| {
+                            let placed = resolved.placed[b];
+                            let (x, y) = orient_point(p.x, p.y, placed.orientation);
+                            p.layer.as_deref() == Some(routing.layers[l].id.as_str())
+                                && [x + placed.x, y + placed.y] == self.nodes[node].input
                         })
                     })
-                    .map(spacing)
-                    .max();
+                };
+                let shared =
+                    || (0..2).filter(|&l| d.layers[l] && obstructs.contains(&routing.layers[l].id));
+                let gap = shared().filter(|&l| !at_pin(l)).map(spacing).max();
+                // Where the exemption is what lets the via be this close, the
+                // via must stay on the pin.
+                if shared().map(spacing).max() > gap {
+                    let node = via.expect("only a via is exempt");
+                    let offset = [0, 1].map(|k| self.nodes[node].input[k] - boxes[b].low[k]);
+                    self.exempt.push((node, b, offset));
+                }
                 if let Some(gap) = gap {
                     self.apart(boxes, d.shape, obstacles[b], 2 * gap, gap)?;
                 }
@@ -970,13 +986,35 @@ impl Wires {
             }
         }
 
+        for &(node, block, offset) in &self.exempt {
+            let at = self.at[node][k];
+            let (own, via) = (var(Base::Block(block)), var(at.base));
+            if own == via {
+                continue;
+            }
+            let names = [node, self.obstacles[block]];
+            system.equality(
+                &[(own, 1), (via, -1)],
+                at.offset / 2 - offset[k],
+                term(TermKind::RouteExempt, &names),
+            );
+        }
+
         if pinned {
-            for &n in &self.free[k] {
+            // Every drawn coordinate, whether free or carried by a block.
+            let drawn = self.segments.iter().flatten().flatten();
+            let mut ranged = BTreeMap::new();
+            for &n in drawn.chain(self.vias.iter().flatten()) {
+                let at = self.at[n][k];
+                ranged.entry((var(at.base), at.offset)).or_insert(n);
+            }
+            for ((v, offset), n) in ranged {
                 for (side, sign) in [(Side::Low, 1), (Side::High, -1)] {
+                    let minimum = -MAX_COORDINATE - sign * (offset / 2);
                     let mut t = term(TermKind::RouteRange, &[n]);
                     t.side = Some(side);
-                    t.minimum = -MAX_COORDINATE;
-                    system.term(&[(var(Base::Free(n)), sign)], -MAX_COORDINATE, t);
+                    t.minimum = minimum;
+                    system.term(&[(v, sign)], minimum, t);
                 }
             }
         }

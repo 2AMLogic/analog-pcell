@@ -407,6 +407,7 @@ impl View<'_> {
                 | K::RouteOutline
                 | K::RouteAttach
                 | K::RouteMirror
+                | K::RouteExempt
                 | K::RouteRange,
                 _,
             ) => self.wires.ok_or_else(what)?.rebuild(self.axis, t),

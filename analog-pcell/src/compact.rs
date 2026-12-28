@@ -99,6 +99,9 @@ pub enum TermKind {
     RouteAttach,
     /// Points of a mirrored pair of routes stay mirrored.
     RouteMirror,
+    /// A via that only the exemption at a block's pin lets be so near the
+    /// block stays on that pin.
+    RouteExempt,
     /// A route coordinate stays within the document's coordinate range.
     RouteRange,
 }

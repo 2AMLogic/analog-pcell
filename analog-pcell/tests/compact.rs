@@ -1367,3 +1367,99 @@ fn split_endpoints_at_the_integer_limits_are_checked_without_wrapping() {
     report.width.cases[1].splits[0].coefficient.numerator = 1;
     assert!(case.verify_routes(&routes, &report).is_err());
 }
+
+/// Block a carries a wire with a via on its pin; block b, above it, obstructs
+/// the via's lower layer.
+#[test]
+fn a_via_exempt_at_a_pin_stays_on_it() {
+    let mut a = json!({"id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 12, "y1": 6},
+                       "obstructs": []});
+    a["pins"] = json!([
+        {"name": "p", "x": 4, "y": 1, "layer": "m2"},
+        {"name": "q", "x": 4, "y": 6, "layer": "m2"}
+    ]);
+    let b = json!({"id": "b", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10},
+                   "pins": [{"name": "o", "x": 4, "y": 0, "layer": "m1"}],
+                   "obstructs": ["m1"]});
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [a, b], "min_spacing": 0,
+            "outline": {"x0": 0, "y0": 0, "x1": 12, "y1": 16},
+            "nets": [{"name": "w", "pins": [
+                {"block": "a", "pin": "p"}, {"block": "a", "pin": "q"}
+            ]}],
+            "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 0, "y": 6}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w",
+            "segments": [{"layer": "m2", "x0": 4, "y0": 1, "x1": 4, "y1": 6}],
+            "vias": [{"x": 4, "y": 6, "count": 1}]}]
+    });
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(report.slack[1].x, 0);
+
+    // Away from the pin the via is inside the obstruction.
+    let (problem, plan, _) = case.typed();
+    let (out, _) = compacted(&report);
+    for x in [1, 2] {
+        let mut moved = report.placement.clone();
+        moved.blocks[1].x = x;
+        assert!(check(&problem, &plan, &moved).unwrap().satisfied);
+        assert!(
+            !check_routes(&problem, &plan, &moved, out)
+                .unwrap()
+                .satisfied
+        );
+        let mut forged = report.clone();
+        forged.placement = moved;
+        assert!(case.verify_routes(&routes, &forged).is_err());
+    }
+}
+
+#[test]
+fn a_wire_carried_by_a_block_stays_in_the_coordinate_range() {
+    let m = analog_pcell::MAX_COORDINATE;
+    let a = json!({"id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 12, "y1": 6},
+                   "obstructs": []});
+    let b = json!({"id": "b", "bbox": {"x0": 0, "y0": 0, "x1": 6, "y1": 10},
+                   "pins": [{"name": "p", "x": 1, "y": 3, "layer": "m2"},
+                            {"name": "q", "x": 5, "y": 3, "layer": "m2"}],
+                   "obstructs": []});
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [a, b], "min_spacing": 0,
+            "nets": [{"name": "w", "pins": [
+                {"block": "b", "pin": "p"}, {"block": "b", "pin": "q"}
+            ]}],
+            "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": m - 5, "y": 0}, {"id": "b", "x": m - 5, "y": 6}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w", "segments":
+            [{"layer": "m2", "x0": m - 4, "y0": 9, "x1": m, "y1": 9}]}]
+    });
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(size(&report)[0], 12);
+    assert_eq!(report.slack[1].x, 0);
+}
