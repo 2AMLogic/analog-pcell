@@ -28,9 +28,10 @@ licence gate, format, clippy and test jobs run in CI.
 5. `klayout-tools` plan emission and retargeting. A first `emit` writes the
    request from a placement the checker accepts, and
    [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose`,
-   `klt drc` and pin-anchored `klt lvs` on it for one `sky130` case.
-   Passing the planner's own routes to `klt` and running the case on the
-   other two processes remain open.
+   `klt drc` and pin-anchored `klt lvs` on it for the `sky130` and
+   `gf180mcu` cases, which take their axes and nets from one constraint
+   document. Passing the planner's own routes to `klt` and running the case
+   on `sg13g2` remain open.
 
 ## Not planned
 

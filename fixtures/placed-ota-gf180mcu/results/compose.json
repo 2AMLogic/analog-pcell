@@ -1,0 +1,447 @@
+{
+  "schema_version": 1,
+  "generator": "gen-compose",
+  "cell_name": "ota5_placed",
+  "dbu_um": 0.001,
+  "bbox_um": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": 9.48,
+    "y1": 16.74
+  },
+  "ports": [
+    {
+      "name": "VINP",
+      "net": "VINP",
+      "layer": {
+        "datatype": 0,
+        "layer": 34,
+        "name": null
+      },
+      "x_um": 6.16,
+      "y_um": 3.19,
+      "width_um": 0.42,
+      "direction_deg": 90,
+      "block": "m1",
+      "port": "U0_G"
+    },
+    {
+      "name": "VINN",
+      "net": "VINN",
+      "layer": {
+        "datatype": 0,
+        "layer": 34,
+        "name": null
+      },
+      "x_um": 6.16,
+      "y_um": 7.97,
+      "width_um": 0.42,
+      "direction_deg": 270,
+      "block": "m2",
+      "port": "U0_G"
+    },
+    {
+      "name": "VBIAS",
+      "net": "VBIAS",
+      "layer": {
+        "datatype": 0,
+        "layer": 34,
+        "name": null
+      },
+      "x_um": 1.82,
+      "y_um": 6.33,
+      "width_um": 0.42,
+      "direction_deg": 90,
+      "block": "m5",
+      "port": "U0_G"
+    },
+    {
+      "name": "VSS",
+      "net": "VSS",
+      "layer": {
+        "datatype": 0,
+        "layer": 34,
+        "name": null
+      },
+      "x_um": 1.23,
+      "y_um": 4.87,
+      "width_um": 1.0,
+      "direction_deg": 180,
+      "block": "m5",
+      "port": "U0_S"
+    }
+  ],
+  "blocks": [
+    {
+      "id": "m1",
+      "source": "generator_report",
+      "generator": "mos_array",
+      "cell_name": "m1",
+      "source_path": "m1.gds",
+      "source_digest": "sha256:57b2111884006efb7f8295abe0a9fd501f113c8a5dd0d3fdfaad81814a3d3f25",
+      "offset_um": {
+        "x": 5.36,
+        "y": 1.23
+      },
+      "bbox_um": {
+        "x0": 4.34,
+        "y0": 0.0,
+        "x1": 7.98,
+        "y1": 4.88
+      },
+      "orientation": "none",
+      "placed_cell_name": "m1__m1",
+      "abuts": []
+    },
+    {
+      "id": "m2",
+      "source": "generator_report",
+      "generator": "mos_array",
+      "cell_name": "m2",
+      "source_path": "m2.gds",
+      "source_digest": "sha256:d65b69d43ea4f6834a758beb34b10e83baf45f865fa3a6df1cd15b229352ab80",
+      "offset_um": {
+        "x": 5.36,
+        "y": 9.93
+      },
+      "bbox_um": {
+        "x0": 4.34,
+        "y0": 6.28,
+        "x1": 7.98,
+        "y1": 11.16
+      },
+      "orientation": "mirror_y",
+      "placed_cell_name": "m2__m2",
+      "abuts": []
+    },
+    {
+      "id": "m3",
+      "source": "generator_report",
+      "generator": "mos_array",
+      "cell_name": "m3",
+      "source_path": "m3.gds",
+      "source_digest": "sha256:11ce69eebdfce4d611aea826220aa8f19ecf7d8b9b92cbe452400c1ab92da870",
+      "offset_um": {
+        "x": 1.22,
+        "y": 13.09
+      },
+      "bbox_um": {
+        "x0": 0.0,
+        "y0": 11.86,
+        "x1": 4.04,
+        "y1": 16.74
+      },
+      "orientation": "none",
+      "placed_cell_name": "m3__m3",
+      "abuts": []
+    },
+    {
+      "id": "m4",
+      "source": "generator_report",
+      "generator": "mos_array",
+      "cell_name": "m4",
+      "source_path": "m4.gds",
+      "source_digest": "sha256:c7e3f75f73813b6a95883eea6ebc69833c08927b01d1214ca1c2644b7d553761",
+      "offset_um": {
+        "x": 8.26,
+        "y": 13.09
+      },
+      "bbox_um": {
+        "x0": 5.44,
+        "y0": 11.86,
+        "x1": 9.48,
+        "y1": 16.74
+      },
+      "orientation": "mirror_x",
+      "placed_cell_name": "m4__m4",
+      "abuts": []
+    },
+    {
+      "id": "m5",
+      "source": "generator_report",
+      "generator": "mos_array",
+      "cell_name": "m5",
+      "source_path": "m5.gds",
+      "source_digest": "sha256:b1ec5a88d95a074131459819356c9f6e480315a551d5dd150f406eb30afe91b1",
+      "offset_um": {
+        "x": 1.02,
+        "y": 4.37
+      },
+      "bbox_um": {
+        "x0": 0.0,
+        "y0": 3.14,
+        "x1": 3.64,
+        "y1": 8.02
+      },
+      "orientation": "none",
+      "placed_cell_name": "m5__m5",
+      "abuts": []
+    }
+  ],
+  "nets": [
+    {
+      "net": "VOUT",
+      "pins": [
+        {
+          "block": "m2",
+          "port": "U0_D"
+        },
+        {
+          "block": "m4",
+          "port": "U0_D"
+        }
+      ],
+      "routed": true,
+      "route_length_um": 4.28,
+      "status": "routed",
+      "landed_on_block": true,
+      "legs": [
+        {
+          "pins": [
+            {
+              "block": "m2",
+              "port": "U0_D"
+            },
+            {
+              "block": "m4",
+              "port": "U0_D"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 4.28,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        }
+      ]
+    },
+    {
+      "net": "VDD",
+      "pins": [
+        {
+          "block": "m3",
+          "port": "U0_S"
+        },
+        {
+          "block": "m4",
+          "port": "U0_S"
+        }
+      ],
+      "routed": true,
+      "route_length_um": 6.619999999999999,
+      "status": "routed",
+      "landed_on_block": true,
+      "legs": [
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m4",
+              "port": "U0_S"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 6.619999999999999,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        }
+      ]
+    },
+    {
+      "net": "N1",
+      "pins": [
+        {
+          "block": "m1",
+          "port": "U0_D"
+        },
+        {
+          "block": "m3",
+          "port": "U0_D"
+        },
+        {
+          "block": "m3",
+          "port": "U0_G"
+        },
+        {
+          "block": "m4",
+          "port": "U0_G"
+        }
+      ],
+      "routed": true,
+      "route_length_um": 39.309999999999995,
+      "status": "routed",
+      "landed_on_block": true,
+      "legs": [
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_G"
+            },
+            {
+              "block": "m4",
+              "port": "U0_G"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 9.279999999999996,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m1",
+              "port": "U0_D"
+            },
+            {
+              "block": "m4",
+              "port": "U0_G"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 14.030000000000001,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m1",
+              "port": "U0_D"
+            },
+            {
+              "block": "m3",
+              "port": "U0_D"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 15.999999999999998,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        }
+      ]
+    },
+    {
+      "net": "TAIL",
+      "pins": [
+        {
+          "block": "m1",
+          "port": "U0_S"
+        },
+        {
+          "block": "m2",
+          "port": "U0_S"
+        },
+        {
+          "block": "m5",
+          "port": "U0_D"
+        }
+      ],
+      "routed": true,
+      "route_length_um": 14.02,
+      "status": "routed",
+      "landed_on_block": true,
+      "legs": [
+        {
+          "pins": [
+            {
+              "block": "m1",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "U0_D"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 6.300000000000001,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m2",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "U0_D"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 7.72,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        }
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "net": "VINP",
+      "block": "m1",
+      "port": "U0_G",
+      "labelled": true
+    },
+    {
+      "net": "VINN",
+      "block": "m2",
+      "port": "U0_G",
+      "labelled": true
+    },
+    {
+      "net": "VBIAS",
+      "block": "m5",
+      "port": "U0_G",
+      "labelled": true
+    },
+    {
+      "net": "VSS",
+      "block": "m5",
+      "port": "U0_S",
+      "labelled": true
+    }
+  ],
+  "unrouted_nets": [],
+  "drc_hints": {
+    "min_spacing_um": null,
+    "matched_groups": [
+      {
+        "matched_group_id": "mos_array:1x1:common_centroid",
+        "blocks": [
+          "m1",
+          "m2",
+          "m3",
+          "m4",
+          "m5"
+        ],
+        "placement_symmetric": null
+      }
+    ],
+    "notes": []
+  },
+  "warnings": [],
+  "provenance": {
+    "klt_version": "0.10.10",
+    "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+    "klt_reinstall_spec": "klayout-tools==0.10.10",
+    "klayout_version": "0.30.14",
+    "deck": null,
+    "input": null,
+    "pdk": {
+      "name": "gf180mcuD",
+      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    }
+  }
+}

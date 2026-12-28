@@ -26,7 +26,9 @@ Paths in the last column are relative to `fixtures/five-transistor-ota/`. The
 build matters because a generator's geometry may change between `klt` releases
 before 1.0 without any change to the request or to the JSON shape
 ([gen.md, Semantics and guarantees][gen-semantics]). The script refuses any
-other build before it generates anything.
+other build before it generates anything. The solver-placed cases pin the
+same `klt` and the same open_pdks commit; the [`gf180mcu` case](#the-solver-placed-ota-on-gf180mcu)
+names its own variant and decks.
 
 Schema versions read in the run:
 
@@ -257,11 +259,12 @@ stream with its extraction deck, and the reference netlist with its top
 ## Units
 
 `klt` reports micrometres as floating-point numbers, such as
-`0.21000000000000002`, with `dbu_um` per block: `0.001` on `sky130A`. The
-planner's own documents use integer database units (#2). The conversion is
-`round(value_um / dbu_um)`. Every coordinate of the committed footprints lands
-within 1e-12 of an integer, so nothing is rounded in practice. A value that
-does not land on the grid is an error, not something to round.
+`0.21000000000000002`, with `dbu_um` per block: `0.001` on `sky130A` and on
+`gf180mcuD`. The planner's own documents use integer database units (#2).
+The conversion is `round(value_um / dbu_um)`. Every coordinate of the
+committed footprints lands within 1e-12 of an integer, so nothing is rounded
+in practice. A value that does not land on the grid is an error, not
+something to round.
 
 The planner's placement must apply `orientation` about the block's local
 `(0, 0)` and then translate, the order `klt gen-compose` uses, and use the same
@@ -332,7 +335,8 @@ file.
   deck, which models a subset of the PDK's rules
   ([drc.md, Coverage][drc-coverage]). `coverage.rules_checked` and
   `coverage.inapplicable` say what ran on this layout.
-- **One process and one build.** `sky130A` on `klt` 0.10.10 only.
+- **One process for this case.** `sky130A` on `klt` 0.10.10 only. The
+  solver-placed cases below also run on `gf180mcuD`.
 - **Ringed blocks were not routed.** A variant with a guard ring on all three
   blocks, a `VSS` net from the tail's source to the rings' taps, and the routes
   on `metal2` routed `TAIL`, `N1` and `VSS`. `VOUT` and `VDD` did not: each
@@ -414,7 +418,10 @@ PDK's `nwell.2a` keeps distinct wells 1.27 µm apart, which `klt drc` reports
 as `nwell.space.1` when they are closer. The nets are in the order `VOUT`,
 `VDD`, `N1`, `TAIL`, which is the order `klt gen-compose` routes them in.
 `VDD` and `VOUT` need the higher planes that `klt` climbs to when `metal` is
-refused; routed after `N1`, their via landing pads land on its routes.
+refused; routed after `N1`, their via landing pads land on its routes. The
+axes and the nets belong to no process: both solver-placed cases take them
+from [`fixtures/placed-ota.shared.json`](../fixtures/placed-ota.shared.json),
+which [the `gf180mcu` case](#the-solver-placed-ota-on-gf180mcu) describes.
 
 ### Results as recorded
 
@@ -483,6 +490,178 @@ When every stage passes, `check` exits with 1 if any regenerated result
 differs from its committed file. `selftest` places the problem again,
 compares each block with the recorded placement and checks that the recorded
 LVS match used pin anchoring.
+
+## The solver-placed OTA on `gf180mcu`
+
+The circuit and the constraints above on a second process, under
+[`fixtures/placed-ota-gf180mcu/`](../fixtures/placed-ota-gf180mcu/). It runs
+through the same `scripts/klt-emit.py` with `--case`, which reads the variant
+from `case.json` and nowhere else: nothing in that script, in
+`scripts/shared-constraints.py` or in the Rust code branches on a process
+name.
+
+### Pins
+
+Paths are relative to `fixtures/placed-ota-gf180mcu/`.
+
+| What | Pinned to | Recorded in |
+| --- | --- | --- |
+| `klt` | `klayout-tools` 0.10.10, commit `a798840becfaaf58afc60767ee10e6721539611d`, a release build on KLayout 0.30.14 | `case.json` |
+| PDK | `gf180mcuD`, open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` | `case.json` |
+| Rule deck | `gf180mcu`, `sha256:7c0dac6079468624089ff27ed55de0b45b9718653d7798c26fff1833df1f848c` | `results/drc.json`, `results/lvs.json` |
+
+### What is shared, and what the process changes
+
+[`fixtures/placed-ota.shared.json`](../fixtures/placed-ota.shared.json) holds
+the `symmetry_axes` and the `nets` of both solver-placed cases, in the order
+`klt gen-compose` routes them, and names the cases that carry them. Each
+case's `problem.json` still holds a copy, because `place` and `emit` read one
+file. `scripts/shared-constraints.py` keeps every copy equal to the shared
+document, field by field and in document order: `check` names each difference
+by its JSON path, `update` rewrites a copy that differs, and `selftest`
+changes a pair, an axis, a net and the net order in a copy of one case and
+requires `check` to name each one. It needs neither the binary, `klt` nor a
+PDK, and runs in CI for both cases.
+
+What the process changes: the `bbox` and `pins` of every block,
+`min_spacing`, `spacings`, the device sizes in `blocks.json`, the `pdk` of
+`plan.json` and `compose-setup.json`, the routing width, the decks of the two
+`klt` requests, and the device sizes of the reference netlist.
+
+### Blocks
+
+| Block | Generator | Parameters | `bbox_um` | Ports |
+| --- | --- | --- | --- | --- |
+| `m1`, `m2`, `m5` | `mos_array` | one unit, no dummies, NFET, contacted gate, W = 1.0 µm, L = 0.6 µm | (-1.02, -1.23) to (2.62, 3.65) | `U0_S`, `U0_D`, `U0_G`, `TAP_PAD0` to `TAP_PAD3` |
+| `m3`, `m4` | `mos_array` | one unit, no dummies, PFET, contacted gate, W = 1.0 µm, L = 0.6 µm | (-1.22, -1.23) to (2.82, 3.65) | the same |
+
+The requests are in [`blocks.json`](../fixtures/placed-ota-gf180mcu/blocks.json).
+The gate is 0.6 µm, the 5 V NMOS minimum of the PDK's rule deck (`PL.2_MV`)
+and twice the 3.3 V minimum (`PL.2_LV`, 0.28 µm). Drawn without the
+`Dualgate` marker, the devices are 3.3 V ones. `TAP_PAD0` to `TAP_PAD3` are
+the substrate or well tap pads `mos_array` draws on `gf180mcu` at the
+corners of the footprint, `net: null`; `sky130A` draws none. The problem
+names only the three device pins, so the pads are neither routed nor
+labelled.
+
+### Problem
+
+[`problem.json`](../fixtures/placed-ota-gf180mcu/problem.json) takes each
+`bbox` from `bbox_um` and each `pins` from `ports[]`, in database units. The
+axes and the nets are the shared ones. `min_spacing` is 0.7 µm and the PMOS
+pair has 1.4 µm between them. Both were chosen by trying, and neither is a
+spacing the deck confirms:
+
+- 1.4 µm is the PDK's spacing between wells at different potentials
+  (`NW.2b_LV`). Each PMOS block draws its own well and its tap is unlabelled,
+  so nothing connects the two wells. They lie inside the blocks' boxes, so
+  the box spacing keeps them 1.4 µm apart or more. The deck's only
+  well-spacing rule is the equipotential one, `nwell.space.1` at 0.6 µm,
+  which this placement cannot break.
+- 0.7 µm is the smallest tenth of a micrometre that routes every net. At
+  0.5 µm, the `sky130` value, and at 0.6 µm, `klt gen-compose` leaves `N1`
+  partial and `klt lvs` then reports a mismatch. 0.7 µm and 0.8 µm route
+  every net no higher than `Metal3`; at 0.9 µm and 1.0 µm every net routes,
+  but a route climbs to `Metal5`.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update --case fixtures/placed-ota-gf180mcu`
+with the pinned build, from the placement `place --seed 7 --moves 20000` finds
+(`moves_used` 2516, area 158 695 200 and wirelength 40 520 database units).
+The same placement is found for every seed tried. It is the arrangement the
+`sky130` case gives: the input pair about `diff` with the tail inside it, and
+the mirror pair above it about `load`.
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (5.36, 1.23) | `none` |
+| `m2` | (5.36, 9.93) | `mirror_y` |
+| `m3` | (1.22, 13.09) | `none` |
+| `m4` | (8.26, 13.09) | `mirror_x` |
+| `m5` | (1.02, 4.37) | `none` |
+
+| Stage | Result |
+| --- | --- |
+| `klt gen` | Five blocks, no `warnings` and no `drc_hints.notes`. |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets routed on `metal` at 0.23 µm: `VOUT` 4.28 µm, `VDD` 6.62 µm, `N1` 39.31 µm, `TAIL` 14.02 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (0, 0) to (9.48, 16.74) µm. Every `blocks[].bbox_um` equals the placement's placed box, in database units. |
+| `klt drc` | Exit 0. `status: clean`, 0 violations. 59 of the deck's 128 rules ran on this layout, 69 were inapplicable, none unchecked or unknown. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. All 5 devices, 11 nets and 9 pins matched. 4 warnings: two `device.body_unverified`, one `topology` for the unused `bjt` class and one `topology.top_level_pins_anchored`. |
+
+LVS compares the composed cell `ota5_placed` with the `ota5` subcircuit of
+[the reference](../fixtures/placed-ota-gf180mcu/ota5.spice), with
+`options.anchor_top_level_pins` set so each of the nine pins must match by
+name. The reference states the bodies as drawn: the three NMOS bodies on the
+deck's substrate net `VSUBS`, and each PMOS on its own well net, `WELL3` or
+`WELL4`. Exchanging the `M1` and `M2` gate nets in a copy of the reference
+produces two `device.unmatched` errors and exit 3, as on `sky130`.
+
+### What the case does not show
+
+- **The bodies are tied to nothing.** Unlike on `sky130A`, the blocks draw
+  tap pads, which is why the deck's tap-distance rules
+  `comp.tap_distance.nwell.lv.1` and `comp.tap_distance.psub.lv.1` ran. But
+  no net names or routes them, so no body resolves to a named net: LVS
+  compared the three NMOS bodies against the deck's synthesized substrate net
+  `vsubs` and the two PMOS bodies against anonymous well nets, and
+  `body_verification.status` is `unverified`. A schematic that ties the PMOS
+  bodies to `VDD` does not match this layout.
+- **Device size only.** LVS compared `L` and `W`. `AS`, `AD`, `PS` and `PD`
+  are secondary and listed under `device_parameter_coverage` as not compared.
+- **Pins are labels.** `VINP`, `VINN`, `VBIAS` and `VSS` are text at the
+  port, not routes to an edge of the cell.
+- **The routes are `klt`'s, not the planner's.** Each leg is an exit stub,
+  one corner and an entry stub, and climbs to a higher plane when refused.
+  Here they reach `Metal3`, and `N1` is 39 µm long. The placement is not
+  chosen for routability, as on `sky130`: at a tighter `min_spacing` the
+  router leaves a net unrouted.
+- **A partial rule set.** `klt drc` ran `klayout-tools`' curated `gf180mcu`
+  deck, 128 rules that are a subset of the PDK's own `gf180mcu.drc`
+  ([drc.md, Coverage][drc-coverage]). For this layout:
+  - `coverage.layers_checked` names the 13 layers the rules ran on: the
+    blocks' `Nwell`, `Comp`, `Poly2`, `Pplus`, `Nplus` and `Contact`, and
+    `Metal1` to `Metal3` with `Via1` to `Via3`, which is as far as the routes
+    got. The three label layers in the stream, `34/10`, `36/10` and `42/10`,
+    have no rule in the deck.
+  - `coverage.unmodeled_rules`, which the record strips, lists 210 PDK rule
+    ids the deck knowingly leaves out. For the layers this layout draws on
+    they are the wide-metal spacings `M1.2b` to `M5.2b`, the contact and via
+    end-of-line rules `CO.6a`, `CO.6b` and `V1.3c` to `V4.4c`, and every
+    rule for the 5 V devices and their `Dualgate` marker (`_MV` and
+    `DV.*`).
+  - The list is not complete. The PDK's 3.3 V transistor rules have no
+    counterpart in the deck and are not listed either; among them are the
+    gate length `PL.2_LV` (0.28 µm), the poly endcap `PL.4_LV`, the field
+    poly to `Comp` spacings `PL.5a_LV` and `PL.5b_LV`, the `Comp` overhang
+    past the gate `DF.6_LV`, the contact to gate spacing `CO.7` and the
+    different-potential well spacing `NW.2b_LV`. The `klt gen` documentation
+    says the generator's `gf180mcu` geometry was margined against `DF.6_LV`,
+    `PL.4_LV`, `PL.5a_LV`, `PL.5b_LV` and `CO.7` from the rule text alone,
+    without a signoff deck to confirm it
+    ([gen.md, PDK-family support][gen-families]). So `clean` is a statement
+    about 59 rules, not signoff. A single `mos_array` block with a 0.2 µm
+    gate, below `PL.2_LV`, passes `klt drc --deck gf180mcu` clean; at 0.1 µm
+    the deck reports `poly2.width.1`.
+  - The deck approximates the two tap-distance rules it does model: it
+    selects whole `Comp` polygons, and its 3.3 V and 5 V selections rest on
+    markers that are not complements. `coverage.approximated_rules` says so.
+- **One build.** `klt` 0.10.10 only, as for `sky130A`.
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/placed-ota-gf180mcu
+scripts/klt-emit.py update --case fixtures/placed-ota-gf180mcu
+scripts/klt-emit.py selftest --case fixtures/placed-ota-gf180mcu
+scripts/shared-constraints.py selftest
+```
+
+The exit codes are those of the `sky130` case. `scripts/shared-constraints.py
+check` compares both cases with the shared document, and `update` rewrites a
+case whose axes or nets differ from it.
+
+[gen-families]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#pdk-family-support-phase-2-generators
 
 [gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
 [gen-response]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#response

@@ -1,0 +1,8 @@
+{
+  "schema": "klt.lvs.request/1",
+  "engine": "klayout",
+  "layout": { "file": "ota5_placed.gds", "deck": "gf180mcu", "top": "ota5_placed" },
+  "reference": { "netlist": "ota5.spice", "top": "ota5" },
+  "options": { "anchor_top_level_pins": true },
+  "portable_paths": true
+}

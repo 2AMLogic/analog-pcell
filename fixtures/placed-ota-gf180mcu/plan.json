@@ -1,0 +1,12 @@
+{
+  "schema": "klt.layout_plan.request/1",
+  "netlist": { "path": "ota5.spice", "top": "ota5", "form": "plain-element" },
+  "pdk": { "variant": "gf180mcuD" },
+  "device_groups": [
+    { "id": "m1", "devices": ["M1"], "generator": "mos_array" },
+    { "id": "m2", "devices": ["M2"], "generator": "mos_array" },
+    { "id": "m3", "devices": ["M3"], "generator": "mos_array" },
+    { "id": "m4", "devices": ["M4"], "generator": "mos_array" },
+    { "id": "m5", "devices": ["M5"], "generator": "mos_array" }
+  ]
+}

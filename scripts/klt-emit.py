@@ -20,6 +20,12 @@ planner documents, and the answers this repository relies on:
     results/drc.json           the recorded drc answer
     results/lvs.json           the recorded lvs answer
 
+`fixtures/placed-ota` runs on `sky130A` and `fixtures/placed-ota-gf180mcu`
+on `gf180mcuD`; `--case` selects one. Nothing here depends on the process:
+`case.json` names the variant and the pins. The two cases share their
+symmetry axes and nets through `fixtures/placed-ota.shared.json`, which
+`scripts/shared-constraints.py` keeps each `problem.json` equal to.
+
 Commands
     check     place, emit, generate, compose and run DRC and LVS in a temporary
               directory with the pinned build, and compare the answers with

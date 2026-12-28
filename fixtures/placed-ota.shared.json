@@ -1,0 +1,41 @@
+{
+  "schema": "analog-pcell.shared_constraints/1",
+  "cases": ["placed-ota", "placed-ota-gf180mcu"],
+  "symmetry_axes": [
+    { "id": "diff", "axis": "horizontal", "pairs": [{ "a": "m1", "b": "m2" }], "self_symmetric": ["m5"] },
+    { "id": "load", "axis": "vertical", "pairs": [{ "a": "m3", "b": "m4" }] }
+  ],
+  "nets": [
+    {
+      "name": "VOUT",
+      "pins": [
+        { "block": "m2", "pin": "U0_D" },
+        { "block": "m4", "pin": "U0_D" }
+      ]
+    },
+    {
+      "name": "VDD",
+      "pins": [
+        { "block": "m3", "pin": "U0_S" },
+        { "block": "m4", "pin": "U0_S" }
+      ]
+    },
+    {
+      "name": "N1",
+      "pins": [
+        { "block": "m1", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_G" },
+        { "block": "m4", "pin": "U0_G" }
+      ]
+    },
+    {
+      "name": "TAIL",
+      "pins": [
+        { "block": "m1", "pin": "U0_S" },
+        { "block": "m2", "pin": "U0_S" },
+        { "block": "m5", "pin": "U0_D" }
+      ]
+    }
+  ]
+}
