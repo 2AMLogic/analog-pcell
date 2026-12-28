@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Stage the paths selected by this tool update, preserving unrelated work."""
+"""Bind a tool update to its preview and stage only the paths it selected."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import subprocess
 
@@ -20,6 +21,28 @@ def require_clean_index(root):
 
 def nul_list(paths):
     return b"".join(path + b"\0" for path in paths)
+
+
+PIN_LISTS = (".repo/resync-ignore", ".claude/skills/repo/resync-ignore", ".loom/resync-ignore")
+
+
+def preview_inputs(root):
+    """The revision (first line) and pin list contents a preview depends on."""
+    state = git(root, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout
+    for name in PIN_LISTS:
+        path = root / name
+        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "absent"
+        state += f"{digest} {name}\n".encode()
+    return state
+
+
+def require_committed_pins(root):
+    # A private checkout of HEAD would silently drop an uncommitted or ignored pin.
+    dirty = git(root, "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
+                *PIN_LISTS, stdout=subprocess.PIPE).stdout
+    if dirty:
+        raise SystemExit(f"Pin lists in {root} differ from HEAD. Commit or remove the edits, "
+                         "then preview again:\n" + dirty.decode(errors="replace"))
 
 
 def loom_paths(dirty, report):
@@ -56,10 +79,22 @@ while IFS= read -r -d '' path; do printf '%q\\n' "$path"; done"""],
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["snapshot", "stage-direct", "stage-loom"])
+    parser.add_argument("operation", choices=["bind", "bind-in-place", "verify",
+                                              "snapshot", "stage-direct", "stage-loom"])
     parser.add_argument("checkout", type=Path)
     parser.add_argument("scratch", type=Path)
     args = parser.parse_args()
+    inputs = args.scratch / "inputs"
+    if args.operation in ("bind", "bind-in-place"):
+        if args.operation == "bind":
+            require_committed_pins(args.checkout)
+        inputs.write_bytes(preview_inputs(args.checkout))
+        return
+    if args.operation == "verify":
+        if not inputs.is_file() or inputs.read_bytes() != preview_inputs(args.checkout):
+            raise SystemExit(f"The revision or pin lists in {args.checkout} changed since the "
+                             "preview. Nothing was applied. Show a fresh preview first.")
+        return
     require_clean_index(args.checkout)
     status = git(
         args.checkout, "status", "--porcelain=v1", "--no-renames", "--untracked-files=all",

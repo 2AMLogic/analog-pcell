@@ -283,6 +283,11 @@ Stop at the preview for C7 resync tools:
 ```bash
 git -C <source> pull --ff-only || exit 1
 cd "$LAND" || exit 1
+# Record the revision and pin lists this preview reads; apply refuses if they
+# change. A committing shape applies to HEAD, so its pin lists must be committed.
+BIND=bind
+if [ "$LAND_SHAPE" = "uncommitted" ]; then BIND=bind-in-place; fi
+python3 "$LAND/scripts/repo-update-footprint.py" "$BIND" "$LAND" "$UPDATE_RUN" || exit 1
 # Capture both streams from the same preview shown to the operator.
 rc=0
 ( cd "$UPDATE_RUN" && ( cd "$LAND" && "${RESYNC[@]}" --dry-run ) > dryrun.log 2>&1 ) || rc=$?
@@ -298,8 +303,13 @@ using the procedure below, and obtain the operator's choice. Then apply. The
 apply block enters the checkout it writes to, so it is safe to run from a fresh
 shell with the variables above re-bound. Never hand-copy files.
 
+It stops if `$LAND`'s HEAD or pin lists differ from what the preview recorded.
+Then run the preview block again, report it and obtain a new confirmation.
+
 ```bash
 : "${LAND:?}" "${APPLY:?}" "${RESYNC[0]:?bind the updater command first}"
+python3 "$LAND/scripts/repo-update-footprint.py" verify "$LAND" "$UPDATE_RUN" || exit 1
+PREVIEW_HEAD="$(head -n 1 "$UPDATE_RUN/inputs")" || exit 1
 if [ "$APPLY" = "$LAND" ]; then
   # --no-commit / --stage-only: apply in place, in the previewed checkout.
   ( cd "$LAND" && "${RESYNC[@]}" ) || exit $?
@@ -308,6 +318,11 @@ elif [ "<tool-root>" = .loom ]; then
   rc=0
   ( cd "$UPDATE_RUN" && ( cd "$LAND" && LC_ALL=C "${RESYNC[@]}" ) > apply.log ) || rc=$?
   cat "$UPDATE_RUN/apply.log" || exit 1
+  # --output picks its own base, so check the one it used.
+  [ ! -e "$APPLY" ] || [ "$(git -C "$APPLY" rev-parse HEAD)" = "$PREVIEW_HEAD" ] || {
+    echo "$APPLY is not based on the previewed revision. Do not land it; preview again." >&2
+    exit 1
+  }
   case "$rc" in
     0) ;;
     75)
@@ -321,9 +336,15 @@ elif [ "<tool-root>" = .loom ]; then
       exit 1 ;;
   esac
 else
-  # A private copy of $LAND's HEAD. Whatever a checkout hook writes is recorded
+  # A private copy of the previewed HEAD. Whatever a checkout hook writes is recorded
   # first, so only the updater's own writes are staged afterwards.
-  git -C "$LAND" worktree add --quiet --detach "$APPLY" HEAD || exit 1
+  git -C "$LAND" worktree add --quiet --detach "$APPLY" "$PREVIEW_HEAD" || exit 1
+  # Give the updater the same machine-local receipt the preview read. It is
+  # gitignored; step 5 copies the refreshed one back.
+  RECEIPT=.claude/skills/repo/.install-local.json
+  if [ -f "$LAND/$RECEIPT" ]; then
+    mkdir -p "$APPLY/${RECEIPT%/*}" && cp "$LAND/$RECEIPT" "$APPLY/$RECEIPT" || exit 1
+  fi
   python3 "$LAND/scripts/repo-update-footprint.py" snapshot "$APPLY" "$UPDATE_RUN" || exit 1
   ( cd "$APPLY" && "${RESYNC[@]}" ) || {
     echo "The updater failed. Inspect the staging checkout at $APPLY." >&2

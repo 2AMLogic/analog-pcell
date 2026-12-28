@@ -113,9 +113,23 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
        # land the commit and exit 0 with the re-application left as an index
        # conflict. --no-overwrite-ignore: by default git silently replaces an
        # ignored local file with the update's (repo#1616).
-       git -C "$LAND" merge --ff-only --no-autostash --no-overwrite-ignore "$UPDATE_HEAD" \
+       # --no-squash --commit: branch.<name>.mergeOptions=--squash would stage
+       # the update, leave HEAD where it was and still exit 0.
+       git -C "$LAND" merge --ff-only --no-squash --commit --no-autostash \
+         --no-overwrite-ignore "$UPDATE_HEAD" \
          || { echo "ERROR: '$WANT' refused the fast-forward. Nothing was lost: $LAND keeps its own uncommitted changes — an ignored file too — and the complete update commit is in $APPLY (git -C $APPLY show --stat HEAD). Resolve $LAND's edits (commit or stash them, or move an ignored file aside), then re-run this block. Do not remove $APPLY until the update has landed." >&2; exit 1; }
+       [ "$(git -C "$LAND" symbolic-ref --short HEAD)" = "$WANT" ] \
+         && git -C "$LAND" merge-base --is-ancestor "$UPDATE_HEAD" HEAD \
+         || { echo "ERROR: '$WANT' does not contain $UPDATE_HEAD after the merge. The update is kept in $APPLY; inspect $LAND (git status)." >&2; exit 1; }
        echo "Landed $UPDATE_HEAD on '$WANT' in $LAND."
+     fi
+     # The installer's gitignored receipt records the source clone the next
+     # resync reads. Carry it to $LAND before the worktree goes away.
+     RECEIPT=.claude/skills/repo/.install-local.json
+     if [ -f "$APPLY/$RECEIPT" ]; then
+       git -C "$LAND" check-ignore -q "$RECEIPT" \
+         && mkdir -p "$LAND/${RECEIPT%/*}" && cp "$APPLY/$RECEIPT" "$LAND/$RECEIPT" \
+         || { echo "ERROR: could not keep $RECEIPT in $LAND as an ignored file. It remains in $APPLY." >&2; exit 1; }
      fi
      # Ignored files are not committed and go away with the worktree. Name them.
      git -C "$APPLY" ls-files --others --ignored --exclude-standard --directory
@@ -127,8 +141,8 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
    fi
    ```
 
-   Report any ignored files the block lists: copy over any that the tool needs
-   in `$LAND`. The fast-forward is refused when `$LAND` moved after the update
+   The block copies Repo Skills' receipt to `$LAND`. Report any other ignored
+   files it lists: copy over any that the tool needs in `$LAND`. The fast-forward is refused when `$LAND` moved after the update
    was staged, or when it carries an uncommitted edit — or an untracked file, an
    *ignored* one included — on a path the update also changes (repo#1614,
    repo#1616).
@@ -169,5 +183,5 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
    scratch files. Keep them with the worktree when inspection or retry is needed.
 
    ```bash
-   ( cd "${UPDATE_RUN:?}" && rm -f dryrun.log candidates.txt before.z apply.log ) && rmdir "$UPDATE_RUN"
+   ( cd "${UPDATE_RUN:?}" && rm -f dryrun.log candidates.txt inputs before.z apply.log ) && rmdir "$UPDATE_RUN"
    ```

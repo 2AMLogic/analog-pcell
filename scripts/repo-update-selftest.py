@@ -61,10 +61,16 @@ class UpdateTests(unittest.TestCase):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
                  "commit", "-qm", message)
 
-    def staged_update(self):
-        """Apply a direct update from a foreign cwd, in a shell of its own."""
-        (self.repo / "scripts").mkdir()
+    def bind(self, run, operation="bind", check=True):
+        return self.run_cmd([sys.executable, HELPER, operation, self.repo, run], check=check)
+
+    def install_helper(self):
+        (self.repo / "scripts").mkdir(exist_ok=True)
         shutil.copy2(HELPER, self.repo / "scripts")
+
+    def staged_update(self, resync='sh -c "echo new > managed"'):
+        """Apply a direct update from a foreign cwd, in a shell of its own."""
+        self.install_helper()
         (self.repo / "managed").write_text("old\n")
         self.commit("installed")
         run = self.tmp / "run"
@@ -76,8 +82,9 @@ class UpdateTests(unittest.TestCase):
                         LAND_SHAPE="feature", GIT_AUTHOR_NAME="Fixture",
                         GIT_AUTHOR_EMAIL="fixture@localhost", GIT_COMMITTER_NAME="Fixture",
                         GIT_COMMITTER_EMAIL="fixture@localhost")
+        self.bind(run)
         apply_block = block("update", "check-guards-installed.sh").replace("<tool-root>", ".claude")
-        code = f'cd "{elsewhere}"\nRESYNC=(sh -c "echo new > managed")\n' + apply_block
+        code = f'cd "{elsewhere}"\nRESYNC=({resync})\n' + apply_block
         self.run_cmd(["bash", "-c", code])
         self.assertEqual(list(elsewhere.iterdir()), [])
         return Path(self.env["APPLY"])
@@ -121,6 +128,70 @@ class UpdateTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(apply.exists())
         self.assertEqual((self.repo / "managed").read_text(), "local edit\n")
+
+    def test_apply_refuses_inputs_that_changed_after_preview(self):
+        self.install_helper()
+        (self.repo / "managed").write_text("old\n")
+        self.commit("installed")
+        run = self.tmp / "run"
+        run.mkdir()
+        apply = run / "worktree"
+        self.env.update(APPLY=str(apply), UPDATE_RUN=str(run))
+        code = ('RESYNC=(sh -c "echo new > managed")\n' + block("update", "check-guards-installed.sh")
+                .replace("<tool-root>", ".claude"))
+
+        def refused(in_place=False):
+            self.env["APPLY"] = str(self.repo if in_place else apply)
+            result = self.run_cmd(["bash", "-c", code], check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fresh preview", result.stderr)
+            self.assertFalse(apply.exists())
+            self.assertEqual((self.repo / "managed").read_text(), "old\n")
+
+        refused()  # no preview at all
+        pins = self.repo / ".repo/resync-ignore"
+        pins.parent.mkdir()
+        # An uncommitted pin would be missing from a private checkout of HEAD.
+        pins.write_text("managed\n")
+        result = self.bind(run, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Commit or remove", result.stderr)
+        self.bind(run, "bind-in-place")
+        pins.write_text("other\n")
+        refused(in_place=True)
+        pins.unlink()
+        self.bind(run)
+        pins.write_text("managed\n")
+        refused()  # pin added after the preview
+        pins.unlink()
+        self.bind(run)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                 "commit", "--allow-empty", "-qm", "local commit after preview")
+        refused()  # HEAD moved after the preview
+
+    def test_squash_merge_option_still_lands(self):
+        apply = self.staged_update()
+        self.stage_update()
+        self.git("config", f"branch.{self.env['CUR']}.mergeOptions", "--squash")
+        result = self.land()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.repo / "managed").read_text(), "new\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "update\n")
+        self.assertFalse(apply.exists())
+
+    def test_installer_receipt_survives_landing(self):
+        receipt = ".claude/skills/repo/.install-local.json"
+        (self.repo / ".gitignore").write_text(receipt + "\n")
+        resync = (f'sh -c "echo new > managed; mkdir -p .claude/skills/repo; '
+                  f'echo source > {receipt}"')
+        apply = self.staged_update(resync)
+        self.stage_update()
+        result = self.land()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(apply.exists())
+        self.assertEqual((self.repo / receipt).read_text(), "source\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_local_modification_candidates_match_each_producer(self):
         # Repo Skills: run the installed resync against a minimal source clone.
@@ -191,6 +262,9 @@ class UpdateTests(unittest.TestCase):
 
     def test_exit_75_checks_staged_guards(self):
         self.env.update(APPLY=str(self.tmp / "staged"), UPDATE_RUN=str(self.tmp))
+        self.install_helper()
+        self.git("worktree", "add", "-q", "--detach", self.env["APPLY"], "HEAD")
+        self.bind(self.tmp)
         apply_block = block("update", "check-guards-installed.sh").replace("<tool-root>", ".loom")
         checker = Path(self.env["APPLY"]) / ".loom/scripts/check-guards-installed.sh"
         checker.parent.mkdir(parents=True)
@@ -274,6 +348,7 @@ print_output_mode_next_steps
         candidates = block("update", "> candidates.txt")
         source = self.tmp / "source"
         self.git("clone", "-q", str(self.repo), str(source))
+        self.install_helper()
         self.env.update(SOURCE=str(source), LAND_SHAPE="tooling")
         resync = self.repo / ".loom/scripts/resync-installed.sh"
         resync.parent.mkdir(parents=True)
