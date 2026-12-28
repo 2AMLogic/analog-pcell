@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{require, Inequality, Outcome};
+use super::{require, Inequality, Outcome, RectSide};
 use crate::compact::{Report, RouteCompaction, Sense, Side, Term, TermKind, Variable};
 use crate::model::{
     Axis, LayoutPlan, Orientation, Placement, Problem, Rect, Route, Routes, Routing, MAX_COORDINATE,
@@ -42,6 +42,18 @@ struct Shape {
     via: Option<[i64; 2]>,
     low: [Edge; 2],
     high: [Edge; 2],
+}
+
+impl Shape {
+    /// The input rectangle in doubled coordinates.
+    fn rect(&self) -> Rect {
+        Rect {
+            x0: self.low[0].input,
+            y0: self.low[1].input,
+            x1: self.high[0].input,
+            y1: self.high[1].input,
+        }
+    }
 }
 
 struct Point {
@@ -148,7 +160,9 @@ fn difference(lower: &Edge, upper: &Edge, need: i64) -> Outcome<Inequality> {
     }
     Ok(Inequality {
         coefficients,
-        minimum: (need - upper.offset + lower.offset + 1).div_euclid(2),
+        minimum: (need - upper.offset + lower.offset + 1)
+            .div_euclid(2)
+            .into(),
     })
 }
 
@@ -533,18 +547,11 @@ impl<'a> Geometry<'a> {
         marks
     }
 
-    /// The axis and the order, lower shape first, that hold `a` and `b`
-    /// `need` apart in the input; none when neither axis does, as at a corner.
-    fn side<'s>(a: &'s Shape, b: &'s Shape, need: i64) -> Option<(usize, &'s Shape, &'s Shape)> {
-        let above = |l: &Shape, u: &Shape, k: usize| u.low[k].input - l.high[k].input;
-        let spare = |k: usize| above(a, b, k).max(above(b, a, k)) - need;
-        let k = usize::from(spare(1) > spare(0));
-        let (lower, upper) = if above(a, b, k) >= need {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        (spare(k) >= 0).then_some((k, lower, upper))
+    /// The selected side, when one axis alone supplies the required clearance.
+    fn side(a: &Shape, b: &Shape, need: i64) -> Option<RectSide> {
+        let (a, b) = (a.rect(), b.rect());
+        let side = RectSide::between(a, b);
+        (side.gap(a, b) >= need).then_some(side)
     }
 
     /// Every two shapes that must keep apart, with the least doubled distance.
@@ -618,11 +625,8 @@ impl<'a> Geometry<'a> {
         }
         for (m, n, need) in self.kept_apart() {
             let side = Self::side(&self.shapes[m], &self.shapes[n], need);
-            let held = side.is_some_and(|(k, lower, _)| {
-                let flipped = std::ptr::eq(lower, &self.shapes[n]);
-                let (lower, upper) = if flipped { (n, m) } else { (m, n) };
-                out.shapes[upper].low[k].input - out.shapes[lower].high[k].input >= need
-            });
+            let held =
+                side.is_some_and(|s| s.gap(out.shapes[m].rect(), out.shapes[n].rect()) >= need);
             require(held, || format!("{m} and {n} have changed sides"))?;
         }
         Ok(())
@@ -644,7 +648,7 @@ impl<'a> Geometry<'a> {
             let variable = e.variable.clone().ok_or_else(what)?;
             Ok::<_, String>(Inequality {
                 coefficients: vec![(variable, sign)],
-                minimum,
+                minimum: minimum.into(),
             })
         };
         // An equality `sum == value`, read one way or the other.
@@ -656,7 +660,7 @@ impl<'a> Geometry<'a> {
             };
             Ok(Inequality {
                 coefficients: sum.into_iter().map(|(v, c)| (v, sign * c)).collect(),
-                minimum: sign * value,
+                minimum: i128::from(sign) * i128::from(value),
             })
         };
         match (t.kind, t.shapes.as_slice()) {
@@ -673,8 +677,7 @@ impl<'a> Geometry<'a> {
             (K::RouteClearance, [a, b]) => {
                 let (a, b) = (shape(a)?, shape(b)?);
                 let (gap, need) = self.separation(a, b).ok_or_else(what)?;
-                let held = Self::side(a, b, need)
-                    .is_some_and(|(axis, lower, _)| axis == k && std::ptr::eq(lower, a));
+                let held = Self::side(a, b, need) == Some(RectSide::low_on(k));
                 require(t.gap == Some(gap) && held, what)?;
                 difference(&a.high[k], &b.low[k], need)
             }

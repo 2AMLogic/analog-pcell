@@ -1216,3 +1216,154 @@ fn the_verifier_rejects_fractions_whose_products_overflow() {
     bounded.width.cases[0].bound = huge;
     assert!(case.verify_routes(&routes, &bounded).is_err());
 }
+
+/// A tall block c left of a and b. Only a carries a wire, entirely inside its box.
+fn routed_row() -> (Case, Json) {
+    let block =
+        |id, w, h| json!({"id": id, "bbox": {"x0": 0, "y0": 0, "x1": w, "y1": h}, "obstructs": []});
+    let mut a = block("a", 10, 10);
+    a["pins"] = json!([
+        {"name": "p", "x": 2, "y": 5, "layer": "m1"},
+        {"name": "q", "x": 8, "y": 5, "layer": "m1"}
+    ]);
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [block("c", 2, 30), a, block("b", 10, 10)],
+            "min_spacing": 2, "nets": [{"name": "w", "pins": [
+                {"block": "a", "pin": "p"}, {"block": "a", "pin": "q"}
+            ]}], "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "c"}, {"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "c", "x": 0, "y": 0}, {"id": "a", "x": 10, "y": 0},
+                       {"id": "b", "x": 40, "y": 0}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w", "segments": [{"layer": "m1", "x0": 12, "y0": 5, "x1": 18, "y1": 5}]}]
+    });
+    (case, routes)
+}
+
+fn shift_wire_x(report: &mut CompactReport, dx: i64) {
+    let Some(RouteCompaction::Compacted { routes, .. }) = &mut report.routes else {
+        panic!("expected compacted routes");
+    };
+    let wire = &mut routes.nets[0].segments[0];
+    wire.x0 += dx;
+    wire.x1 += dx;
+}
+
+#[test]
+fn routed_blocks_keep_their_input_order_even_at_the_certified_width() {
+    let (case, routes) = routed_row();
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(origins(&report), [(0, 0), (4, 0), (16, 0)]);
+    assert_eq!(size(&report), [26, 30]);
+
+    // Swap a and b, taking the wire with a. The extent and its proof still agree.
+    report.placement.blocks[1].x = 16;
+    report.placement.blocks[2].x = 4;
+    shift_wire_x(&mut report, 12);
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn routed_blocks_keep_the_required_gap_on_the_selected_axis() {
+    let (mut case, routes) = routed_row();
+    case.problem["min_spacing"] = json!(0);
+    case.problem["spacings"] = json!([{"a": "a", "b": "c", "min": 2},
+                                      {"a": "b", "b": "a", "min": 2}]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(size(&report), [26, 30]);
+
+    // Another axis can become the roomier one while the original side holds.
+    report.placement.blocks[2].y = 16;
+    case.verify_routes(&routes, &report).unwrap();
+
+    // A vertical gap makes both placements legal. The first stacks b above a;
+    // the second leaves only one of the two required units to the right of a.
+    for (x, width, saved) in [(4, 14, (18, 25)), (15, 25, (1, 2))] {
+        report.placement.blocks[2].x = x;
+        report.placement.blocks[2].y = 12;
+        report.bbox_after.x1 = width;
+        report.width.extent = width;
+        report.area_reduction_fraction = Fraction {
+            numerator: saved.0,
+            denominator: saved.1,
+        };
+        assert!(case.verify_routes(&routes, &report).is_err(), "b at x={x}");
+    }
+}
+
+#[test]
+fn a_routed_placement_keeps_the_side_of_a_keep_out_absent_from_its_proof() {
+    let (mut case, routes) = routed_row();
+    // The wire stays below k. The tall block c must stay to its right.
+    case.problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": -3, "y0": 28, "x1": -1, "y1": 30}}]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert!(report
+        .width
+        .cases
+        .iter()
+        .chain(&report.height.cases)
+        .flat_map(|c| &c.terms)
+        .all(|t| t.kind != TermKind::KeepOut));
+    for block in &mut report.placement.blocks {
+        block.x -= 40;
+    }
+    shift_wire_x(&mut report, -40);
+    report.bbox_after.x0 -= 40;
+    report.bbox_after.x1 -= 40;
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn split_endpoints_at_the_integer_limits_are_checked_without_wrapping() {
+    use analog_pcell::{CaseSplit, Variable};
+
+    let (case, routes) = mirrored_wires();
+    let mut report = case.compact_routes(&routes).unwrap();
+    let proof = &mut report.width;
+    assert_eq!(proof.case_count, 1);
+    proof.cases.push(proof.cases[0].clone());
+    proof.case_count = 2;
+    for (leaf, sense) in proof.cases.iter_mut().zip([Sense::AtMost, Sense::AtLeast]) {
+        leaf.splits.push(CaseSplit {
+            variable: Variable::Route("nets[0].segments[0].end".into()),
+            sense,
+            value: 0,
+            coefficient: Fraction {
+                numerator: 0,
+                denominator: 1,
+            },
+        });
+    }
+    // In either branch order, MAX and MIN are not adjacent.
+    report.width.cases[0].splits[0].value = i64::MAX;
+    report.width.cases[1].splits[0].value = i64::MIN;
+    assert!(case.verify_routes(&routes, &report).is_err());
+    report.width.cases.reverse();
+    assert!(case.verify_routes(&routes, &report).is_err());
+
+    // At both limits the adjacent splits cover every integer. With zero
+    // weight they leave the original proof unchanged.
+    for low in [i64::MAX - 1, i64::MIN] {
+        report.width.cases[0].splits[0].value = low + 1;
+        report.width.cases[1].splits[0].value = low;
+        case.verify_routes(&routes, &report).unwrap();
+    }
+
+    // Taking the <= MIN inequality once adds 2^63 to the right-hand side.
+    report.width.cases[1].splits[0].coefficient.numerator = 1;
+    assert!(case.verify_routes(&routes, &report).is_err());
+}

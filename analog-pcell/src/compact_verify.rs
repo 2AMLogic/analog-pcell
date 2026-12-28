@@ -75,10 +75,101 @@ fn footprint(resolved: &Resolved<'_>, placement: &Placement, problem: &Problem, 
     }
 }
 
+/// The input side on which the first rectangle must stay relative to the second.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RectSide {
+    Left,
+    Right,
+    Below,
+    Above,
+}
+
+impl RectSide {
+    fn low_on(axis: usize) -> Self {
+        [Self::Left, Self::Below][axis]
+    }
+
+    fn gap(self, a: Rect, b: Rect) -> i64 {
+        match self {
+            Self::Left => b.x0 - a.x1,
+            Self::Right => a.x0 - b.x1,
+            Self::Below => b.y0 - a.y1,
+            Self::Above => a.y0 - b.y1,
+        }
+    }
+
+    fn between(a: Rect, b: Rect) -> Self {
+        // The required clearance is the same on both axes. Pick the largest
+        // gap, ordering x last because max_by_key takes the last equal maximum.
+        [Self::Below, Self::Above, Self::Left, Self::Right]
+            .into_iter()
+            .max_by_key(|side| side.gap(a, b))
+            .expect("four sides")
+    }
+}
+
+/// Pair-specific spacings override the default in either block order.
+struct Spacings<'a> {
+    default: i64,
+    overrides: BTreeMap<(&'a str, &'a str), i64>,
+}
+
+impl<'a> Spacings<'a> {
+    fn new(problem: &'a Problem) -> Self {
+        let overrides = problem
+            .spacings
+            .iter()
+            .map(|s| {
+                let (a, b) = (s.a.as_str(), s.b.as_str());
+                ((a.min(b), a.max(b)), s.min)
+            })
+            .collect();
+        Self {
+            default: problem.min_spacing,
+            overrides,
+        }
+    }
+
+    fn between(&self, a: &str, b: &str) -> i64 {
+        *self
+            .overrides
+            .get(&(a.min(b), a.max(b)))
+            .unwrap_or(&self.default)
+    }
+}
+
+/// Check every chosen side, including those unused by either certificate.
+fn check_block_sides(
+    problem: &Problem,
+    spacings: &Spacings<'_>,
+    input: &[Rect],
+    out: &[Rect],
+) -> Outcome<()> {
+    for (i, &a) in input.iter().enumerate() {
+        let id = &problem.blocks[i].id;
+        for (j, &b) in input.iter().enumerate().skip(i + 1) {
+            let other = &problem.blocks[j].id;
+            let gap = spacings.between(id, other);
+            let side = RectSide::between(a, b);
+            require(side.gap(out[i], out[j]) >= gap, || {
+                format!("blocks {id} and {other} lost their clearance of {gap} on the chosen side")
+            })?;
+        }
+        for k in &problem.keep_outs {
+            let side = RectSide::between(a, k.rect);
+            require(side.gap(out[i], k.rect) >= 0, || {
+                format!("block {id} changed sides of keep-out {}", k.id)
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// What one axis's inequalities are rebuilt from.
 struct View<'a> {
     problem: &'a Problem,
     resolved: Resolved<'a>,
+    spacings: &'a Spacings<'a>,
     /// Boxes of the input placement.
     boxes: Vec<Rect>,
     /// 0 for x, 1 for y.
@@ -90,7 +181,7 @@ struct View<'a> {
 /// `sum(coefficient * variable) >= minimum`.
 struct Inequality {
     coefficients: Vec<(Variable, i64)>,
-    minimum: i64,
+    minimum: i128,
 }
 
 impl View<'_> {
@@ -111,23 +202,9 @@ impl View<'_> {
             .ok_or_else(|| format!("unknown block \"{id}\""))
     }
 
-    fn spacing(&self, i: usize, j: usize) -> i64 {
-        let id = |i: usize| self.problem.blocks[i].id.as_str();
-        self.problem
-            .spacings
-            .iter()
-            .find(|s| (s.a == id(i) && s.b == id(j)) || (s.a == id(j) && s.b == id(i)))
-            .map_or(self.problem.min_spacing, |s| s.min)
-    }
-
-    /// Whether the documented rule holds `a` below `b` on this axis: of the
-    /// axes that separate two boxes, the one with more to spare, x on a tie.
-    fn held(&self, a: Rect, b: Rect, gap: i64) -> bool {
-        let dx = (b.x0 - a.x1).max(a.x0 - b.x1) - gap;
-        let dy = (b.y0 - a.y1).max(a.y0 - b.y1) - gap;
-        let axis = usize::from(dy > dx);
-        let above = [b.x0 - a.x1, b.y0 - a.y1][self.axis] - gap;
-        axis == self.axis && above >= 0
+    /// Whether the input holds `a` below `b` on this axis.
+    fn held(&self, a: Rect, b: Rect) -> bool {
+        RectSide::between(a, b) == RectSide::low_on(self.axis)
     }
 
     /// The input's box on this axis, of the blocks and any wires and vias.
@@ -173,18 +250,18 @@ impl View<'_> {
         let sense = |sum: Vec<(Variable, i64)>, value: i64| match t.sense {
             Some(Sense::AtLeast) => Ok(Inequality {
                 coefficients: sum,
-                minimum: value,
+                minimum: i128::from(value),
             }),
             Some(Sense::AtMost) => Ok(Inequality {
                 coefficients: sum.into_iter().map(|(v, c)| (v, -c)).collect(),
-                minimum: -value,
+                minimum: -i128::from(value),
             }),
             None => Err(what()),
         };
         let plain = |coefficients: Vec<(Variable, i64)>, minimum: i64| {
             Ok(Inequality {
                 coefficients,
-                minimum,
+                minimum: minimum.into(),
             })
         };
         match (t.kind, names.as_slice()) {
@@ -198,9 +275,9 @@ impl View<'_> {
             }
             (K::Clearance, [a, b]) => {
                 let (i, j) = (self.block(a)?, self.block(b)?);
-                let gap = self.spacing(i, j);
+                let gap = self.spacings.between(a, b);
                 require(
-                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j], gap),
+                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j]),
                     what,
                 )?;
                 plain(vec![(at(b), 1), (at(a), -1)], self.size(i) + gap)
@@ -216,11 +293,11 @@ impl View<'_> {
                 let (block, rect) = (self.boxes[i], keep_out.rect);
                 match t.side.ok_or_else(what)? {
                     Side::High => {
-                        require(self.held(block, rect, 0), what)?;
+                        require(self.held(block, rect), what)?;
                         plain(vec![(at(a), -1)], self.size(i) - self.low(rect))
                     }
                     Side::Low => {
-                        require(self.held(rect, block, 0), what)?;
+                        require(self.held(rect, block), what)?;
                         let high = [rect.x1, rect.y1][self.axis];
                         plain(vec![(at(a), 1)], high)
                     }
@@ -358,7 +435,7 @@ impl View<'_> {
         let mut parts: Vec<(Fraction, Inequality)> = Vec::new();
         for t in &case.terms {
             let inequality = self.rebuild(t)?;
-            require(inequality.minimum == t.minimum, || {
+            require(inequality.minimum == i128::from(t.minimum), || {
                 format!("term {t:?} should have minimum {}", inequality.minimum)
             })?;
             require(t.coefficient.numerator > 0, || {
@@ -374,12 +451,13 @@ impl View<'_> {
             require(split.coefficient.numerator >= 0, || {
                 "a split's coefficient must not be negative".to_owned()
             })?;
-            // Every case split is on an integer: `p - L` or `t - 2L`.
+            // A split bounds a block or route coordinate relative to L, or
+            // the doubled axis position relative to 2L.
             let weight = match split.variable {
                 Variable::Block(_) | Variable::Route(_) => 1,
                 Variable::Axis(_) => 2,
                 Variable::Low | Variable::High => {
-                    return Err("a case splits on a block or an axis".to_owned())
+                    return Err("a case must split on a block, route coordinate or axis".to_owned())
                 }
             };
             parts.push((
@@ -389,7 +467,7 @@ impl View<'_> {
                         (split.variable.clone(), sign),
                         (Variable::Low, -sign * weight),
                     ],
-                    minimum: sign * split.value,
+                    minimum: i128::from(sign) * i128::from(split.value),
                 },
             ));
         }
@@ -418,7 +496,7 @@ impl View<'_> {
                 entry.1 = entry.1.checked_add(amount).ok_or_else(overflow)?;
             }
             right = weight
-                .checked_mul(inequality.minimum.into())
+                .checked_mul(inequality.minimum)
                 .and_then(|v| right.checked_add(v))
                 .ok_or_else(overflow)?;
         }
@@ -464,8 +542,8 @@ fn covers(cases: &[&[CaseSplit]], depth: usize) -> bool {
         return false;
     };
     let value = match first.sense {
-        Sense::AtMost => first.value,
-        Sense::AtLeast => first.value - 1,
+        Sense::AtMost => i128::from(first.value),
+        Sense::AtLeast => i128::from(first.value) - 1,
     };
     let (mut low, mut high) = (Vec::new(), Vec::new());
     for &case in cases {
@@ -476,8 +554,8 @@ fn covers(cases: &[&[CaseSplit]], depth: usize) -> bool {
             return false;
         }
         match split.sense {
-            Sense::AtMost if split.value == value => low.push(case),
-            Sense::AtLeast if split.value == value + 1 => high.push(case),
+            Sense::AtMost if i128::from(split.value) == value => low.push(case),
+            Sense::AtLeast if i128::from(split.value) == value + 1 => high.push(case),
             _ => return false,
         }
     }
@@ -600,6 +678,8 @@ fn verify(
     // The returned routes, rebuilt for their extent.
     let mut drawn = None;
     let out_boxes = footprints(problem, plan, &report.placement)?;
+    let spacings = Spacings::new(problem);
+    check_block_sides(problem, &spacings, &boxes, &out_boxes)?;
     if let Some(wires) = &wires {
         wires.returned(plan, report)?;
         if let Some(RouteCompaction::Compacted { routes, .. }) = &report.routes {
@@ -618,6 +698,7 @@ fn verify(
         let view = View {
             problem,
             resolved: resolve(problem, plan, input).map_err(|e| e.to_string())?,
+            spacings: &spacings,
             boxes: boxes.clone(),
             axis,
             wires: wires.as_ref(),

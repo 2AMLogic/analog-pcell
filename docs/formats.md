@@ -435,18 +435,20 @@ Usually there is one case with no splits. Integer positions can require more
 than rounding: a self-symmetric block of odd width puts its axis on a half
 unit, which can force a mirrored gap one unit wider than its spacing. The
 proof then divides on integer bounds. A **split** is `{variable, sense, value,
-coefficient}` and states `p - L` of a block, or `t - 2L` of an axis, is
-`at_most` or `at_least` `value`. The cases form a tree that covers every
-integer: cases sharing earlier splits divide next on one variable into
-`<= v` and `>= v + 1`.
+coefficient}` and states that a block's `p - L`, a route point's `c - L`,
+or an axis's `t - 2L` is `at_most` or `at_least` `value`. The cases form
+a tree that covers every integer. At each fork they divide on one variable
+into `<= v` and `>= v + 1`.
 
 `truncated` is true when `case_count` exceeds `max_cases` or some
 `term_count` exceeds `max_terms`; such a certificate proves nothing.
 `verify_compaction` in the library checks a report against its inputs. It
 rebuilds every inequality from the documents, sums each case in integers,
-checks that the cases cover, and checks that the placement is legal and has
-the stated extents. It shares no code with the solver. It does not check
-`slack` or `wirelength_after`.
+checks that the cases cover, and checks the returned placement against the
+stated extents and the placement rules. For each pair of blocks and each
+block paired with a keep-out, the required gap must hold on the side chosen
+in the input, including sides absent from the certificate. It shares no code
+with the solver. It does not check `slack` or `wirelength_after`.
 
 ### Limits
 
