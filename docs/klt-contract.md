@@ -985,11 +985,14 @@ is [`pair.spice`](../fixtures/routed-pair/pair.spice).
 The requests are in [`blocks.json`](../fixtures/routed-pair/blocks.json).
 `W` is 0.49 µm so that the three ports of a unit share one 0.335 µm lattice
 in both directions: `U0_S` at (0.21, 0.245), `U0_D` at (0.88, 0.245) and
-`U0_G` at (0.545, 1.25). The router needs every pin of every net on a node
-of one grid, and `place` does not know of the grid, so the lattice is the
-one thing the case could not leave to the solver. At `W` = 1.0 µm the gate
-port stands 1.26 µm above the source and drain ports, three such pitches and
-0.255 µm, and no pitch that separates source from drain reaches it.
+`U0_G` at (0.545, 1.25). The case uses the router's uniform lattice, which
+needs every pin of every net on a node of one grid, and `place` does not know
+of the grid, so the lattice is the one thing the case could not leave to the
+solver. At `W` = 1.0 µm the gate port stands 1.26 µm above the source and
+drain ports, three such pitches and 0.255 µm, and no pitch that separates
+source from drain reaches it; `routing.grid.pin_tracks`
+([`formats.md`](formats.md#routing)) routes such ports, but this case does not
+use it and has not been run through `klt` with it.
 
 ### Problem
 
@@ -1066,13 +1069,15 @@ included.
   Every net here is a straight two-pin path, so the committed request uses
   `waypoints_um` only. `legs[]`, corner waypoints and plane-bearing waypoints
   are covered by the emitter's tests on hand-drawn routes, not by a `klt` run.
-- **The placement is not chosen for routability, but for the lattice.** The
+- **The placement is not chosen for routability, but for the uniform
+  lattice.** The
   compacted packing puts `m1`, `t1`, the axis, `t2`, `m2` in a row, and the
   gaps it leaves are what make every pin a grid node. A tail drawn as one
   self-symmetric block between the pair is stacked above or below it instead,
   with its source and drain ports a whole device height from the pair's, and
   the only pitch holding both rows is 0.005 µm, far finer than the wires
-  allow. That is why the tail is split into a pair.
+  allow. That is why the tail is split into a pair. Pin tracks remove this
+  limit; the recorded case predates them.
 - **The routes are shorter than `klt`'s own.** The planner's `TAILP` is
   1.34 µm against `klt`'s 19 µm `N1` above, but the two cases are different
   circuits; the comparison to make is that no net here climbs a plane.

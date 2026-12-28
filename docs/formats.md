@@ -91,7 +91,7 @@ and every input `emit` refuses are in
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
 | `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance, max_current_per_width}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square; `max_current_per_width` is optional, at least 1, the most current one database unit of width carries, in the nets' unit. Every layer needs it when any net has a `current`. A wire may run in either direction on either layer. |
 | `routing.via` | yes | `{size, resistance, max_current}`: the side of the via's square, at most each wire width; its resistance in milliohms; and `max_current`, optional and at least 1, the most current one via carries. Needed when any net has a `current`. |
-| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every net of a pair for its own width on each layer (Width and vias). |
+| `routing.grid` | yes | `{pitch, x, y, pin_tracks}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`; `pin_tracks`, `false` when absent, adds tracks at the pins (Routing, Pin tracks). Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every net of a pair for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
 
 ## Placement document (`analog-pcell.placement/1`)
@@ -426,7 +426,37 @@ widest wire any net of a pair draws fits inside it, and at most 262 144 nodes
 per layer are allowed. Every pin on a net must be a node, and about every axis that has a pair the
 grid must map onto itself, so that node `i` has a mirror image that is a
 node; an axis on a half database unit needs a pitch and origin that allow
-it. Each breach is an input error that names its path.
+it. Each breach is an input error that names its path. Pin tracks lift both
+demands.
+
+**Pin tracks.** With `routing.grid.pin_tracks: true` the tracks are no longer
+evenly spaced. The columns are the lattice's, the x of every pin of every net
+(paired or not), and the image of every such column about every vertical axis
+that has a pair, again and again until no new one appears; the rows likewise
+with y and the horizontal axes. Only tracks on which a wire of the widest
+width fits inside the outline are kept, so a pin outside them is still an
+input error, as is a grid of more than 262 144 nodes per layer after the
+tracks are added. Reflection therefore maps tracks to tracks exactly, on a
+half database unit too. Two or more parallel axes may fill the whole outline
+with tracks. The `pitch` requirement above still applies to the lattice.
+
+Tracks may then be 1 dbu apart, so two rules replace adjacency:
+
+- *Between nets.* A wire of a net may neither overlap, nor share an edge
+  with, nor come closer than the layer's `spacing` to any pin (a square of
+  the layer's width), wire or via of another net, each at its own width, with
+  the gap measured as the route checker does (the larger of the x and y
+  gaps). Shared corners are allowed at `spacing: 0`. A mirrored route also
+  keeps half the `spacing` from its axis, so that it clears its image.
+- *Within a net.* A path is kept only if it leaves no hole narrower than the
+  layer's `spacing` between facing edges or corners of its net's pins, wires
+  and vias, and no two via rows that partly overlap. A path that does is
+  discarded, the step that broke the rule is forbidden for that pin's search,
+  and the search repeats, at most 256 times; then the net has no route. This
+  can miss a clean route that exists. The route checker has no same-net rule
+  and does not check this.
+
+Without `pin_tracks` the report is what it was before the field existed.
 
 **Obstacles.** A wire or via square may not meet a keep-out on any layer.
 A block that lists a layer in `obstructs` keeps wires on that layer
@@ -479,7 +509,8 @@ may still find no room, and then it is routed apart as well.
 
 **The search.** Each net becomes a tree: its first pin starts it, and every
 other pin is joined by a path of least resistance from the tree so far. A
-track step costs its layer's sheet resistance times the pitch over the net's
+track step costs its layer's sheet resistance times its length (the pitch,
+without pin tracks) over the net's
 width on it, and a layer change its via's resistance over the number of
 vias at it, in parallel; all costs are held exactly as scaled integers.
 Among equal-cost paths the search settles the lower layer, then the lower
