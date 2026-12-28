@@ -123,16 +123,12 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
          || { echo "ERROR: '$WANT' does not contain $UPDATE_HEAD after the merge. The update is kept in $APPLY; inspect $LAND (git status)." >&2; exit 1; }
        echo "Landed $UPDATE_HEAD on '$WANT' in $LAND."
      fi
-     # The installer's gitignored receipt records the source clone the next
-     # resync reads. Carry it to $LAND before the worktree goes away.
-     RECEIPT=.claude/skills/repo/.install-local.json
-     if [ -f "$APPLY/$RECEIPT" ]; then
-       git -C "$LAND" check-ignore -q "$RECEIPT" \
-         && mkdir -p "$LAND/${RECEIPT%/*}" && cp "$APPLY/$RECEIPT" "$LAND/$RECEIPT" \
-         || { echo "ERROR: could not keep $RECEIPT in $LAND as an ignored file. It remains in $APPLY." >&2; exit 1; }
-     fi
-     # Ignored files are not committed and go away with the worktree. Name them.
-     git -C "$APPLY" ls-files --others --ignored --exclude-standard --directory
+     # Transfer this tool's machine-local receipt and verify it before cleanup.
+     # If other ignored outputs exist, the helper retains staging until their
+     # transfer or recreation is verified (see below).
+     KEEP_ARGS=(--apply "$APPLY")
+     if [ "${LOCAL_OUTPUTS_VERIFIED:-0}" = 1 ]; then KEEP_ARGS+=(--local-outputs-verified); fi
+     python3 "$LAND/scripts/repo-update-footprint.py" keep-local "$LAND" "$UPDATE_RUN" "${KEEP_ARGS[@]}" || exit 1
      # A PLAIN remove, never --force. -c status.showUntrackedFiles=normal: the
      # remove's clean check must see a hook's untracked leftover that an
      # operator's `no` setting hides.
@@ -141,8 +137,21 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
    fi
    ```
 
-   The block copies Repo Skills' receipt to `$LAND`. Report any other ignored
-   files it lists: copy over any that the tool needs in `$LAND`. The fast-forward is refused when `$LAND` moved after the update
+   The block transfers the selected tool's ignored receipt (such as
+   `.anvil/.install-local.json` or `.claude/skills/repo/.install-local.json`)
+   and known private tool files (Anvil's `VALUES.local.md` voice document)
+   to `$LAND` and verifies the copies before removal. The helper stops if a
+   machine-local destination is tracked, has changed since preview, or cannot
+   be verified.
+   If it reports additional ignored outputs, staging remains available.
+   Transfer or recreate the files the tool needs in `$LAND` and verify the
+   result. For example, Anvil's generated virtual environment is path-dependent;
+   recreate it with `uv sync --project "$LAND/.anvil"` if the update built one,
+   then verify it. Set `LOCAL_OUTPUTS_VERIFIED=1` and re-run the landing block
+   only after those outputs have been accounted for; it resumes at the landed
+   commit and verifies the receipt again.
+
+   The fast-forward is refused when `$LAND` moved after the update
    was staged, or when it carries an uncommitted edit — or an untracked file, an
    *ignored* one included — on a path the update also changes (repo#1614,
    repo#1616).

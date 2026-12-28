@@ -237,14 +237,14 @@ in this order:
    staged.** Select `$LAND` and reserve the private scratch directory for
    this update before the first preview. An update that will be committed is
    written to `$APPLY`, a private worktree, and the resulting commit
-   fast-forwards `$LAND`.
-2. **Update the source clone first, then preview the update in `$LAND`.**
+   fast-forwards `$LAND`. Direct updates preview in that same worktree.
+2. **Update the source clone first, then preview the selected command.**
    If the source clone has local modifications or `--ff-only` fails, report it
    and skip that tool rather than resolving on your own. Prefer a tool's C7
    resync over its installer. A `layout_version` bump needs the installer
-   re-run, not resync. Run the `--dry-run` where supported, report its output
-   and stop at the preview. **The resync rows resolve their target from cwd,
-   not from an argument**.
+   re-run, not resync. Run the common preview block in the reference for
+   resync and installer-only tools. It binds the source and command to the
+   previewed checkout. Report its output and stop at the preview.
 3. **Between the dry-run and the apply: flag repo-local modifications.** Report
    the flagged set as its own block **before** the confirmation prompt, naming
    what would be lost. **The confirmation prompt must list these files by name
@@ -292,7 +292,8 @@ Land each tool's bump as its own commit on the branch selected in step 4.
    `$LAND` by anything else is folded into the update commit. Stage **only** the
    paths the installer actually changed — never `git add -A`. For Loom, use only
    the managed paths in the resync's own recipe. Stop on an existing staged
-   change or a withheld recipe.
+   change or a withheld recipe. Before staging cleanup, preserve and verify the
+   selected tool's required machine-local outputs.
 2. **Cross-check the flagged set before committing.** **Any file from step 4's
    `LOCAL MODIFICATIONS` set whose net delta is negative must be called out by
    name in the landing summary** — never let it land silently. If the operator
