@@ -1,0 +1,1 @@
+{"schema": "klt.drc.request/1", "file": "pair_placed.gds", "deck": "sky130", "engine": "curated", "top": "pair_placed", "pdk": "sky130A", "portable_paths": true}

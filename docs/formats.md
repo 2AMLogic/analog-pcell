@@ -388,6 +388,11 @@ Each net may have up to 4096 segments and 4096 layer changes. The checker
 rejects a routes document that exceeds either limit. The router reports
 `document_limit` if a tree it builds exceeds either limit.
 
+`analog-pcell emit --routes` reads a routes document and hands each route to
+`klt gen-compose` as paths between the pins of its net, after the route
+checker has judged it; what it carries and what it refuses is in
+[`klt-contract.md`](klt-contract.md), The planner's routes.
+
 ## Route report (`analog-pcell.route/1`)
 
 ```json
