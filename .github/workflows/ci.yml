@@ -67,6 +67,8 @@ jobs:
       - run: cargo build -p analog-pcell
       - run: python3 scripts/klt-case.py selftest
       - run: python3 scripts/klt-emit.py selftest
+      - run: python3 scripts/klt-emit.py selftest --case fixtures/placed-ota-gf180mcu
+      - run: python3 scripts/shared-constraints.py selftest
 
   licence:
     name: licence gate

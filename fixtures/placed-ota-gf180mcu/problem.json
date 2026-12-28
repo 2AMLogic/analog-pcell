@@ -1,0 +1,91 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "m1",
+      "bbox": { "x0": -1020, "y0": -1230, "x1": 2620, "y1": 3650 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500 },
+        { "name": "U0_D", "x": 1390, "y": 500 },
+        { "name": "U0_G", "x": 800, "y": 1960 }
+      ]
+    },
+    {
+      "id": "m2",
+      "bbox": { "x0": -1020, "y0": -1230, "x1": 2620, "y1": 3650 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500 },
+        { "name": "U0_D", "x": 1390, "y": 500 },
+        { "name": "U0_G", "x": 800, "y": 1960 }
+      ]
+    },
+    {
+      "id": "m3",
+      "bbox": { "x0": -1220, "y0": -1230, "x1": 2820, "y1": 3650 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500 },
+        { "name": "U0_D", "x": 1390, "y": 500 },
+        { "name": "U0_G", "x": 800, "y": 1960 }
+      ]
+    },
+    {
+      "id": "m4",
+      "bbox": { "x0": -1220, "y0": -1230, "x1": 2820, "y1": 3650 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500 },
+        { "name": "U0_D", "x": 1390, "y": 500 },
+        { "name": "U0_G", "x": 800, "y": 1960 }
+      ]
+    },
+    {
+      "id": "m5",
+      "bbox": { "x0": -1020, "y0": -1230, "x1": 2620, "y1": 3650 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500 },
+        { "name": "U0_D", "x": 1390, "y": 500 },
+        { "name": "U0_G", "x": 800, "y": 1960 }
+      ]
+    }
+  ],
+  "min_spacing": 700,
+  "spacings": [{ "a": "m3", "b": "m4", "min": 1400 }],
+  "symmetry_axes": [
+    { "id": "diff", "axis": "horizontal", "pairs": [{ "a": "m1", "b": "m2" }], "self_symmetric": ["m5"] },
+    { "id": "load", "axis": "vertical", "pairs": [{ "a": "m3", "b": "m4" }] }
+  ],
+  "nets": [
+    {
+      "name": "VOUT",
+      "pins": [
+        { "block": "m2", "pin": "U0_D" },
+        { "block": "m4", "pin": "U0_D" }
+      ]
+    },
+    {
+      "name": "VDD",
+      "pins": [
+        { "block": "m3", "pin": "U0_S" },
+        { "block": "m4", "pin": "U0_S" }
+      ]
+    },
+    {
+      "name": "N1",
+      "pins": [
+        { "block": "m1", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_G" },
+        { "block": "m4", "pin": "U0_G" }
+      ]
+    },
+    {
+      "name": "TAIL",
+      "pins": [
+        { "block": "m1", "pin": "U0_S" },
+        { "block": "m2", "pin": "U0_S" },
+        { "block": "m5", "pin": "U0_D" }
+      ]
+    }
+  ]
+}

@@ -11,7 +11,9 @@ shapes a block offers and searches small problems exactly; a matched-net
 router that mirrors each declared net pair about its axis, reports each
 net's resistance and each pair's mismatch, and has its routes checked by
 code separate from the router; and an emitter of `klt gen-compose` requests
-from a placement the checker accepts.
+from a placement the checker accepts. The five-transistor OTA is placed,
+emitted and verified on `sky130` and on `gf180mcu` from one constraint
+document.
 
 ```sh
 cargo run -p analog-pcell -- check \
@@ -72,9 +74,12 @@ It does not draw devices, write design-rule decks or run DRC and LVS. Those stay
 The `klt` fields step 5 reads and writes are recorded in
 [`docs/klt-contract.md`](docs/klt-contract.md), with a runnable `sky130` case
 whose block footprints are committed under
-[`fixtures/`](fixtures/five-transistor-ota/), and a solver-placed case that
-[`scripts/klt-emit.py`](scripts/klt-emit.py) carries from `place` through
-`klt gen-compose`, `klt drc` and `klt lvs`.
+[`fixtures/`](fixtures/five-transistor-ota/), and solver-placed cases on
+`sky130` and `gf180mcu` that [`scripts/klt-emit.py`](scripts/klt-emit.py)
+carries from `place` through `klt gen-compose`, `klt drc` and `klt lvs`. The
+two take their symmetry axes and nets from one document,
+[`fixtures/placed-ota.shared.json`](fixtures/placed-ota.shared.json), and
+differ only in what the process changes.
 
 ## Correctness
 

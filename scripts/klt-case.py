@@ -216,32 +216,32 @@ def at(path, key):
     return key if not path else f"{path}.{key}"
 
 
-def differences(expected, actual, path):
-    """One message per difference, in document order."""
+def differences(expected, actual, path, left="committed", right="regenerated"):
+    """One message per difference, in document order, naming the two documents compared."""
     if isinstance(expected, dict) and isinstance(actual, dict):
         messages = []
         for key, value in expected.items():
             if key not in actual:
-                messages.append(f"{at(path, key)}: committed, not regenerated")
+                messages.append(f"{at(path, key)}: {left}, not {right}")
             else:
-                messages.extend(differences(value, actual[key], at(path, key)))
+                messages.extend(differences(value, actual[key], at(path, key), left, right))
         for key in actual:
             if key not in expected:
-                messages.append(f"{at(path, key)}: regenerated, not committed")
+                messages.append(f"{at(path, key)}: {right}, not {left}")
         return messages
     if isinstance(expected, list) and isinstance(actual, list):
         messages = []
         for index in range(max(len(expected), len(actual))):
             where = f"{path}[{index}]"
             if index >= len(expected):
-                messages.append(f"{where}: regenerated, not committed")
+                messages.append(f"{where}: {right}, not {left}")
             elif index >= len(actual):
-                messages.append(f"{where}: committed, not regenerated")
+                messages.append(f"{where}: {left}, not {right}")
             else:
-                messages.extend(differences(expected[index], actual[index], where))
+                messages.extend(differences(expected[index], actual[index], where, left, right))
         return messages
     if type(expected) is not type(actual) or expected != actual:
-        return [f"{path}: committed {show(expected)}, regenerated {show(actual)}"]
+        return [f"{path}: {left} {show(expected)}, {right} {show(actual)}"]
     return []
 
 

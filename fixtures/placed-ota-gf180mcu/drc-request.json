@@ -1,0 +1,9 @@
+{
+  "schema": "klt.drc.request/1",
+  "file": "ota5_placed.gds",
+  "deck": "gf180mcu",
+  "engine": "curated",
+  "top": "ota5_placed",
+  "pdk": "gf180mcuD",
+  "portable_paths": true
+}
