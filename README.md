@@ -13,7 +13,7 @@ net's resistance and each pair's mismatch, and has its routes checked by
 code separate from the router; and an emitter of `klt gen-compose` requests
 from a placement the checker accepts, which with `--routes` hands the
 router's routes to `klt` as the paths it draws. The five-transistor OTA is
-placed, emitted and verified on `sky130` and on `gf180mcu` from one
+placed, emitted and verified on `sky130`, `gf180mcu` and `sg13g2` from one
 constraint document, and an input pair with a split tail is placed, routed
 and verified on `sky130` with the planner's own routes.
 
@@ -85,12 +85,13 @@ The `klt` fields step 5 reads and writes are recorded in
 [`docs/klt-contract.md`](docs/klt-contract.md), with a runnable `sky130` case
 whose block footprints are committed under
 [`fixtures/`](fixtures/five-transistor-ota/), and solver-placed cases on
-`sky130` and `gf180mcu` that [`scripts/klt-emit.py`](scripts/klt-emit.py)
-carries from `place` through `klt gen-compose`, `klt drc` and `klt lvs`. The
-two take their symmetry axes and nets from one document,
+`sky130`, `gf180mcu` and `sg13g2` that
+[`scripts/klt-emit.py`](scripts/klt-emit.py) carries from `place` through
+`klt gen-compose`, `klt drc` and `klt lvs`. The three take their symmetry
+axes and nets from one document,
 [`fixtures/placed-ota.shared.json`](fixtures/placed-ota.shared.json), and
-differ only in what the process changes. A third, the
-[`routed-pair`](fixtures/routed-pair/) case, goes from `place` and `route`
+differ only in what the process changes. A further case,
+[`routed-pair`](fixtures/routed-pair/), goes from `place` and `route`
 through `emit --routes` to the same three `klt` stages, so the planner's
 routes are the ones drawn.
 

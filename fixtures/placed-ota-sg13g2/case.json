@@ -1,0 +1,10 @@
+{
+  "schema": "analog-pcell.klt-case/1",
+  "klt_version": "0.10.10",
+  "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+  "klayout_version": "0.30.14",
+  "pdk_variant": "ihp-sg13g2",
+  "pdk_version": "IHP-Open-PDK e73adb4045731ddec21634146d536380057f6a26",
+  "seed": 7,
+  "moves": 20000
+}

@@ -23,10 +23,11 @@ planner documents, and the answers this repository relies on:
                                problem routes; its `outcome.routes` is the
                                routes document `emit --routes` hands to `klt`
 
-`fixtures/placed-ota` runs on `sky130A` and `fixtures/placed-ota-gf180mcu`
-on `gf180mcuD`; `--case` selects one. Nothing here depends on the process:
-`case.json` names the variant and the pins. The two cases share their
-symmetry axes and nets through `fixtures/placed-ota.shared.json`, which
+`fixtures/placed-ota` runs on `sky130A`, `fixtures/placed-ota-gf180mcu`
+on `gf180mcuD` and `fixtures/placed-ota-sg13g2` on `ihp-sg13g2`; `--case`
+selects one. Nothing here depends on the process: `case.json` names the
+variant and the pins. The three OTA cases share their symmetry axes and nets
+through `fixtures/placed-ota.shared.json`, which
 `scripts/shared-constraints.py` keeps each `problem.json` equal to.
 
 A case whose problem declares `routing.pairs` is routed between `place` and

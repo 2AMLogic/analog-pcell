@@ -69,6 +69,7 @@ jobs:
       - run: python3 scripts/klt-emit.py selftest
       - run: python3 scripts/klt-emit.py selftest --case fixtures/placed-ota-gf180mcu
       - run: python3 scripts/klt-emit.py selftest --case fixtures/routed-pair
+      - run: python3 scripts/klt-emit.py selftest --case fixtures/placed-ota-sg13g2
       - run: python3 scripts/shared-constraints.py selftest
 
   licence:

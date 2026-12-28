@@ -29,11 +29,11 @@ licence gate, format, clippy and test jobs run in CI.
    request from a placement the checker accepts, and with `--routes` hands
    the router's own routes to `klt` as the paths it draws;
    [`scripts/klt-emit.py`](scripts/klt-emit.py) runs `klt gen-compose`,
-   `klt drc` and pin-anchored `klt lvs` on it for the `sky130` and
-   `gf180mcu` cases, which take their axes and nets from one constraint
-   document, and for a `sky130` case whose mirrored pair is routed by the
-   planner. Routing the `gf180mcu` cases and running one on `sg13g2` remain
-   open.
+   `klt drc` and pin-anchored `klt lvs` on it for the `sky130`,
+   `gf180mcu` and `sg13g2` cases, which take their axes and nets from one
+   constraint document, and for a `sky130` case whose mirrored pair is routed
+   by the planner. Passing the planner's routes to `klt` for the OTA cases
+   remains open.
 
 ## Not planned
 
