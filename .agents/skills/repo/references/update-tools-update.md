@@ -57,16 +57,11 @@ plus the lib override assets, with no undo. So for a tool reported
 
 #### Select the landing checkout before anything is previewed, applied or staged
 
-The tool's updater, the footprint snapshot and the commit must all run in
-**one checkout**, and which checkout that is depends on the branch
-`<this-repo>` is on, on push protection and on `--branch`. Decide it here,
-once, **before the first `--dry-run`**, and run the rest of step 4 and all of
-step 5 against the result — `$LAND`. Deciding after the update had run is
-what let an explicit `--branch` from a feature checkout commit on the
-feature branch (the flag only fed the protection detector, and the detector
-was consulted only when the current branch *was* the default), and what
-stranded the updater's changes in `<this-repo>` while the commit went to a
-worktree (repo#1404).
+Select the branch and landing checkout (`$LAND`) before the first preview.
+Run the updater from that checkout. For Loom on the tooling shape, use its
+`--output` worktree (`$APPLY`) throughout staging and commit, then
+fast-forward the result onto `$LAND`. Every direct update uses `$LAND` for
+all three operations (repo#1404).
 
 Detect whether `<this-repo>`'s own default branch is push-protected,
 mirroring `.loom/scripts/land-resync-commit.sh`'s
@@ -265,12 +260,14 @@ update the source clone first and preview the drift **in the landing checkout
 `$LAND`**. Check the `layout_version` rule below to choose the update
 mechanism. For every tool, even one without a resync, decide first where its
 updater's writes land, and for a C7 resync tool which form of the resync
-command all three of its runs (preview, local-modification check, apply)
-share:
+command the preview and apply share. Reserve a private directory for each tool update, including installer-only
+updates. Carry its absolute path through preview, confirmation, apply and
+landing. When commands run in fresh shells, reuse the printed path.
 
 ```bash
-# One resync invocation per tool, bound here once, so the preview, the
-# local-modification check and the apply below all run the same command.
+UPDATE_RUN="$(cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/repo-update.XXXXXXXX")" || exit 1
+echo "Update files: $UPDATE_RUN"
+# Bind the command once. The local-modification check reads its saved preview.
 # $APPLY is the checkout the updater writes into, which step 5's snapshots,
 # staging and commit follow: $LAND for every tool but the one rebound here.
 RESYNC=("$LAND/<tool-root>/scripts/resync-installed.sh")
@@ -286,15 +283,7 @@ if [ "$LAND_SHAPE" = "tooling" ] && [ "<tool-root>" = .loom ]; then
   # a preview leaves nothing behind), and step 5 fast-forwards the commit
   # made there onto the tooling branch.
   #
-  # A private parent per invocation (repo#1614): the resync refuses an
-  # --output path that already exists, and a fixed one made a second run
-  # fail against — or, by the old recovery advice, force-remove — a first
-  # run's pending staging worktree. mktemp -d reserves a unique directory
-  # and leaves <dir> itself absent for --output; step 5 removes the parent
-  # together with the worktree.
-  STAGING_ROOT="$(mktemp -d /tmp/update-tools-loom-XXXXXXXX)" \
-    || { echo "ERROR: could not reserve a Loom staging directory under /tmp — stopping before any update." >&2; exit 1; }
-  APPLY="$STAGING_ROOT/worktree"
+  APPLY="$UPDATE_RUN/worktree"
   RESYNC+=("--output" "$APPLY")
 fi
 ```
@@ -302,18 +291,16 @@ fi
 Stop at the preview for C7 resync tools:
 
 ```bash
-git -C <source> pull --ff-only
-# The resync rows resolve their target from cwd (see below), so enter the
-# landing checkout first.
-cd "$LAND"
-# C7 resync tools — Loom (<tool-root> = .loom) and Repo Skills (<tool-root> =
-# .claude/skills/repo); $RESYNC is the same command for either, staged or not.
-# Exit 2 = drift found. Any other status is not an answer — in particular
-# Loom's exit 1 "Refusing to run: invoked from a linked git worktree" means
-# $LAND is a linked worktree on a shape the block above does not stage
-# (<this-repo> itself is one, on the feature / default / uncommitted shape):
-# report it and land the update through the tooling shape instead (--branch).
-"${RESYNC[@]}" --dry-run    # preview drift (exit 2 = drift found)
+git -C <source> pull --ff-only || exit 1
+cd "$LAND" || exit 1
+# Capture both streams from the same preview shown to the operator.
+rc=0
+( cd "$UPDATE_RUN" && ( cd "$LAND" && "${RESYNC[@]}" --dry-run ) > dryrun.log 2>&1 ) || rc=$?
+cat "$UPDATE_RUN/dryrun.log" || exit 1
+case "$rc" in
+  0|2) ;;  # in sync or drift found
+  *) echo "Preview failed ($rc). Local modifications are unknown." >&2; exit 1 ;;
+esac
 ```
 
 Report the preview (where supported), check for repo-local modifications
@@ -325,21 +312,24 @@ hand-copy files.
 
 ```bash
 if [ "$APPLY" != "$LAND" ]; then
-  # Loom's staged apply (repo#1614): its exit status decides whether step 5
-  # may stage anything. 0 applied — 75 too: the sync succeeded and only a
-  # non-essential check did not run, which the script names. 3 means the
-  # local-divergence protection held files back; 1 is an error or a refusal.
-  # Either stops the run here, before anything is staged, and the staging
-  # worktree stays where it is for inspection.
-  rc=0; "${RESYNC[@]}" || rc=$?
+  # Keep stdout (including the managed path recipe) apart from diagnostics.
+  rc=0
+  ( cd "$UPDATE_RUN" && ( cd "$LAND" && LC_ALL=C "${RESYNC[@]}" ) > apply.log ) || rc=$?
+  cat "$UPDATE_RUN/apply.log" || exit 1
   case "$rc" in
-    0|75) ;;
+    0) ;;
+    75)
+      # The files were written. A label check or a wired guard may have failed.
+      "$APPLY/.loom/scripts/check-guards-installed.sh" --root "$APPLY" --quiet || {
+        echo "Guard verification failed. Inspect the staging checkout at $APPLY." >&2
+        exit 1
+      } ;;
     *)
-      echo "ERROR: the staged resync exited $rc — the update is incomplete, so nothing will be staged or landed. Review its output above and the staging worktree at $APPLY, which is left in place. If the error says the --output directory already exists, that checkout is another run's: leave it intact and start a fresh invocation." >&2
+      echo "Staged resync exited $rc. Inspect $APPLY before landing." >&2
       exit 1 ;;
   esac
 else
-  "${RESYNC[@]}"              # apply after the confirmation and snapshot gates
+  "${RESYNC[@]}" || exit $?   # apply after confirmation and the snapshot
 fi
 # (Loom's --output staging form was selected once, in the resync block above —
 # never --allow-worktree, which writes the primary checkout.)
@@ -414,10 +404,10 @@ checkout that will be committed.
   which makes that base `$BRANCH`. In this recipe the resync block above
   selects that form on the `tooling` shape (where the bare form cannot run at
   all), into a staging path private to the invocation, and step 5 lands it:
-  the staging checkout's own status is staged there, the commit is made with
+  the managed paths in the apply's printed recipe are staged, the commit uses
   the subject above, and it fast-forwards onto `$LAND`'s branch because `<dir>`
   was based on `$LAND`'s HEAD; the tooling block then removes the worktree and
-  its parent directory. Run by hand, the script prints the `git add` /
+  its private scratch files after landing. Run by hand, the script prints the `git add` /
   `git commit` / `git push` sequence from `<dir>` instead; with `--base`, it
   points at `git cherry-pick <sha>`.
   **Each invocation gets its own staging parent** (`mktemp -d`; the resync
@@ -428,9 +418,10 @@ checkout that will be committed.
   that may still hold an uncommitted update: **leave it intact, report it, and
   start a fresh invocation**, which binds a fresh path. Never force-remove a
   staging worktree this run did not create.
-  **The apply's exit status is a gate** (the apply block above): only `0`
-  proceeds to step 5 — and `75`, where the sync succeeded and one non-essential
-  check did not run. `3` means the local-divergence protection held files
+  **The apply's exit status gates step 5.** Exit `0` proceeds. Exit `75`
+  requires a successful read-only guard check rooted in `$APPLY`. Report
+  the outstanding diagnostic and keep the checkout if verification fails.
+  Exit `3` means the local-divergence protection held files
   back and `1` an error or a refusal; the run stops on either before anything
   is staged, and the staging worktree stays at `$APPLY`. On `3`, show the
   `blocked` lines and let the operator choose: land the partial update by hand
@@ -504,33 +495,13 @@ costs one `git diff --name-only` per candidate file:
 1. **Capture the dry-run's `would update` set.** Exit `2` means drift was
    found; the preview lines have the shape `  would update <rel>` (alongside
    `would create` and `would remove`). Only `would update` can destroy local
-   content — a `would create` has nothing to overwrite yet. Run the same
-   `$RESYNC` the preview ran — on the `tooling` shape that is Loom's staged
-   form, without which its dry-run refuses — and read the dry-run's own exit
-   status before filtering: in a pipeline it is `sed`'s `0` that survives, so
-   a refused or failed dry-run reads as an **empty** flagged set, i.e. "no
-   local modifications" (repo#1611). Anything but `0` (in sync) or `2` (drift)
-   is no answer at all: report it and stop.
+   content — a `would create` has nothing to overwrite yet. Use the preview
+   captured above. Its exit status and its paths must come from the same run.
 
    ```bash
-   ( cd "$LAND" && "${RESYNC[@]}" --dry-run ) > /tmp/update-tools-dryrun.txt 2>&1; rc=$?
-   # 0 = in sync, 2 = drift found — both are answers. Anything else leaves the
-   # flagged set UNKNOWN (not empty): stop, and show what the dry-run said.
-   case "$rc" in
-     0|2) ;;
-     *)
-       echo "ERROR: the resync --dry-run exited $rc — the local-modification set is unknown, not empty — stopping before the apply:" >&2
-       sed 's/^/  /' /tmp/update-tools-dryrun.txt >&2
-       exit 1 ;;
-   esac
-   sed -n 's/^[[:space:]]*would update[[:space:]]*//p' /tmp/update-tools-dryrun.txt \
-     > /tmp/update-tools-would-update.txt
+   ( cd "$UPDATE_RUN" && sed -n 's/^[[:space:]]*would update[[:space:]]*//p' dryrun.log > candidates.txt ) || exit 1
+   cat "$UPDATE_RUN/candidates.txt" || exit 1
    ```
-
-   Both streams are captured — Loom's refusal explains itself on stderr — and
-   redirecting to a file already disables the script's ANSI colors, so the
-   captured lines are plain paths; strip escapes yourself if you teed the run
-   through a TTY.
 
 2. **Map each `<rel>` back to a path in the source clone.** The two trees
    mirror each other, but the prefix is per tool and is documented in that

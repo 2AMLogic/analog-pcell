@@ -234,10 +234,9 @@ For each non-dev tool selected for update — whether it was reported `STALE`
 in this order:
 
 1. **Select the landing checkout before anything is previewed, applied or
-   staged.** The tool's updater, the footprint snapshot and the commit must all
-   run in **one checkout**, `$LAND`, decided once **before the first
-   `--dry-run`**. If the block stopped with an `ERROR:` line, report it and do
-   not run the update: nothing has been applied or committed yet.
+   staged.** Select `$LAND` and reserve the private scratch directory for
+   this update before the first preview. For a staged Loom resync, the
+   updater writes to `$APPLY` and the resulting commit fast-forwards `$LAND`.
 2. **Update the source clone first, then preview the update in `$LAND`.**
    If the source clone has local modifications or `--ff-only` fails, report it
    and skip that tool rather than resolving on your own. Prefer a tool's C7
@@ -289,16 +288,14 @@ operator confirmation. Pass `--no-commit` (alias
 `--stage-only`) to skip this step and leave the working-tree changes
 uncommitted for manual review instead (the old behavior).
 
-Land each tool's bump as its own commit, **in the landing checkout `$LAND`
-that step 4 selected**:
+Land each tool's bump as its own commit on the branch selected in step 4.
 
 1. **Isolate the installer's footprint.** Use the pre-update snapshot taken
    in step 4, then take the post-update snapshot and compare the two so a
    pre-existing dirty tree is never folded into the update commit. Stage
    **only** the paths the installer actually changed — never `git add -A`.
-   (Loom's staged form on the `tooling` shape is the one exception: its
-   staging checkout is fresh, so its own status is the footprint — the guide
-   says why.)
+   For staged Loom updates, use only the managed paths in the resync's
+   own recipe. Stop on an existing staged change or a withheld recipe.
 2. **Cross-check the flagged set before committing.** **Any file from step 4's
    `LOCAL MODIFICATIONS` set whose net delta is negative must be called out by
    name in the landing summary** — never let it land silently. If the operator

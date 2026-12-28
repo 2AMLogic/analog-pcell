@@ -1,0 +1,8 @@
+# These local update instructions preserve the index, verify staged hooks
+# and isolate each run. Retire the pins when the installed release does all three.
+.claude/commands/repo/update-tools.md
+.agents/skills/repo-update-tools/SKILL.md
+.claude/skills/repo/references/update-tools-update.md
+.agents/skills/repo/references/update-tools-update.md
+.claude/skills/repo/references/update-tools-landing.md
+.agents/skills/repo/references/update-tools-landing.md
