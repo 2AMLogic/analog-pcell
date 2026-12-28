@@ -25,18 +25,5 @@
         "command": "../.claude/skills/repo/hooks/guard-agy-bridge.sh"
       }
     ]
-  },
-  "repo-skills-guard": {
-    "PreToolUse": [
-      {
-        "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "../.claude/skills/repo/hooks/guard-agy-bridge.sh"
-          }
-        ]
-      }
-    ]
   }
 }
