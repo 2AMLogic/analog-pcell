@@ -452,6 +452,98 @@ fn parallel(apart: i64, widths: [i64; 2], spacing: i64) -> Case {
     case
 }
 
+/// Four pins on one row. The inner pins have exactly 10 dbu clearance,
+/// while a 30-dbu wire can end at either pin without projecting past it.
+fn facing_ends(mirrored: bool) -> Case {
+    let mut case = parallel(0, [30, 30], 10);
+    case.problem["outline"]["x0"] = json!(-140);
+    case.problem["routing"]["grid"]["pitch"] = json!(40);
+    case.placement["axes"][0]["twice_position"] = json!(0);
+    for (b, x) in case.placement["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([-100, -10, 10, if mirrored { 100 } else { 110 }])
+    {
+        b["x"] = json!(x);
+        b["y"] = json!(0);
+    }
+    anchored(case)
+}
+
+#[test]
+fn wide_facing_ends_clear_the_partner_pins() {
+    for mirrored in [true, false] {
+        let case = facing_ends(mirrored);
+        let report = solve(&case);
+        assert_clean(&case, &report);
+        assert_eq!(mirrored_pairs(&report)[0].0, mirrored);
+        let routes = routed(&report).0;
+        for (name, x0, x1) in [
+            ("u", -100, -10),
+            ("v", 10, if mirrored { 100 } else { 110 }),
+        ] {
+            let r = net(routes, name);
+            assert!(r.vias.is_empty());
+            assert_eq!(r.segments.len(), 1);
+            let s = &r.segments[0];
+            assert_eq!(
+                (s.layer.as_str(), s.x0, s.y0, s.x1, s.y1, s.width),
+                ("m1", x0, 0, x1, 0, Some(30))
+            );
+        }
+    }
+}
+
+#[test]
+fn facing_pin_vias_use_the_drawn_row_on_both_layers() {
+    for mirrored in [true, false] {
+        let mut case = facing_ends(mirrored);
+        // The first net can only reach its inner pin by a via. On the
+        // far side the only m2 obstacle to that via is the partner pin.
+        case.problem["blocks"][1]["obstructs"] = json!(["m2"]);
+        for i in [1, 2] {
+            case.problem["blocks"][i]["pins"][0]["layer"] = json!("m2");
+        }
+        let report = solve(&case);
+        assert_clean(&case, &report);
+        assert_eq!(mirrored_pairs(&report)[0].0, mirrored);
+        for (name, x) in [("u", -10), ("v", 10)] {
+            let r = net(routed(&report).0, name);
+            assert_eq!(r.vias.len(), 1);
+            assert_eq!((r.vias[0].x, r.vias[0].y, r.vias[0].count), (x, 0, 1));
+        }
+
+        // A row of three 10-dbu vias reaches the other pin's edge on m2.
+        case.problem["routing"]["via"]["max_current"] = json!(10);
+        let report = solve(&case);
+        assert!(
+            matches!(report.outcome, RouteOutcome::Failed {
+            cause: RouteCause::NoRoute { ref net, .. }
+        } if net == "u"),
+            "{report:?}"
+        );
+
+        // Across a horizontal axis, the same rows face along their short
+        // dimension. Both fit again with exactly 10 dbu of clearance.
+        case.problem["symmetry_axes"][0]["axis"] = json!("horizontal");
+        case.problem["outline"]["y0"] = json!(-140);
+        for block in case.placement["blocks"].as_array_mut().unwrap() {
+            let x = block["x"].clone();
+            block["x"] = block["y"].clone();
+            block["y"] = x;
+        }
+        let report = solve(&case);
+        assert_clean(&case, &report);
+        assert_eq!(mirrored_pairs(&report)[0].0, mirrored);
+        for (name, y) in [("u", -10), ("v", 10)] {
+            let vias = &net(routed(&report).0, name).vias;
+            assert_eq!(vias.len(), 1);
+            assert_eq!((vias[0].x, vias[0].y, vias[0].count), (0, y, 3));
+        }
+    }
+}
+
 /// Whether the net has one straight wire on `m1` from pin to pin at `y`.
 fn runs_straight(route: &Route, y: i64) -> bool {
     route.vias.is_empty() && route.segments.iter().all(|s| (s.y0, s.y1) == (y, y))
@@ -649,7 +741,7 @@ impl Random {
 /// coarse lattice, so that close tracks and short jogs are everywhere.
 fn random_case(seed: u64) -> Case {
     let mut r = Random(seed);
-    let mirror = seed % 2 == 0;
+    let mirror = seed.is_multiple_of(2);
     let (mut blocks, mut places, mut nets) = (Vec::new(), Vec::new(), Vec::new());
     // Sites 50 dbu apart keep pins of different nets legally spaced.
     let mut sites: Vec<(i64, i64)> = (0..4).flat_map(|i| (0..8).map(move |j| (i, j))).collect();

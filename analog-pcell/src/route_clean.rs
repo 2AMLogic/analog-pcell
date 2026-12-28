@@ -49,24 +49,29 @@ impl Shape {
     }
 }
 
-/// The index in `new` of the first shape that breaks a rule against `old` or
-/// an earlier shape of `new`. Breaches among `old` alone, such as between two
-/// pins, are not the router's to report.
-pub(crate) fn first_breach(old: &[Shape], new: &[Shape], spacing: [i64; 2]) -> Option<usize> {
-    let all = || old.iter().chain(new);
+/// The first new shape that breaks a rule and a point in the gap (doubled
+/// coordinates), so search can forbid the adjacent step of a long wire.
+/// Breaches among the old shapes alone are not introduced by this path.
+pub(crate) fn first_breach(
+    old: &[Shape],
+    new: &[Shape],
+    spacing: [i64; 2],
+) -> Option<(usize, [i64; 2])> {
     new.iter().enumerate().find_map(|(i, a)| {
-        let breaks = old.iter().chain(&new[..i]).any(|b| {
+        old.iter().chain(&new[..i]).find_map(|b| {
             if a.layer != b.layer {
-                return false;
+                return None;
             }
             if a.kind == Kind::Via && b.kind == Kind::Via && a.r != b.r && overlap(a.r, b.r) {
-                return true;
+                return Some((i, [a.r[0].max(b.r[0]), a.r[1].max(b.r[1])]));
             }
-            let near = 2 * spacing[a.layer];
-            let others = || all().filter(|s| s.layer == a.layer).map(|s| s.r);
-            narrow_gap(a.r, b.r, near, others)
-        });
-        breaks.then_some(i)
+            let others = old
+                .iter()
+                .chain(new)
+                .filter(|s| s.layer == a.layer)
+                .map(|s| s.r);
+            narrow_gap(a.r, b.r, 2 * spacing[a.layer], others).map(|at| (i, at))
+        })
     })
 }
 
@@ -75,45 +80,44 @@ fn overlap(a: Quad, b: Quad) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
-/// Whether the space between `a` and `b` is narrower than `near` somewhere
-/// that no shape of `others` fills.
-fn narrow_gap<I: Iterator<Item = Quad>>(
+/// A point in a gap between `a` and `b` narrower than `near` that the
+/// other shapes leave unfilled.
+fn narrow_gap(
     a: Quad,
     b: Quad,
     near: i64,
-    others: impl Fn() -> I,
-) -> bool {
+    mut others: impl Iterator<Item = Quad> + Clone,
+) -> Option<[i64; 2]> {
     let (x0, x1) = (a[0].max(b[0]), a[2].min(b[2]));
     let (y0, y1) = (a[1].max(b[1]), a[3].min(b[3]));
     let (dx, dy) = (x0 - x1, y0 - y1);
     // Overlap, or a shared edge.
     if (dx <= 0 && dy <= 0) && (dx, dy) != (0, 0) {
-        return false;
+        return None;
     }
     if dx >= near || dy >= near {
-        return false;
+        return None;
     }
     if dx < 0 {
         // Facing edges above and below: any hole between them is a notch.
-        return !covered([x0, y1, x1, y0], &others().collect::<Vec<_>>());
+        return uncovered([x0, y1, x1, y0], others);
     }
     if dy < 0 {
-        return !covered([x1, y0, x0, y1], &others().collect::<Vec<_>>());
+        return uncovered([x1, y0, x0, y1], others);
     }
     // Corner to corner. Whatever fills part of the box between them is
     // judged against both on its own.
     let pad = |lo: i64, hi: i64| if lo == hi { (lo - 1, hi + 1) } else { (lo, hi) };
     let (bx0, bx1) = pad(x1, x0);
     let (by0, by1) = pad(y1, y0);
-    !others().any(|r| r != a && r != b && overlap(r, [bx0, by0, bx1, by1]))
+    (!others.any(|r| r != a && r != b && overlap(r, [bx0, by0, bx1, by1]))).then_some([x1, y1])
 }
 
-/// Whether the union of `shapes` fills `region`.
-fn covered(region: Quad, shapes: &[Quad]) -> bool {
-    let Some(at) = shapes.iter().position(|&s| overlap(s, region)) else {
-        return false;
+/// The lower-left corner of the first uncovered part of `region`.
+fn uncovered(region: Quad, mut shapes: impl Iterator<Item = Quad> + Clone) -> Option<[i64; 2]> {
+    let Some(s) = shapes.find(|&s| overlap(s, region)) else {
+        return Some([region[0], region[1]]);
     };
-    let (s, rest) = (shapes[at], &shapes[at + 1..]);
     let [x0, y0, x1, y1] = region;
     // What of the region lies outside `s`: left, right, below, above.
     let (cx0, cx1) = (x0.max(s[0]), x1.min(s[2]));
@@ -125,5 +129,5 @@ fn covered(region: Quad, shapes: &[Quad]) -> bool {
     ]
     .into_iter()
     .filter(|p| p[0] < p[2] && p[1] < p[3])
-    .all(|p| covered(p, rest))
+    .find_map(|p| uncovered(p, shapes.clone()))
 }

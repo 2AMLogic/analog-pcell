@@ -446,8 +446,10 @@ Tracks may then be 1 dbu apart, so two rules replace adjacency:
   with, nor come closer than the layer's `spacing` to any pin (a square of
   the layer's width), wire or via of another net, each at its own width, with
   the gap measured as the route checker does (the larger of the x and y
-  gaps). Shared corners are allowed at `spacing: 0`. A mirrored route also
-  keeps half the `spacing` from its axis, so that it clears its image.
+  gaps). Wire ends stop at the node center. A layer change must clear
+  obstacles on both layers across the full row of vias, which extends along
+  x. Shared corners are allowed at `spacing: 0`. A mirrored route also keeps
+  half the `spacing` from its axis, so that it clears its image.
 - *Within a net.* A path is kept only if it leaves no hole narrower than the
   layer's `spacing` between facing edges or corners of its net's pins, wires
   and vias, and no two via rows that partly overlap. A path that does is
@@ -488,9 +490,9 @@ when a layer or the via has no limit, a width above 2^30, a via count above
 1)` exceeds the grid's `pitch`: each names the net's `current`, the last
 saying how much width the pitch holds. Only the nets of the pairs meet the
 grid; a hand-drawn route of another net is judged by the checker at any
-width. Each net sees the obstacles inflated by its own wire on each layer,
-and the via row lies within that wire's width, so wherever the wire goes,
-its vias go.
+width. On the uniform grid each net sees the obstacles inflated by its own
+wire width on each layer. On pin tracks the router checks each move at its
+drawn dimensions as described above.
 
 **Mirroring.** Pairs are routed in document order, `a` before `b`. When
 every pin of `a` lies strictly on one side of the axis and `b`'s pins are
