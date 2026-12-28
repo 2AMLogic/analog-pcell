@@ -84,11 +84,11 @@ and every input `emit` refuses are in
 | `alignments[]` | no | `{id, edge, blocks}` with at least two blocks. `edge` is `left`, `right`, `bottom`, `top`, `center_x` or `center_y`. |
 | `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block. |
 | `outline` | no | `{x0, y0, x1, y1}`, the rectangle in the placed frame that every block must lie inside. It also bounds the placer's search for a proof that keep-outs leave no room. |
-| `nets[]` | no | `{name, pins}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No placement check uses them; the placer reports their wirelength. |
+| `nets[]` | no | `{name, pins, current}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No placement check uses them; the placer reports their wirelength. `current` is optional, at least 0: the whole current the net carries, in an integer unit the caller chooses. It sizes the net's wires when the problem routes (Width and vias, below). |
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
-| `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square. A wire may run in either direction on either layer. |
-| `routing.via` | yes | `{size, resistance}`: the side of the via's square, at most each wire width, and its resistance in milliohms. |
-| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing. |
+| `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance, max_current_per_width}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square; `max_current_per_width` is optional, at least 1, the most current one database unit of width carries, in the nets' unit. Every layer needs it when any net has a `current`. A wire may run in either direction on either layer. |
+| `routing.via` | yes | `{size, resistance, max_current}`: the side of the via's square, at most each wire width; its resistance in milliohms; and `max_current`, optional and at least 1, the most current one via carries. Needed when any net has a `current`. |
+| `routing.grid` | yes | `{pitch, x, y}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`. Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every net of a pair for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
 
 ## Placement document (`analog-pcell.placement/1`)
@@ -297,21 +297,45 @@ other variant-bearing blocks, are selected by the search:
 A problem with `routing` is routed by `analog-pcell route` over a two-layer
 grid. With no pair there is nothing to route and the report is empty. The
 outline is the routing region, so it is required: a node exists wherever the
-widest wire fits inside it, and at most 262 144 nodes per layer are allowed.
-Every pin on a net must be a node, and about every axis that has a pair the
+widest wire any net of a pair draws fits inside it, and at most 262 144 nodes
+per layer are allowed. Every pin on a net must be a node, and about every axis that has a pair the
 grid must map onto itself, so that node `i` has a mirror image that is a
 node; an axis on a half database unit needs a pitch and origin that allow
 it. Each breach is an input error that names its path.
 
-**Obstacles.** A wire or via may not meet a keep-out on any layer. A block
-that lists a layer in `obstructs` keeps wires on that layer `spacing` away
-from its bounding box, that of its selected shape when it has variants,
-except that its own pins on that layer remain
-reachable, and only as a point: the route must leave such a pin through a
-via. A pin that lies inside another block's widened box on its layer is not
-reachable, so blocks with pins that close need a `spacing` of 0 on it. Pins count as squares of their layer's wire width and belong to their
-nets, so no other net may pass through one. Any earlier route is an obstacle
-for every later net.
+**Obstacles.** A wire or via square may not meet a keep-out on any layer.
+A block that lists a layer in `obstructs` keeps wires on that layer
+`spacing` away from its bounding box, that of its selected shape when it
+has variants, except that its own pins on that layer remain reachable, and
+only as a point: the route must leave such a pin through a via. A pin that
+lies inside another block's widened box on its layer is not reachable, so
+blocks with pins that close need a `spacing` of 0 on it. Pins count as
+squares of their layer's wire width, whatever the width of their net's
+wires, and belong to their nets, so no other net may pass through one. Any
+earlier route is an obstacle for every later net.
+
+**Width and vias.** A net's `current` is the whole net's: every segment of
+it carries all of it, whatever branch of the tree it is on, and nothing is
+split between branches. A pair is sized for the larger of its two nets'
+currents, so both nets use the same widths and via counts even when their
+currents differ or the pair is routed apart. On each layer a net's width is
+the largest of the layer's own `width`, `ceil(current /
+max_current_per_width)` and `count * routing.via.size`, where `count` is
+`ceil(current / routing.via.max_current)`, at least 1: the least width that
+carries the current, never below the layer's, and wide enough to hold the
+row of vias at a layer change. The problem states no width step, so none is
+assumed. A net without a `current` keeps the layers' widths and one via per
+change. The limits come from the document; no process numbers are built in.
+
+A `current` without `routing` is an error, and so is a net with a `current`
+when a layer or the via has no limit, a width above 2^30, a via count above
+4096, and, for a net of a pair, a width that with its layer's `max(spacing,
+1)` exceeds the grid's `pitch`: each names the net's `current`, the last
+saying how much width the pitch holds. Only the nets of the pairs meet the
+grid; a hand-drawn route of another net is judged by the checker at any
+width. Each net sees the obstacles inflated by its own wire on each layer,
+and the via row lies within that wire's width, so wherever the wire goes,
+its vias go.
 
 **Mirroring.** Pairs are routed in document order, `a` before `b`. When
 every pin of `a` lies strictly on one side of the axis and `b`'s pins are
@@ -330,17 +354,19 @@ may still find no room, and then it is routed apart as well.
 
 **The search.** Each net becomes a tree: its first pin starts it, and every
 other pin is joined by a path of least resistance from the tree so far. A
-track step costs its layer's sheet resistance times the pitch over its
-width, a via its resistance; all costs are held exactly as scaled integers.
+track step costs its layer's sheet resistance times the pitch over the net's
+width on it, and a layer change its via's resistance over the number of
+vias at it, in parallel; all costs are held exactly as scaled integers.
 Among equal-cost paths the search settles the lower layer, then the lower
 row, then the lower column first. A net that finds no path when its turn
 comes fails the whole run; `after` names the nets routed before it, because
 another order might have succeeded.
 
 **Resistance.** A wire's resistance is its layer's `sheet_resistance` times
-its length over its `width`; a via adds its `resistance`. A tree has no
-single path resistance, so a net's `resistance_uohm` is the sum over every
-wire and via of its route, in microhms, rounded half up from the exact
+its length over the net's width on it; a layer change adds its via's
+`resistance` divided by the number of vias at it. A tree has no single path
+resistance, so a net's `resistance_uohm` is the sum over every wire and
+layer change of its route, in microhms, rounded half up from the exact
 value. A pair's mismatch is the absolute difference of the two sums, rounded
 the same way; it is exactly 0 for a mirrored pair. A pair that is not
 mirrored is flagged even when its mismatch is 0.
@@ -355,12 +381,12 @@ checker.
 | `schema` | yes | `"analog-pcell.routes/1"` |
 | `dbu_nm` | yes | Must equal the problem's. |
 | `nets[]` | yes | At most one per net of the problem: `{name, segments, vias}`. |
-| `nets[].segments[]` | no | `{layer, x0, y0, x1, y1}` in the placed frame: a horizontal or vertical line with `x0 <= x1` and `y0 <= y1`, not a point. The wire has the full `width` of its layer about the line, and no cap beyond its ends. |
-| `nets[].vias[]` | no | `{x, y}`: the centre of a via, a square of `routing.via.size` on both layers. |
+| `nets[].segments[]` | no | `{layer, x0, y0, x1, y1, width}` in the placed frame: a horizontal or vertical line with `x0 <= x1` and `y0 <= y1`, not a point. The wire has `width` about the line, at least 1, and no cap beyond its ends; absent, the layer's `width`. The router states it only when it differs from the layer's. |
+| `nets[].vias[]` | no | `{x, y, count}`: one layer change at `(x, y)` with `count` via squares, 1 when absent and at most 4096. Each is a square of `routing.via.size` on both layers; the squares sit side by side in a row along x about the point, touching their neighbours, and carry the current in parallel. A point repeated in `vias[]` is not a second via: each entry is judged on its own `count`. |
 
-Each net may have up to 4096 segments and 4096 vias. The checker rejects a
-routes document that exceeds either limit. The router reports `document_limit`
-if a tree it builds exceeds either limit.
+Each net may have up to 4096 segments and 4096 layer changes. The checker
+rejects a routes document that exceeds either limit. The router reports
+`document_limit` if a tree it builds exceeds either limit.
 
 ## Route report (`analog-pcell.route/1`)
 
@@ -432,7 +458,10 @@ if a tree it builds exceeds either limit.
 
 `routes` is a routes document with every net of every pair, in routing
 order. `nets` holds the same nets: `length` on each layer in layer order,
-the number of `vias`, and `resistance_uohm`. `pairs` follows
+the number of via squares `vias`, and `resistance_uohm`; when the net or its
+partner declares a `current`, also `width` on each layer in layer order, the
+widths chosen for the pair, and `vias_per_change`, the via squares at each
+of its layer changes. `pairs` follows
 `routing.pairs`: `mirrored` says whether `b` is the exact mirror image of
 `a`; when it is false, `asymmetry` is one of `crosses_axis`, `pins_differ`
 and `no_symmetric_route` as described under Routing. `check` is the route
@@ -440,6 +469,25 @@ checker's verdict on `routes`. `not_routed` names the nets in no pair, in
 document order, at most `max_not_routed` of them; `not_routed_count` counts
 all of them. The same problem and placement give the same bytes on every
 platform.
+
+A problem without currents gives the report above, byte for byte. For a
+pair sized at 20 dbu of met1 and 30 dbu of met2 with two vias at each
+change, the first net above would instead be reported as
+
+```json
+{
+  "name": "dl",
+  "length": [{ "layer": "m1", "length": 0 }, { "layer": "m2", "length": 80 }],
+  "vias": 4,
+  "resistance_uohm": 1133333,
+  "width": [{ "layer": "m1", "width": 20 }, { "layer": "m2", "width": 30 }],
+  "vias_per_change": 2
+}
+```
+
+with `80 * 50 / 30 + 2 * 1000 / 2` milliohms of met2 and vias, rounded half
+up, and its route stating `"width": 30` on the met2 segment and
+`"count": 2` on each of its two layer changes.
 
 A `cause` is `{kind, ...}` with one of these kinds:
 
@@ -453,7 +501,10 @@ A `cause` is `{kind, ...}` with one of these kinds:
 `check_routes` in the library judges a routes document against the problem
 it was drawn for; the router runs it on its own output and reports the
 verdict as `check` above. It shares no code with the router. Every pin,
-wire and via is a rectangle. On one layer, two rectangles overlap, touch
+wire and via square is a rectangle, a wire at its stated width and a via
+row as `count` squares; the rules apply to every net in the routes document,
+those of no pair included, and each net is sized by its own `current` or
+its pair's larger one. On one layer, two rectangles overlap, touch
 along an edge of positive length, or are apart. A shared corner counts as
 apart with a gap of zero.
 
@@ -465,6 +516,8 @@ apart with a gap of zero.
 | `keep_out` | A wire or via overlaps a keep-out. Touching is allowed. | `net`, `keep_out`, `layer` |
 | `obstructed` | A wire overlaps the bounding box of a block that lists its layer, widened by the layer's `spacing`; or a via does, at a point that is not one of that block's pins on that layer. | `net`, `block`, `layer` |
 | `outline` | A wire or via lies partly outside the outline; `area` is the area outside, a via counted once. | `net`, `area` |
+| `width` | A wire on a layer is narrower than the layer's `width`, or than what the net's current needs there, as under Width and vias. | `net`, `layer`, `measured` (the narrowest wire), `required` |
+| `via_count` | A layer change has fewer via squares in parallel than the net's current needs. | `net`, `measured` (the fewest at a change), `required` |
 
 Defects are grouped in the table's order, then in problem order, one entry
 per net pair and layer for `short` and `spacing` and per net and target for
@@ -656,8 +709,11 @@ arithmetic is used.
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.
 - **A pin's shape is a square** of its layer's wire width about its position.
   The shape the device drew is not in the problem document.
-- **Width is an input.** Every wire on a layer has that layer's `width`;
-  nothing chooses one from a current budget.
+- **The current is the whole net's**, applied to every segment. Nothing
+  splits it between the branches of a tree, which over-sizes the branches
+  and is safe. The limits come from the document: no process numbers are
+  built in, no width step is assumed, and no electromigration limit is
+  derived from the layer or the via.
 - **Only the nets of `routing.pairs` are routed**, and only about one axis
   each. General signal and power routing, and extraction, belong to
   `klayout-tools` and `pex`.

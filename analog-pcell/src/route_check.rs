@@ -5,7 +5,8 @@
 //! overlap, touch along an edge, or are apart by a gap. A net's shapes must
 //! join its pins; different nets must neither touch nor come closer than the
 //! layer's spacing; and a drawn shape must stay clear of keep-outs, of the
-//! blocks that draw on its layer, and inside the outline.
+//! blocks that draw on its layer, and inside the outline. A wire is as wide
+//! as its net's current needs, and so is every layer change in vias.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +14,7 @@ use serde::Serialize;
 
 use crate::error::{Document, InputError};
 use crate::model::{LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Routes};
-use crate::validate;
+use crate::validate::{self, Widths};
 
 /// Schema identifier of the report.
 pub const ROUTE_CHECK_SCHEMA: &str = "analog-pcell.route_check/1";
@@ -75,6 +76,28 @@ pub enum Defect {
         /// Area of its shapes outside, in square database units.
         area: i64,
     },
+    /// A wire on a layer is narrower than the layer's width or than what
+    /// the net's current needs there.
+    Width {
+        /// The net.
+        net: String,
+        /// The routing layer.
+        layer: String,
+        /// The narrowest wire found, in database units.
+        measured: i64,
+        /// The least width allowed there.
+        required: i64,
+    },
+    /// A layer change has fewer via squares in parallel than the net's
+    /// current needs.
+    ViaCount {
+        /// The net.
+        net: String,
+        /// The fewest via squares at a change.
+        measured: usize,
+        /// The least number allowed.
+        required: usize,
+    },
 }
 
 /// The verdict on one routes document.
@@ -126,6 +149,18 @@ fn square(x: i64, y: i64, side: i64) -> Quad {
     [2 * x - side, 2 * y - side, 2 * x + side, 2 * y + side]
 }
 
+/// The `k`-th of `count` squares of side `side` in a row along x about a
+/// point, counted from the west.
+fn row(x: i64, y: i64, side: i64, count: usize, k: usize) -> Quad {
+    let offset = (2 * k as i64 + 1 - count as i64) * side;
+    [
+        2 * x + offset - side,
+        2 * y - side,
+        2 * x + offset + side,
+        2 * y + side,
+    ]
+}
+
 enum Contact {
     Overlap,
     Touch,
@@ -168,7 +203,7 @@ struct Shape {
     layer: usize,
     r: Quad,
     kind: Kind,
-    /// Centre of a via.
+    /// Centre of the layer change a via square belongs to.
     at: Option<(i64, i64)>,
 }
 
@@ -213,10 +248,11 @@ impl Found {
 
 /// Judges a routes document against the problem it was drawn for.
 ///
-/// Pins count as squares of their layer's wire width. A net without a route
-/// is not checked for an open, but its pins still take part in the short and
-/// spacing rules. Returns an error, not a report, when the documents are
-/// inconsistent.
+/// Pins count as squares of their layer's wire width. A wire is as wide as
+/// `width` says, or its layer's width when absent, and must be at least what
+/// its net's current needs there. A net without a route is not checked for
+/// an open, but its pins still take part in the short and spacing rules.
+/// Returns an error, not a report, when the documents are inconsistent.
 pub fn check_routes(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -233,6 +269,11 @@ pub fn check_routes(
     let layer_of = |id: &str| routing.layers.iter().position(|l| l.id == id);
     let widths: Vec<i64> = routing.layers.iter().map(|l| l.width).collect();
     let spacings: Vec<i64> = routing.layers.iter().map(|l| l.spacing).collect();
+    // What each net's current needs: a width per layer and a via count.
+    let fit = |v: i128| i64::try_from(v).expect("validated");
+    let needed: Vec<Widths> = (0..problem.nets.len())
+        .map(|n| validate::widths_for(routing, validate::current_of(problem, n)))
+        .collect();
     let nets: BTreeMap<&str, usize> = problem
         .nets
         .iter()
@@ -302,12 +343,17 @@ pub fn check_routes(
     // The two squares of each via, which the sweep never pairs: they are on
     // different layers.
     let mut via_pairs: Vec<(usize, usize)> = Vec::new();
+    // The narrowest wire of each net on each layer, and the fewest via
+    // squares at one of its layer changes.
+    let mut narrowest: Vec<[i64; 2]> = vec![[i64::MAX; 2]; problem.nets.len()];
+    let mut fewest: Vec<usize> = vec![usize::MAX; problem.nets.len()];
     for route in &routes.nets {
         let net = nets[route.name.as_str()];
         routed.push(net);
         for s in &route.segments {
             let layer = layer_of(&s.layer).expect("validated");
-            let w = widths[layer];
+            let w = s.width.unwrap_or(widths[layer]);
+            narrowest[net][layer] = narrowest[net][layer].min(w);
             let r = if s.y0 == s.y1 {
                 [2 * s.x0, 2 * s.y0 - w, 2 * s.x1, 2 * s.y0 + w]
             } else {
@@ -322,17 +368,20 @@ pub fn check_routes(
             });
         }
         for v in &route.vias {
-            let first = shapes.len();
-            for layer in 0..routing.layers.len() {
-                shapes.push(Shape {
-                    net,
-                    layer,
-                    r: square(v.x, v.y, routing.via.size),
-                    kind: Kind::Via,
-                    at: Some((v.x, v.y)),
-                });
+            fewest[net] = fewest[net].min(v.count);
+            for k in 0..v.count {
+                let first = shapes.len();
+                for layer in 0..routing.layers.len() {
+                    shapes.push(Shape {
+                        net,
+                        layer,
+                        r: row(v.x, v.y, routing.via.size, v.count, k),
+                        kind: Kind::Via,
+                        at: Some((v.x, v.y)),
+                    });
+                }
+                via_pairs.push((first, first + 1));
             }
-            via_pairs.push((first, first + 1));
         }
     }
 
@@ -478,6 +527,30 @@ pub fn check_routes(
             net: name(net),
             area: i64::try_from(out / 4).unwrap_or(i64::MAX),
         });
+    }
+    for (net, least) in narrowest.iter().enumerate() {
+        for (l, &measured) in least.iter().enumerate() {
+            let required = fit(needed[net].width[l]);
+            if measured < required {
+                found.add(Defect::Width {
+                    net: name(net),
+                    layer: layer(l),
+                    measured,
+                    required,
+                });
+            }
+        }
+    }
+    let count = |v: i128| usize::try_from(v).expect("validated");
+    for (net, &measured) in fewest.iter().enumerate() {
+        let required = count(needed[net].count);
+        if measured < required {
+            found.add(Defect::ViaCount {
+                net: name(net),
+                measured,
+                required,
+            });
+        }
     }
 
     let report = Report {

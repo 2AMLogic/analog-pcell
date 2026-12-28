@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Document, InputError};
 use crate::model::{
-    Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Shape, MAX_COORDINATE,
-    PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+    Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Routing, Shape,
+    MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
 use crate::route::{MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
@@ -354,6 +354,9 @@ fn resolve_problem<'a>(
         if net.pins.len() < 2 {
             return doc.fail(format!("nets[{i}].pins"), "needs at least two pins");
         }
+        if let Some(current) = net.current {
+            doc.distance(current, || format!("nets[{i}].current"))?;
+        }
         for (j, pin) in net.pins.iter().enumerate() {
             let at = |field: &str| format!("nets[{i}].pins[{j}].{field}");
             let block = doc.block(&blocks, &pin.block, || at("block"))?;
@@ -403,6 +406,11 @@ fn resolve_routing(
                 }
             }
         }
+        for (i, net) in problem.nets.iter().enumerate() {
+            if net.current.is_some() {
+                return doc.fail(format!("nets[{i}].current"), "needs routing");
+            }
+        }
         return Ok(());
     };
 
@@ -418,6 +426,9 @@ fn resolve_routing(
         doc.range(layer.width, 1, MAX_COORDINATE, || at("width"))?;
         doc.distance(layer.spacing, || at("spacing"))?;
         doc.distance(layer.sheet_resistance, || at("sheet_resistance"))?;
+        if let Some(limit) = layer.max_current_per_width {
+            doc.range(limit, 1, MAX_COORDINATE, || at("max_current_per_width"))?;
+        }
         narrowest = narrowest.min(layer.width);
         // Touching wires short even when the layer requests zero spacing.
         let rule = (layer.width + layer.spacing.max(1), layer.id.as_str());
@@ -427,6 +438,9 @@ fn resolve_routing(
     }
     doc.range(routing.via.size, 1, narrowest, || "routing.via.size".into())?;
     doc.distance(routing.via.resistance, || "routing.via.resistance".into())?;
+    if let Some(max) = routing.via.max_current {
+        doc.range(max, 1, MAX_COORDINATE, || "routing.via.max_current".into())?;
+    }
     let grid = &routing.grid;
     doc.coordinate(grid.pitch, || "routing.grid.pitch".into())?;
     if grid.pitch < widest_rule.0 {
@@ -515,6 +529,136 @@ fn resolve_routing(
             );
         }
     }
+    resolve_currents(problem, grid.pitch)
+}
+
+/// The other net of the pair `net` is in, when it is in one.
+pub(crate) fn partner_of(problem: &Problem, net: usize) -> Option<usize> {
+    let name = problem.nets[net].name.as_str();
+    let routing = problem
+        .routing
+        .as_ref()
+        .expect("validated with the problem");
+    routing.pairs.iter().find_map(|pair| {
+        let other = if pair.a == name {
+            &pair.b
+        } else if pair.b == name {
+            &pair.a
+        } else {
+            return None;
+        };
+        problem.nets.iter().position(|n| n.name == *other)
+    })
+}
+
+/// The current a net is sized for: its own, or its pair's when that is larger.
+pub(crate) fn current_of(problem: &Problem, net: usize) -> i64 {
+    let own = |n: usize| problem.nets[n].current.unwrap_or(0);
+    own(net).max(partner_of(problem, net).map_or(0, own))
+}
+
+/// A net's widths on the two layers and its via count, from its current.
+pub(crate) struct Widths {
+    /// Width on each layer.
+    pub width: [i128; 2],
+    /// Via squares at each layer change.
+    pub count: i128,
+}
+
+/// The least width that carries `current` on each layer, the layer's own
+/// width at least and wide enough to hold the via row; and the via count.
+pub(crate) fn widths_for(routing: &Routing, current: i64) -> Widths {
+    let current = current as i128;
+    let per =
+        |limit: Option<i64>| limit.map_or(0, |l| (current + i128::from(l) - 1) / i128::from(l));
+    let count = per(routing.via.max_current).max(1);
+    let width = |l: usize| {
+        let own = i128::from(routing.layers[l].width);
+        let need = per(routing.layers[l].max_current_per_width);
+        own.max(need).max(count * i128::from(routing.via.size))
+    };
+    Widths {
+        width: [width(0), width(1)],
+        count,
+    }
+}
+
+/// Judges every current against the limits, the document bounds and the
+/// grid. Only the nets of the pairs meet the grid, but every width is
+/// bounded, because the checker states it.
+fn resolve_currents(problem: &Problem, pitch: i64) -> Result<()> {
+    let doc = In(Document::Problem);
+    let routing = problem.routing.as_ref().expect("validated above");
+    for (i, net) in problem.nets.iter().enumerate() {
+        if net.current.is_none() {
+            continue;
+        }
+        for (l, layer) in routing.layers.iter().enumerate() {
+            if layer.max_current_per_width.is_none() {
+                return doc.fail(
+                    format!("nets[{i}].current"),
+                    format!(
+                        "needs routing.layers[{l}].max_current_per_width on layer \"{}\"",
+                        layer.id
+                    ),
+                );
+            }
+        }
+        if routing.via.max_current.is_none() {
+            return doc.fail(
+                format!("nets[{i}].current"),
+                "needs routing.via.max_current",
+            );
+        }
+    }
+    let routed = |net: usize| partner_of(problem, net).is_some();
+    let mut sized = vec![false; problem.nets.len()];
+    for i in 0..problem.nets.len() {
+        let current = current_of(problem, i);
+        if current == 0 || sized[i] {
+            continue;
+        }
+        let other = partner_of(problem, i).unwrap_or(i);
+        sized[i] = true;
+        sized[other] = true;
+        // The net whose own current is the pair's answers for the pair.
+        let blame = [i, other]
+            .into_iter()
+            .find(|&n| problem.nets[n].current == Some(current))
+            .unwrap_or(i);
+        let at = || format!("nets[{blame}].current");
+        let widths = widths_for(routing, current);
+        if widths.count > MAX_VIAS as i128 {
+            return doc.fail(
+                at(),
+                format!(
+                    "needs {} vias at each layer change, above the {MAX_VIAS} a routes document holds",
+                    widths.count
+                ),
+            );
+        }
+        for (l, layer) in routing.layers.iter().enumerate() {
+            if widths.width[l] > MAX_COORDINATE as i128 {
+                return doc.fail(
+                    at(),
+                    format!(
+                        "needs a width of {} on layer \"{}\", above {MAX_COORDINATE}",
+                        widths.width[l], layer.id
+                    ),
+                );
+            }
+            let room = i128::from(pitch - layer.spacing.max(1));
+            if routed(i) && widths.width[l] > room {
+                return doc.fail(
+                    at(),
+                    format!(
+                        "needs a width of {} on layer \"{}\", but the grid's pitch of {pitch} holds at most {room}",
+                        widths.width[l], layer.id
+                    ),
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -574,10 +718,17 @@ pub(crate) fn resolve_routes(problem: &Problem, routes: &Routes) -> Result<()> {
                     "needs a horizontal or a vertical line, not a point, with x0 <= x1 and y0 <= y1",
                 );
             }
+            if let Some(width) = s.width {
+                doc.range(width, 1, MAX_COORDINATE, || at("width"))?;
+            }
         }
         for (j, v) in route.vias.iter().enumerate() {
             doc.coordinate(v.x, || format!("nets[{i}].vias[{j}].x"))?;
             doc.coordinate(v.y, || format!("nets[{i}].vias[{j}].y"))?;
+            let count = v.count.min(i64::MAX as usize) as i64;
+            doc.range(count, 1, MAX_VIAS as i64, || {
+                format!("nets[{i}].vias[{j}].count")
+            })?;
         }
     }
     Ok(())

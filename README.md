@@ -45,9 +45,10 @@ dispersion and the residuals under unit linear and quadratic gradients as
 exact fractions. `route`
 wires each declared net pair about its symmetry axis as mirror images when
 the pins allow it, and otherwise routes the two nets apart and says so; it
-reports the length per layer, via count and resistance of every net, the
+sizes each net's wires and vias from its current, and reports the width and
+length per layer, the via count and the resistance of every net, the
 resistance mismatch of every pair, and a separate checker's verdict on
-shorts, spacing and opens. `emit` writes a `klt gen-compose` request with
+widths, vias, shorts, spacing and opens. `emit` writes a `klt gen-compose` request with
 explicit origins in micrometres for a placement the checker accepts, and
 refuses, naming it, anything the request cannot carry. The document formats, what each check measures,
 the placer's guarantees, the router's and what a pattern measures are in

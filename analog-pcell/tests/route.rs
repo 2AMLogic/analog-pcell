@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use analog_pcell::{
-    check_routes, route, Asymmetry, Defect, InputError, LayoutPlan, NetReport, PairReport, Point,
-    Problem, Route, RouteCause, RouteCheckReport, RouteOutcome, RouteReport, RouteStatus, Routes,
-    Segment, MAX_SEGMENTS, MAX_VIAS, ROUTES_SCHEMA, ROUTE_CHECK_SCHEMA, ROUTE_SCHEMA,
+    check_routes, route, Asymmetry, Defect, InputError, LayoutPlan, NetReport, PairReport, Problem,
+    Route, RouteCause, RouteCheckReport, RouteOutcome, RouteReport, RouteStatus, Routes, Segment,
+    ViaChange, MAX_COORDINATE, MAX_SEGMENTS, MAX_VIAS, ROUTES_SCHEMA, ROUTE_CHECK_SCHEMA,
+    ROUTE_SCHEMA,
 };
 use serde_json::{json, Value as Json};
 
@@ -146,14 +147,16 @@ fn mirrored(route: &Route, twice: i64) -> Route {
                 y0: s.y0,
                 x1: twice - s.x0.min(s.x1),
                 y1: s.y1,
+                width: s.width,
             })
             .collect(),
         vias: route
             .vias
             .iter()
-            .map(|v| Point {
+            .map(|v| ViaChange {
                 x: twice - v.x,
                 y: v.y,
+                count: v.count,
             })
             .collect(),
     }
@@ -285,7 +288,14 @@ fn resistance_matches_a_hand_calculation_with_two_layers_and_one_via() {
     // 20 dbu of met1 at 100 mohm over 10 dbu, one via at 1000 mohm, and
     // 120 dbu of met2 at 50 mohm over 10 dbu: 200 + 1000 + 600 mohm.
     assert_eq!((nets[0].vias, nets[0].resistance_uohm), (1, 1_800_000));
-    assert_eq!(n.vias, [Point { x: 30, y: 10 }]);
+    assert_eq!(
+        n.vias,
+        [ViaChange {
+            x: 30,
+            y: 10,
+            count: 1
+        }]
+    );
     let reported: Vec<(&str, i64)> = nets[0]
         .length
         .iter()
@@ -454,14 +464,16 @@ fn a_horizontal_axis_mirrors_top_to_bottom() {
                 y0: 100 - s.y0.max(s.y1),
                 x1: s.x1,
                 y1: 100 - s.y0.min(s.y1),
+                width: s.width,
             })
             .collect(),
         vias: net(routes, "n")
             .vias
             .iter()
-            .map(|v| Point {
+            .map(|v| ViaChange {
                 x: v.x,
                 y: 100 - v.y,
+                count: v.count,
             })
             .collect(),
     };
@@ -683,14 +695,16 @@ fn pairs_about_different_axes_mirror_about_their_own() {
                 y0: 240 - s.y0.max(s.y1),
                 x1: s.x1,
                 y1: 240 - s.y0.min(s.y1),
+                width: s.width,
             })
             .collect(),
         vias: net(routes, "e")
             .vias
             .iter()
-            .map(|v| Point {
+            .map(|v| ViaChange {
                 x: v.x,
                 y: 240 - v.y,
+                count: v.count,
             })
             .collect(),
     };
@@ -1100,9 +1114,12 @@ fn route_inputs_are_validated_by_path() {
     let mut stray = plain.clone();
     stray["blocks"][0]["obstructs"] = json!([]);
     cases.push((stray, "problem: blocks[0].obstructs: needs routing"));
-    let mut stray = plain;
+    let mut stray = plain.clone();
     stray["blocks"][0]["pins"][0]["layer"] = json!("m1");
     cases.push((stray, "problem: blocks[0].pins[0].layer: needs routing"));
+    let mut stray = plain;
+    stray["nets"][0]["current"] = json!(1);
+    cases.push((stray, "problem: nets[0].current: needs routing"));
 
     // The base problem with one field replaced, or removed.
     let mutations: Vec<(&[&str], Option<Json>, &str)> = vec![
@@ -1244,9 +1261,12 @@ fn hand_drawn_routes_apply_the_segment_and_via_limits_per_net() {
             x1: x + 1,
             y0: 20,
             y1: 20,
+            width: None,
         })
         .collect();
-    routes.nets[0].vias = (0..MAX_VIAS as i64).map(|x| Point { x, y: 20 }).collect();
+    routes.nets[0].vias = (0..MAX_VIAS as i64)
+        .map(|x| ViaChange { x, y: 20, count: 1 })
+        .collect();
     check(&routes).unwrap();
 
     let segment = routes.nets[0].segments[0].clone();
@@ -1256,7 +1276,11 @@ fn hand_drawn_routes_apply_the_segment_and_via_limits_per_net() {
         format!("routes: nets[0].segments: at most {MAX_SEGMENTS} segments")
     );
     routes.nets[0].segments.pop();
-    routes.nets[0].vias.push(Point { x: 0, y: 20 });
+    routes.nets[0].vias.push(ViaChange {
+        x: 0,
+        y: 20,
+        count: 1,
+    });
     assert_eq!(
         check(&routes).unwrap_err().to_string(),
         format!("routes: nets[0].vias: at most {MAX_VIAS} vias")
@@ -1366,12 +1390,20 @@ fn routing_and_its_checker_follow_the_selected_shape() {
     // route records where the selected pin is.
     let vias = |report: &RouteReport| net(routed(report).0, "u").vias.clone();
     assert!(
-        vias(&short).contains(&Point { x: 10, y: 30 }),
+        vias(&short).contains(&ViaChange {
+            x: 10,
+            y: 30,
+            count: 1
+        }),
         "{:?}",
         vias(&short)
     );
     assert!(
-        vias(&long).contains(&Point { x: 50, y: 30 }),
+        vias(&long).contains(&ViaChange {
+            x: 50,
+            y: 30,
+            count: 1
+        }),
         "{:?}",
         vias(&long)
     );
@@ -1416,4 +1448,725 @@ fn routing_and_its_checker_follow_the_selected_shape() {
         )),
         "{blocked:?}"
     );
+}
+
+/// The canvas of the current tests. `lt` and `rt` mirror about `ax`; both
+/// draw on `m1` with one pin on it, so a route leaves and meets them through
+/// vias. `n` has a pin on each side of the axis, so the pair is routed
+/// apart, `n` first and on its own; `mid` draws on nothing and carries the
+/// partner net `n2`. The nodes are columns 0, 50, 100, 150 and rows -50, 0, 50.
+fn current_case(current: Option<i64>, via_max: i64, via_resistance: i64) -> (Json, Json, Json) {
+    let pin = |name: &str, x: i64, y: i64| json!({"name": name, "x": x, "y": y, "layer": "m1"});
+    let (mut problem, plan) = small(
+        vec![
+            json!({"id": "lt", "bbox": {"x0": -30, "y0": -40, "x1": 20, "y1": 10}, "obstructs": ["m1"], "pins": [pin("P", 0, 0)]}),
+            json!({"id": "rt", "bbox": {"x0": -30, "y0": -40, "x1": 20, "y1": 10}, "obstructs": ["m1"], "pins": [pin("Q", 0, 0)]}),
+            json!({"id": "mid", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "obstructs": [], "pins": [pin("a", 0, 0), pin("b", 50, 0)]}),
+        ],
+        json!({
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "pairs": [{"a": "lt", "b": "rt"}]}],
+            "outline": {"x0": -25, "y0": -70, "x1": 175, "y1": 70},
+            "nets": [
+                {"name": "n", "pins": [{"block": "lt", "pin": "P"}, {"block": "rt", "pin": "Q"}]},
+                {"name": "n2", "pins": [{"block": "mid", "pin": "a"}, {"block": "mid", "pin": "b"}]}
+            ],
+            "routing": {
+                "layers": [
+                    {"id": "m1", "width": 10, "spacing": 10, "sheet_resistance": 100, "max_current_per_width": 1},
+                    {"id": "m2", "width": 10, "spacing": 10, "sheet_resistance": 500, "max_current_per_width": 10}
+                ],
+                "via": {"size": 10, "resistance": via_resistance, "max_current": via_max},
+                "grid": {"pitch": 50, "x": 0, "y": 0},
+                "pairs": [{"a": "n", "b": "n2", "axis": "ax"}]
+            }
+        }),
+    );
+    if let Some(current) = current {
+        problem["nets"][0]["current"] = json!(current);
+    }
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "lt", "x": 0, "y": 0, "orientation": "none"},
+            {"id": "rt", "x": 150, "y": 0, "orientation": "mirror_x"},
+            {"id": "mid", "x": 0, "y": 50, "orientation": "none"}
+        ],
+        "axes": [{"id": "ax", "twice_position": 150}]
+    });
+    (problem, plan, placement)
+}
+
+#[test]
+fn a_current_widens_both_nets_of_a_pair_and_the_resistance_follows_the_width() {
+    // Net n runs from P at (0, 0) to Q at (150, 0), both inside blocks that
+    // draw on m1, so it starts and ends with a via. Met1 carries one unit
+    // per dbu of width and met2 ten, so a current of 20 asks for 20 dbu of
+    // met1 and one of 40 for 40 dbu; met2 keeps its 10. At 1100 mohm a via
+    // costs 4.4 met2 steps, and met1 is worth two more vias only once it is
+    // wide enough: with no current the whole route stays on met2.
+    for (current, width, expected, met1) in [
+        (None, 10, 9_700_000u128, false),
+        (Some(10), 10, 9_700_000, false),
+        (Some(20), 20, 9_650_000, true),
+        (Some(40), 40, 9_525_000, true),
+    ] {
+        let (problem, plan, placement) = current_case(current, 40, 1100);
+        let report = solve_with(&problem, &plan, &placement);
+        let (routes, nets, pairs) = routed(&report);
+        assert!(!pairs[0].mirrored);
+        assert_eq!(pairs[0].asymmetry, Some(Asymmetry::CrossesAxis));
+        assert!(
+            matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied),
+            "{current:?}"
+        );
+        for name in ["n", "n2"] {
+            let sizing = nets.iter().find(|n| n.name == name).unwrap();
+            assert_eq!(
+                sizing
+                    .width
+                    .as_ref()
+                    .map(|w| w.iter().map(|w| w.width).collect::<Vec<_>>()),
+                current.map(|_| vec![width, 10]),
+                "{current:?}"
+            );
+            assert_eq!(sizing.vias_per_change, current.map(|_| 1));
+            assert_eq!(
+                sizing.vias,
+                net(routes, name)
+                    .vias
+                    .iter()
+                    .map(|v| v.count)
+                    .sum::<usize>()
+            );
+            for s in &net(routes, name).segments {
+                assert_eq!(
+                    s.width,
+                    (s.layer == "m1" && width != 10).then_some(width),
+                    "{current:?}"
+                );
+            }
+        }
+        // Four vias at 1100 mohm, 100 dbu of met2 at 500 mohm over 10 dbu,
+        // and, when met1 pays, 50 dbu of it at 100 mohm over the width.
+        let on_met1: Vec<Option<i64>> = net(routes, "n")
+            .segments
+            .iter()
+            .filter(|s| s.layer == "m1")
+            .map(|s| s.width)
+            .collect();
+        assert_eq!(
+            on_met1,
+            if met1 { vec![Some(width)] } else { vec![] },
+            "{current:?}"
+        );
+        assert_eq!(
+            (nets[0].vias, nets[0].resistance_uohm),
+            (if met1 { 4 } else { 2 }, expected),
+            "{current:?}"
+        );
+    }
+
+    // The partner's larger current sizes the pair, and answers for it.
+    let (mut problem, plan, placement) = current_case(None, 40, 1100);
+    problem["nets"][1]["current"] = json!(40);
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, nets, _) = routed(&report);
+    assert_eq!(nets[0].width.as_ref().unwrap()[0].width, 40);
+    assert!(net(routes, "n")
+        .segments
+        .iter()
+        .any(|s| s.layer == "m1" && s.width == Some(40)));
+    problem["routing"]["grid"]["pitch"] = json!(45);
+    let (problem, plan) = typed(&problem, &plan);
+    let error = route(&problem, &plan, &typed_placement(&placement)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "problem: nets[1].current: needs a width of 40 on layer \"m1\", but the grid's pitch of 45 holds at most 35"
+    );
+}
+
+#[test]
+fn parallel_vias_share_the_current_and_add_their_resistance_divided() {
+    // Forty units through vias of 15 need three in parallel at every change,
+    // and a wire 30 dbu wide to hold the row. Met2 at 30 dbu is now cheap
+    // enough to keep the whole route: 2 x 1100/3 + 150 x 500/30 mohm, which
+    // is 3233333.3 microhms.
+    let (problem, plan, placement) = current_case(Some(40), 15, 1100);
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, nets, _) = routed(&report);
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+    assert_eq!(nets[0].width.as_ref().unwrap()[1].width, 30);
+    assert_eq!(nets[0].vias_per_change, Some(3));
+    assert!(net(routes, "n").vias.iter().all(|v| v.count == 3));
+    assert_eq!(nets[0].vias, 3 * net(routes, "n").vias.len());
+    assert_eq!(nets[0].resistance_uohm, 3_233_333);
+
+    // Half rounds up: 32 vias of 1 mohm at each of two changes are 1/16 of
+    // a milliohm on top of 40 dbu of met2 at 32 mohm over 32 dbu.
+    let pin = |name: &str, x: i64, y: i64| json!({"name": name, "x": x, "y": y, "layer": "m1"});
+    let (problem, plan) = small(
+        vec![
+            json!({"id": "lt", "bbox": {"x0": -10, "y0": -10, "x1": 10, "y1": 10}, "obstructs": ["m1"], "pins": [pin("P", 0, 0)]}),
+            json!({"id": "rt", "bbox": {"x0": -10, "y0": -10, "x1": 10, "y1": 10}, "obstructs": ["m1"], "pins": [pin("Q", 0, 0)]}),
+            json!({"id": "mid", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "obstructs": [], "pins": [pin("a", 0, 0), pin("b", 40, 0)]}),
+        ],
+        json!({
+            "symmetry_axes": [{"id": "ax", "axis": "vertical", "pairs": [{"a": "lt", "b": "rt"}]}],
+            "outline": {"x0": -16, "y0": -16, "x1": 56, "y1": 56},
+            "nets": [
+                {"name": "n", "current": 32, "pins": [{"block": "lt", "pin": "P"}, {"block": "rt", "pin": "Q"}]},
+                {"name": "n2", "pins": [{"block": "mid", "pin": "a"}, {"block": "mid", "pin": "b"}]}
+            ],
+            "routing": {
+                "layers": [
+                    {"id": "m1", "width": 32, "spacing": 0, "sheet_resistance": 32, "max_current_per_width": 1},
+                    {"id": "m2", "width": 32, "spacing": 0, "sheet_resistance": 32, "max_current_per_width": 1}
+                ],
+                "via": {"size": 1, "resistance": 1, "max_current": 1},
+                "grid": {"pitch": 40, "x": 0, "y": 0},
+                "pairs": [{"a": "n", "b": "n2", "axis": "ax"}]
+            }
+        }),
+    );
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            {"id": "lt", "x": 0, "y": 0, "orientation": "none"},
+            {"id": "rt", "x": 40, "y": 0, "orientation": "mirror_x"},
+            {"id": "mid", "x": 0, "y": 40, "orientation": "none"}
+        ],
+        "axes": [{"id": "ax", "twice_position": 40}]
+    });
+    let report = solve_with(&problem, &plan, &placement);
+    let (routes, nets, _) = routed(&report);
+    assert!(matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied));
+    assert_eq!(
+        net(routes, "n").vias,
+        [
+            ViaChange {
+                x: 0,
+                y: 0,
+                count: 32
+            },
+            ViaChange {
+                x: 40,
+                y: 0,
+                count: 32
+            }
+        ]
+    );
+    assert_eq!((nets[0].vias, nets[0].resistance_uohm), (64, 40_063));
+}
+
+/// Every simple path from P to Q on the canvas, as the router sees it: the
+/// nodes of a 4 x 3 grid on two layers, with the blocks' boxes widened by
+/// the spacing of 10 and `n2`'s pins to avoid. A step costs its layer's
+/// sheet resistance times 50 over the width and a via its resistance, both
+/// exact in milliohms times the widths' product.
+struct Exhaustive {
+    width: [i64; 2],
+    step: [i128; 2],
+    via: i128,
+    seen: [bool; 24],
+    best: Option<i128>,
+    paths: usize,
+}
+
+impl Exhaustive {
+    /// The boxes of `lt` and `rt` on m1, widened by 10, each with the node
+    /// of its pin that stays reachable.
+    const BOXES: [(i64, i64, i64, i64, usize, usize); 2] =
+        [(-40, -50, 30, 20, 0, 1), (120, -50, 190, 20, 3, 1)];
+
+    /// The least resistance in microhms, rounded half up, and how many
+    /// paths were priced.
+    fn least(width: [i64; 2], via: i64) -> (u128, usize) {
+        let scale = i128::from(width[0]) * i128::from(width[1]);
+        let mut search = Exhaustive {
+            width,
+            step: [
+                100 * 50 * i128::from(width[1]),
+                500 * 50 * i128::from(width[0]),
+            ],
+            via: i128::from(via) * scale,
+            seen: [false; 24],
+            best: None,
+            paths: 0,
+        };
+        search.walk(0, 0, 1, 0);
+        let best = search.best.expect("a path exists");
+        (((best * 1000 + scale / 2) / scale) as u128, search.paths)
+    }
+
+    fn overlaps(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> bool {
+        a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+    }
+
+    fn node(&self, l: usize, i: usize, j: usize) -> usize {
+        l * 12 + j * 4 + i
+    }
+
+    /// A node's square of its wire's width meets no box, unless the node is
+    /// the block's own pin; and `n2`'s pins are nobody else's.
+    fn free(&self, l: usize, i: usize, j: usize) -> bool {
+        let (cx, cy, w) = (50 * i as i64, 50 * (j as i64 - 1), self.width[l]);
+        let square = (cx - w / 2, cy - w / 2, cx + w / 2, cy + w / 2);
+        (l == 1
+            || !Self::BOXES
+                .iter()
+                .any(|b| Self::overlaps(square, (b.0, b.1, b.2, b.3)) && (b.4, b.5) != (i, j)))
+            && !(l == 0 && j == 2 && i < 2)
+    }
+
+    /// The wire of a step meets no box.
+    fn clear(&self, l: usize, i0: usize, j0: usize, i1: usize, j1: usize) -> bool {
+        if l == 1 {
+            return true;
+        }
+        let half = self.width[0] / 2;
+        let (x0, x1) = (50 * i0 as i64, 50 * i1 as i64);
+        let (y0, y1) = (50 * (j0 as i64 - 1), 50 * (j1 as i64 - 1));
+        let wire = if j0 == j1 {
+            (x0.min(x1), y0 - half, x0.max(x1), y0 + half)
+        } else {
+            (x0 - half, y0.min(y1), x0 + half, y0.max(y1))
+        };
+        !Self::BOXES
+            .iter()
+            .any(|b| Self::overlaps(wire, (b.0, b.1, b.2, b.3)))
+    }
+
+    fn walk(&mut self, l: usize, i: usize, j: usize, cost: i128) {
+        if self.seen[self.node(l, i, j)] || !self.free(l, i, j) {
+            return;
+        }
+        if (l, i, j) == (0, 3, 1) {
+            self.paths += 1;
+            self.best = Some(self.best.map_or(cost, |b| b.min(cost)));
+            return;
+        }
+        self.seen[self.node(l, i, j)] = true;
+        for (di, dj) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            let (ni, nj) = (i as i64 + di, j as i64 + dj);
+            if (0..4).contains(&ni)
+                && (0..3).contains(&nj)
+                && self.clear(l, i, j, ni as usize, nj as usize)
+            {
+                self.walk(l, ni as usize, nj as usize, cost + self.step[l]);
+            }
+        }
+        self.walk(1 - l, i, j, cost + self.via);
+        self.seen[self.node(l, i, j)] = false;
+    }
+}
+
+#[test]
+fn the_router_agrees_with_an_exhaustive_search_over_every_path() {
+    // With the current, met1 is 40 dbu wide and worth two extra vias; without
+    // it, met1 stays at 10 dbu and met2 carries the whole route.
+    for (current, width, expected, met1) in [
+        (None, [10, 10], 9_700_000u128, false),
+        (Some(40), [40, 10], 9_525_000, true),
+    ] {
+        let (problem, plan, placement) = current_case(current, 40, 1100);
+        let report = solve_with(&problem, &plan, &placement);
+        let (routes, nets, _) = routed(&report);
+        let (least, paths) = Exhaustive::least(width, 1100);
+        assert!(paths > 500, "{paths} paths");
+        assert_eq!(least, expected);
+        assert_eq!(nets[0].resistance_uohm, least, "{current:?}");
+        let on_met1: Vec<Option<i64>> = net(routes, "n")
+            .segments
+            .iter()
+            .filter(|s| s.layer == "m1")
+            .map(|s| s.width)
+            .collect();
+        assert_eq!(
+            on_met1,
+            if met1 { vec![Some(40)] } else { vec![] },
+            "{current:?}"
+        );
+    }
+}
+
+#[test]
+fn the_checker_rejects_a_wire_one_unit_too_narrow_and_a_via_too_few() {
+    let judge = |problem: &Json, plan: &Json, placement: &Json, routes: &Json| {
+        judge_with(problem, plan, placement, routes).unwrap()
+    };
+    // Met1 at 40 dbu is worth two extra vias, so the route has a met1 wire.
+    let (problem, plan, placement) = current_case(Some(40), 40, 1100);
+    let report = solve_with(&problem, &plan, &placement);
+    let drawn = serde_json::to_value(routed(&report).0).unwrap();
+    assert!(judge(&problem, &plan, &placement, &drawn).satisfied);
+    let met1 = drawn["nets"][0]["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["layer"] == "m1")
+        .unwrap();
+    assert_eq!(drawn["nets"][0]["segments"][met1]["width"], json!(40));
+
+    let mut narrow = drawn.clone();
+    narrow["nets"][0]["segments"][met1]["width"] = json!(39);
+    assert_eq!(
+        judge(&problem, &plan, &placement, &narrow).defects,
+        [Defect::Width {
+            net: "n".into(),
+            layer: "m1".into(),
+            measured: 39,
+            required: 40
+        }]
+    );
+    // Stating nothing means the layer's width, which is narrower still.
+    let mut plain = drawn.clone();
+    plain["nets"][0]["segments"][met1]
+        .as_object_mut()
+        .unwrap()
+        .remove("width");
+    assert_eq!(
+        judge(&problem, &plan, &placement, &plain).defects,
+        [Defect::Width {
+            net: "n".into(),
+            layer: "m1".into(),
+            measured: 10,
+            required: 40
+        }]
+    );
+    // Without a current, a wire may not be narrower than its layer either.
+    let (bare, plan_bare, placement_bare) = current_case(None, 40, 1100);
+    let mut hand = drawn;
+    hand["nets"][0]["segments"][met1]["width"] = json!(9);
+    assert_eq!(
+        judge(&bare, &plan_bare, &placement_bare, &hand).defects,
+        [Defect::Width {
+            net: "n".into(),
+            layer: "m1".into(),
+            measured: 9,
+            required: 10
+        }]
+    );
+
+    // Three vias of 15 units each carry 40, so every change needs three.
+    let (problem, plan, placement) = current_case(Some(40), 15, 1100);
+    let report = solve_with(&problem, &plan, &placement);
+    let drawn = serde_json::to_value(routed(&report).0).unwrap();
+    assert_eq!(drawn["nets"][0]["vias"][0]["count"], json!(3));
+    assert!(judge(&problem, &plan, &placement, &drawn).satisfied);
+    let mut few = drawn.clone();
+    few["nets"][0]["vias"][0]["count"] = json!(2);
+    assert_eq!(
+        judge(&problem, &plan, &placement, &few).defects,
+        [Defect::ViaCount {
+            net: "n".into(),
+            measured: 2,
+            required: 3
+        }]
+    );
+    // A repeated point is not a second via in parallel.
+    let mut repeat = drawn;
+    let mut single = repeat["nets"][0]["vias"][0].clone();
+    single["count"] = json!(1);
+    repeat["nets"][0]["vias"]
+        .as_array_mut()
+        .unwrap()
+        .splice(0..1, [single.clone(), single]);
+    assert_eq!(
+        judge(&problem, &plan, &placement, &repeat).defects,
+        [Defect::ViaCount {
+            net: "n".into(),
+            measured: 1,
+            required: 3
+        }]
+    );
+}
+
+#[test]
+fn the_checker_sizes_hand_drawn_routes_of_unpaired_nets_too() {
+    // `gates` is in no pair, so the router leaves it alone and no grid rule
+    // binds it. Its hand-drawn wire and vias are still judged against its
+    // own current: 60 units need 60 dbu of met2 at one unit per dbu, and
+    // three vias of 20 units at each change. The wire runs at y = 40, where
+    // its width stays inside the outline, over vias at the pins.
+    let (mut problem, plan) = case(".");
+    problem["routing"]["layers"][0]["max_current_per_width"] = json!(1);
+    problem["routing"]["layers"][1]["max_current_per_width"] = json!(1);
+    problem["routing"]["via"]["max_current"] = json!(20);
+    problem["nets"][0]["current"] = json!(60);
+    assert_eq!(
+        solve_with(&problem, &plan, &json_of(PLACED))
+            .outcome
+            .status(),
+        RouteStatus::Routed
+    );
+    let routes = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "gates", "segments": [
+            {"layer": "m2", "x0": 30, "y0": 40, "x1": 190, "y1": 40, "width": 60}
+        ], "vias": [{"x": 30, "y": 20, "count": 3}, {"x": 190, "y": 20, "count": 3}]}
+    ]});
+    assert!(
+        judge_with(&problem, &plan, &json_of(PLACED), &routes)
+            .unwrap()
+            .satisfied
+    );
+    // At the layer's width the wire is too thin, and no longer reaches
+    // the vias 20 dbu away, so the net opens as well.
+    let mut narrow = routes.clone();
+    narrow["nets"][0]["segments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("width");
+    assert_eq!(
+        judge_with(&problem, &plan, &json_of(PLACED), &narrow)
+            .unwrap()
+            .defects,
+        [
+            Defect::Open {
+                net: "gates".into(),
+                pieces: 2
+            },
+            Defect::Width {
+                net: "gates".into(),
+                layer: "m2".into(),
+                measured: 10,
+                required: 60
+            },
+        ]
+    );
+    let mut few = routes;
+    few["nets"][0]["vias"][1]["count"] = json!(2);
+    assert_eq!(
+        judge_with(&problem, &plan, &json_of(PLACED), &few)
+            .unwrap()
+            .defects,
+        [Defect::ViaCount {
+            net: "gates".into(),
+            measured: 2,
+            required: 3
+        }]
+    );
+}
+
+#[test]
+fn via_squares_form_a_row_that_takes_part_in_every_geometric_rule() {
+    // A change of three 10 dbu squares at (50, 40) is a row from x = 35 to
+    // 65 on both layers. Below it, a stub of another net on m2 keeps the
+    // spacing of 10 with its top edge at y = 25, and loses by one unit at
+    // y = 26; to the right, a stub on m1 keeps it at x = 75 and loses at 74.
+    // The squares touch one another, so the net stays connected.
+    let pin = |name: &str, x: i64, y: i64, layer: &str| json!({"name": name, "x": x, "y": y, "layer": layer});
+    let (mut problem, plan) = small(
+        vec![
+            json!({"id": "source", "bbox": {"x0": 0, "y0": 0, "x1": 20, "y1": 20}, "obstructs": [], "pins": [pin("p", 10, 10, "m1")]}),
+            json!({"id": "sink", "bbox": {"x0": 0, "y0": 0, "x1": 20, "y1": 20}, "obstructs": [], "pins": [pin("q", 10, 10, "m2")]}),
+            json!({"id": "low", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "obstructs": [], "pins": [pin("r", 0, 0, "m2"), pin("s", 40, 0, "m2")]}),
+            json!({"id": "side", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10}, "obstructs": [], "pins": [pin("r", 0, 0, "m1"), pin("s", 30, 0, "m1")]}),
+        ],
+        json!({
+            "outline": {"x0": 0, "y0": 0, "x1": 200, "y1": 120},
+            "nets": [
+                {"name": "n", "pins": [{"block": "source", "pin": "p"}, {"block": "sink", "pin": "q"}]}
+            ],
+            "routing": CANVAS_ROUTING(&[])
+        }),
+    );
+    for (name, block) in [("below", "low"), ("right", "side")] {
+        problem["nets"].as_array_mut().unwrap().push(json!({
+            "name": name, "pins": [{"block": block, "pin": "r"}, {"block": block, "pin": "s"}]
+        }));
+    }
+    let placement = |low_y: i64, side_x: i64| {
+        json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [
+                {"id": "source", "x": 0, "y": 0, "orientation": "none"},
+                {"id": "sink", "x": 60, "y": 30, "orientation": "none"},
+                {"id": "low", "x": 30, "y": low_y, "orientation": "none"},
+                {"id": "side", "x": side_x, "y": 40, "orientation": "none"}
+            ]
+        })
+    };
+    let routes = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "n", "segments": [
+            {"layer": "m1", "x0": 10, "y0": 10, "x1": 50, "y1": 10},
+            {"layer": "m1", "x0": 50, "y0": 10, "x1": 50, "y1": 40},
+            {"layer": "m2", "x0": 50, "y0": 40, "x1": 70, "y1": 40}
+        ], "vias": [{"x": 50, "y": 40, "count": 3}]},
+        {"name": "below", "segments": [{"layer": "m2", "x0": 30, "y0": 20, "x1": 70, "y1": 20}]},
+        {"name": "right", "segments": [{"layer": "m1", "x0": 80, "y0": 40, "x1": 110, "y1": 40}]}
+    ]});
+    let spacing = |nets: &[&str], layer: &str| Defect::Spacing {
+        nets: nets.iter().map(|n| n.to_string()).collect(),
+        layer: layer.into(),
+        measured: 9,
+        required: 10,
+    };
+    assert!(
+        judge_with(&problem, &plan, &placement(20, 80), &routes)
+            .unwrap()
+            .satisfied
+    );
+    assert_eq!(
+        judge_with(&problem, &plan, &placement(21, 80), &routes)
+            .unwrap()
+            .defects,
+        [spacing(&["n", "below"], "m2")]
+    );
+    assert_eq!(
+        judge_with(&problem, &plan, &placement(20, 79), &routes)
+            .unwrap()
+            .defects,
+        [spacing(&["n", "right"], "m1")]
+    );
+}
+
+#[test]
+fn currents_are_validated_by_path_and_answer_for_their_net() {
+    let (base, plan, placement) = current_case(Some(40), 40, 1100);
+    let mut cases: Vec<(Json, String)> = Vec::new();
+    let mut p = base.clone();
+    p["nets"][0]["current"] = json!(-1);
+    cases.push((
+        p,
+        "problem: nets[0].current: -1 is outside 0..=1073741824".to_string(),
+    ));
+    let mut p = base.clone();
+    p["routing"]["layers"][0]["max_current_per_width"] = json!(0);
+    cases.push((
+        p,
+        "problem: routing.layers[0].max_current_per_width: 0 is outside 1..=1073741824".to_string(),
+    ));
+    let mut p = base.clone();
+    p["routing"]["via"]["max_current"] = json!(0);
+    cases.push((
+        p,
+        "problem: routing.via.max_current: 0 is outside 1..=1073741824".to_string(),
+    ));
+    let mut p = base.clone();
+    p["routing"]["layers"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_current_per_width");
+    cases.push((
+        p,
+        "problem: nets[0].current: needs routing.layers[1].max_current_per_width on layer \"m2\""
+            .to_string(),
+    ));
+    let mut p = base.clone();
+    p["routing"]["via"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_current");
+    cases.push((
+        p,
+        "problem: nets[0].current: needs routing.via.max_current".to_string(),
+    ));
+    // A width the grid cannot hold, named for the net that asked for it:
+    // five vias of 8 units need a 50 dbu row, and so does a current of 80.
+    let mut p = base.clone();
+    p["routing"]["via"]["max_current"] = json!(8);
+    cases.push((p, "problem: nets[0].current: needs a width of 50 on layer \"m1\", but the grid's pitch of 50 holds at most 40".to_string()));
+    let mut p = base.clone();
+    p["nets"][1]["current"] = json!(80);
+    cases.push((p, "problem: nets[1].current: needs a width of 80 on layer \"m1\", but the grid's pitch of 50 holds at most 40".to_string()));
+    // More vias than a routes document holds; a current that fits no grid
+    // is otherwise caught by the width first.
+    let mut p = base.clone();
+    p["routing"]["via"]["max_current"] = json!(1);
+    cases.push((p, "problem: nets[0].current: needs a width of 400 on layer \"m1\", but the grid's pitch of 50 holds at most 40".to_string()));
+    let mut p = base.clone();
+    p["nets"][0]["current"] = json!(5000);
+    p["routing"]["via"]["max_current"] = json!(1);
+    cases.push((p, "problem: nets[0].current: needs 5000 vias at each layer change, above the 4096 a routes document holds".to_string()));
+    // A width above the bound is an input error, not an overflow. The
+    // current alone cannot ask for one, since it is bounded like the width;
+    // the via row can, here three squares of 2^29 dbu.
+    let mut p = base.clone();
+    p["routing"]["layers"][0]["width"] = json!(536_870_912);
+    p["routing"]["layers"][1]["width"] = json!(536_870_912);
+    p["routing"]["via"]["size"] = json!(536_870_912);
+    p["routing"]["via"]["max_current"] = json!(1);
+    p["routing"]["layers"][1]["max_current_per_width"] = json!(1);
+    p["routing"]["grid"]["pitch"] = json!(MAX_COORDINATE);
+    p["nets"][0]["current"] = json!(3);
+    cases.push((
+        p,
+        "problem: nets[0].current: needs a width of 1610612736 on layer \"m1\", above 1073741824"
+            .to_string(),
+    ));
+    for (problem, expected) in &cases {
+        let (problem, plan) = typed(problem, &plan);
+        let error = match route(&problem, &plan, &typed_placement(&placement)) {
+            Err(error) => error.to_string(),
+            Ok(report) => panic!("{expected}: but it routed {report:?}"),
+        };
+        assert!(
+            error.contains(expected.as_str()),
+            "{error}\n  should contain {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_routes_document_states_its_widths_and_counts_within_bounds() {
+    let (problem, plan, placement) = current_case(Some(40), 15, 1100);
+    let mut routes = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "n", "segments": [{"layer": "m2", "x0": 0, "y0": 0, "x1": 150, "y1": 0, "width": 30}],
+         "vias": [{"x": 0, "y": 0, "count": 3}, {"x": 150, "y": 0, "count": 3}]}
+    ]});
+    assert!(
+        judge_with(&problem, &plan, &placement, &routes)
+            .unwrap()
+            .satisfied
+    );
+    let out_of = |routes: &Json| {
+        judge_with(&problem, &plan, &placement, routes)
+            .unwrap_err()
+            .to_string()
+    };
+    routes["nets"][0]["segments"][0]["width"] = json!(0);
+    assert_eq!(
+        out_of(&routes),
+        "routes: nets[0].segments[0].width: 0 is outside 1..=1073741824"
+    );
+    routes["nets"][0]["segments"][0]["width"] = json!(MAX_COORDINATE + 1);
+    assert_eq!(
+        out_of(&routes),
+        "routes: nets[0].segments[0].width: 1073741825 is outside 1..=1073741824"
+    );
+    routes["nets"][0]["segments"][0]["width"] = json!(30);
+    routes["nets"][0]["vias"][0]["count"] = json!(0);
+    assert_eq!(
+        out_of(&routes),
+        "routes: nets[0].vias[0].count: 0 is outside 1..=4096"
+    );
+    routes["nets"][0]["vias"][0]["count"] = json!(MAX_VIAS + 1);
+    assert_eq!(
+        out_of(&routes),
+        format!(
+            "routes: nets[0].vias[0].count: {} is outside 1..={MAX_VIAS}",
+            MAX_VIAS + 1
+        )
+    );
+    // An explicit null is not an omission, and a fractional count is not one.
+    let mut null = routes.clone();
+    null["nets"][0]["segments"][0]["width"] = Json::Null;
+    assert!(out_of(&null).contains("nets[0].segments[0].width"));
+    let mut half = routes;
+    half["nets"][0]["vias"][0]["count"] = json!(1.5);
+    assert!(out_of(&half).contains("nets[0].vias[0].count"));
+
+    // The router's document states only what differs from the layer, reads
+    // back, and states nothing at all without a current.
+    let report = solve_with(&problem, &plan, &placement);
+    let text = serde_json::to_string(routed(&report).0).unwrap();
+    assert!(
+        text.contains(r#""width":30"#) && text.contains(r#""count":3"#),
+        "{text}"
+    );
+    assert_eq!(&Routes::from_json(&text).unwrap(), routed(&report).0);
+    let (problem, plan, placement) = current_case(None, 40, 1100);
+    let report = solve_with(&problem, &plan, &placement);
+    let text = serde_json::to_string(routed(&report).0).unwrap();
+    assert!(!text.contains("width") && !text.contains("count"), "{text}");
 }

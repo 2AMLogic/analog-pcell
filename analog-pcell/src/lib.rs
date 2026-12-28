@@ -114,7 +114,8 @@ pub use model::{
     Alignment, Axis, AxisPosition, Block, DeviceGroup, Edge, KeepOut, Layer, LayoutPlan, Net,
     NetPair, NetPin, Orientation, Pair, Pin, PlacedBlock, Placement, Point, Problem,
     ProximityGroup, Rect, Route, Routes, Routing, RoutingGrid, Segment, Spacing, SymmetryAxis,
-    Variant, Via, MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+    Variant, Via, ViaChange, MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA,
+    ROUTES_SCHEMA,
 };
 pub use pattern::{
     measure, pattern, Device as PatternDevice, DeviceReport, Dummies, Fraction, Measurements,
@@ -128,8 +129,8 @@ pub use place::{
 };
 pub use route::{
     route, Asymmetry, Cause as RouteCause, Length, NetReport, Outcome as RouteOutcome, PairReport,
-    Report as RouteReport, Status as RouteStatus, MAX_GRID_NODES, MAX_NOT_ROUTED, MAX_ROUTE_NETS,
-    MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
+    Report as RouteReport, Status as RouteStatus, Width, MAX_GRID_NODES, MAX_NOT_ROUTED,
+    MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
 };
 pub use route_check::{
     check_routes, Defect, Report as RouteCheckReport, MAX_DEFECTS, ROUTE_CHECK_SCHEMA,

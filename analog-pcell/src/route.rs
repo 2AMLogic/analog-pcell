@@ -6,9 +6,16 @@
 //! two layers at a node. The search is a uniform-cost search (E. W. Dijkstra,
 //! "A note on two problems in connexion with graphs", Numerische Mathematik 1,
 //! 1959) whose cost is resistance: a track step costs its layer's sheet
-//! resistance times the pitch over the width, and a via costs its own, all
-//! held exactly as scaled integers. A net with several pins is routed a pin at
-//! a time, each from the tree so far to the next pin, so the result is a tree.
+//! resistance times the pitch over the width, and a layer change its via's
+//! resistance over the number of via squares in parallel, all held exactly as
+//! scaled integers. A net with several pins is routed a pin at a time, each
+//! from the tree so far to the next pin, so the result is a tree.
+//!
+//! A net's width on each layer is chosen from its current: the least width
+//! that carries it, the layer's own at least, and wide enough for the row of
+//! vias at each layer change. The two nets of a pair take the same widths and
+//! via count, those of the larger current. Obstacles, the grid and the
+//! resistance all use the chosen widths.
 //!
 //! For each pair, `a` is routed on its side of the axis against the obstacles
 //! and their mirror images, and `b` is the exact mirror image of the result.
@@ -29,11 +36,11 @@ use serde::Serialize;
 use crate::error::{Document, InputError};
 use crate::geometry::{orient, orient_point};
 use crate::model::{
-    Axis, LayoutPlan, Pin, PlacedBlock, Placement, Point, Problem, Rect, Route, Routes, Routing,
-    Segment, ROUTES_SCHEMA,
+    Axis, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Route, Routes, Routing, Segment,
+    ViaChange, ROUTES_SCHEMA,
 };
 use crate::route_check::{self, Report as CheckReport};
-use crate::validate::{self, Resolved};
+use crate::validate::{self, Resolved, Widths};
 
 /// Schema identifier of the report.
 pub const ROUTE_SCHEMA: &str = "analog-pcell.route/1";
@@ -101,6 +108,15 @@ pub struct Length {
     pub length: i64,
 }
 
+/// Wire width on one layer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Width {
+    /// The routing layer.
+    pub layer: String,
+    /// Width in database units.
+    pub width: i64,
+}
+
 /// What a net's route weighs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NetReport {
@@ -108,12 +124,20 @@ pub struct NetReport {
     pub name: String,
     /// Length on each routing layer, in layer order.
     pub length: Vec<Length>,
-    /// Number of vias.
+    /// Number of via squares, several at a layer change when the current
+    /// asks for them.
     pub vias: usize,
-    /// Sum of every wire's and via's resistance, in microhms, rounded half
-    /// up from the exact value. A tree has no single path resistance; this
-    /// is the whole tree's.
+    /// Sum of every wire's resistance and of every layer change's, its vias
+    /// in parallel, in microhms, rounded half up from the exact value. A
+    /// tree has no single path resistance; this is the whole tree's.
     pub resistance_uohm: u128,
+    /// Width on each routing layer, in layer order. Present when the net or
+    /// its partner declares a `current`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<Vec<Width>>,
+    /// Via squares at each layer change. Present with `width`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vias_per_change: Option<usize>,
 }
 
 /// How a pair came out.
@@ -209,6 +233,24 @@ pub fn route(
         .iter()
         .flat_map(|p| [net_of(problem, &p.a), net_of(problem, &p.b)])
         .collect();
+    let declared = |net: usize| {
+        problem.nets[net].current.is_some()
+            || validate::partner_of(problem, net).is_some_and(|p| problem.nets[p].current.is_some())
+    };
+    // Every net is sized, so the pair's partner and the report agree; only
+    // the nets of the pairs are drawn, so only their widths get obstacles.
+    let sizing: Vec<Sizing> = (0..problem.nets.len())
+        .map(|n| {
+            Sizing::new(
+                routing,
+                &validate::widths_for(routing, validate::current_of(problem, n)),
+            )
+        })
+        .collect();
+    let mut drawn: Vec<[i64; 2]> = paired.iter().map(|&n| sizing[n].width).collect();
+    drawn.sort_unstable();
+    drawn.dedup();
+    let sizing = Gauges { sizing, drawn };
     let finish = |nets: Vec<NetReport>, pairs: Vec<PairReport>, routes: Vec<Route>| {
         let not_routed: Vec<String> = problem
             .nets
@@ -240,10 +282,17 @@ pub fn route(
     let outline = *problem.outline.as_ref().ok_or_else(|| {
         InputError::new(Document::Problem, "outline", "needed as the routing region")
     })?;
-    let grid = Grid::new(routing, outline)?;
+    let widest = paired.iter().fold(
+        routing.layers[0].width.max(routing.layers[1].width),
+        |w, &n| {
+            w.max(sizing.sizing[n].width[0])
+                .max(sizing.sizing[n].width[1])
+        },
+    );
+    let grid = Grid::new(routing, outline, widest)?;
     let axes = Axes::new(problem, routing, &resolved, &grid)?;
     let pins = Pins::new(problem, routing, &resolved, &grid)?;
-    let mut board = Board::new(problem, routing, &resolved, &axes, pins, grid);
+    let mut board = Board::new(problem, routing, &resolved, &axes, pins, grid, &sizing);
 
     let mut nets: Vec<NetReport> = Vec::new();
     let mut pairs: Vec<PairReport> = Vec::new();
@@ -268,20 +317,20 @@ pub fn route(
                             .collect();
                         board.reserve(&used_a, ia);
                         board.reserve(&used_b, ib);
-                        let exact = board.resistance(&route_a);
+                        let exact = board.resistance(ia, &route_a);
                         nets.push(net_report(
-                            problem,
                             routing,
-                            board.grid.scale,
-                            ia,
+                            sizing.sizing[ia],
+                            declared(ia),
+                            &problem.nets[ia].name,
                             &route_a,
                             exact,
                         ));
                         nets.push(net_report(
-                            problem,
                             routing,
-                            board.grid.scale,
-                            ib,
+                            sizing.sizing[ib],
+                            declared(ib),
+                            &problem.nets[ib].name,
                             &route_b,
                             exact,
                         ));
@@ -325,20 +374,23 @@ pub fn route(
                 };
             board.reserve(&used_b, ib);
             done.push(pair.b.clone());
-            let (ea, eb) = (board.resistance(&route_a), board.resistance(&route_b));
+            let (ea, eb) = (
+                board.resistance(ia, &route_a),
+                board.resistance(ib, &route_b),
+            );
             nets.push(net_report(
-                problem,
                 routing,
-                board.grid.scale,
-                ia,
+                sizing.sizing[ia],
+                declared(ia),
+                &problem.nets[ia].name,
                 &route_a,
                 ea,
             ));
             nets.push(net_report(
-                problem,
                 routing,
-                board.grid.scale,
-                ib,
+                sizing.sizing[ib],
+                declared(ib),
+                &problem.nets[ib].name,
                 &route_b,
                 eb,
             ));
@@ -350,7 +402,7 @@ pub fn route(
                 axis: pair.axis.clone(),
                 mirrored: false,
                 asymmetry,
-                resistance_mismatch_uohm: round(ea.abs_diff(eb), board.grid.scale),
+                resistance_mismatch_uohm: round(ea.abs_diff(eb), sizing.sizing[ia].scale),
             });
         }
     }
@@ -377,35 +429,45 @@ fn net_of(problem: &Problem, name: &str) -> usize {
 }
 
 fn net_report(
-    problem: &Problem,
     routing: &Routing,
-    scale: u128,
-    net: usize,
+    sizing: Sizing,
+    declared: bool,
+    name: &str,
     route: &Route,
     exact: u128,
 ) -> NetReport {
+    let layer = |l: usize| routing.layers[l].id.clone();
     let length = |l: usize| -> i64 {
         route
             .segments
             .iter()
-            .filter(|s| s.layer == routing.layers[l].id)
+            .filter(|s| s.layer == layer(l))
             .map(|s| (s.x1 - s.x0).abs() + (s.y1 - s.y0).abs())
             .sum()
     };
     NetReport {
-        name: problem.nets[net].name.clone(),
+        name: name.to_owned(),
         length: (0..2)
             .map(|l| Length {
-                layer: routing.layers[l].id.clone(),
+                layer: layer(l),
                 length: length(l),
             })
             .collect(),
-        vias: route.vias.len(),
-        resistance_uohm: round(exact, scale),
+        vias: route.vias.iter().map(|v| v.count).sum(),
+        resistance_uohm: round(exact, sizing.scale),
+        width: declared.then(|| {
+            (0..2)
+                .map(|l| Width {
+                    layer: layer(l),
+                    width: sizing.width[l],
+                })
+                .collect()
+        }),
+        vias_per_change: declared.then_some(sizing.count),
     }
 }
 
-/// Exact resistances are microhms times the widths' product; round half up.
+/// Exact resistances are microhms times the scale; round half up.
 fn round(exact: u128, scale: u128) -> u128 {
     (exact + scale / 2) / scale
 }
@@ -430,15 +492,17 @@ fn mirror(route: &Route, axis: &AxisInfo) -> Route {
                     y0: y0.min(y1),
                     x1: x0.max(x1),
                     y1: y0.max(y1),
+                    width: s.width,
                 }
             })
             .collect(),
         vias: route
             .vias
             .iter()
-            .map(|v| Point {
+            .map(|v| ViaChange {
                 x: if axis.vertical { flip(v.x) } else { v.x },
                 y: if axis.vertical { v.y } else { flip(v.y) },
+                count: v.count,
             })
             .collect(),
     }
@@ -613,7 +677,7 @@ fn between(low: i64, high: i64, count: usize) -> Option<(usize, usize)> {
     (low <= high).then_some((low as usize, high as usize))
 }
 
-/// The node grid and the exact resistance scale.
+/// The node grid.
 struct Grid {
     pitch: i64,
     /// x of column 0.
@@ -623,25 +687,15 @@ struct Grid {
     cols: usize,
     rows: usize,
     nodes: usize,
-    width: [i64; 2],
     spacing: [i64; 2],
-    /// Resistance of one track step on each layer, exact.
-    step: [u128; 2],
-    /// Resistance of one database unit of wire on each layer, exact.
-    per_unit: [u128; 2],
-    /// Resistance of one via, exact.
-    via: u128,
-    /// Exact resistances are microhms times this: the product of the widths.
-    scale: u128,
 }
 
 impl Grid {
-    /// The nodes whose wire of the widest layer fits inside the outline.
-    fn new(routing: &Routing, outline: Rect) -> Result<Self, InputError> {
+    /// The nodes whose wire of the widest width any net draws fits inside
+    /// the outline.
+    fn new(routing: &Routing, outline: Rect, widest: i64) -> Result<Self, InputError> {
         let (pitch, gx, gy) = (routing.grid.pitch, routing.grid.x, routing.grid.y);
-        let width = [routing.layers[0].width, routing.layers[1].width];
         let spacing = [routing.layers[0].spacing, routing.layers[1].spacing];
-        let widest = width[0].max(width[1]);
         let span = |lo: i64, hi: i64, origin: i64| {
             let first = ceil_div(2 * lo + widest - 2 * origin, 2 * pitch);
             let last = (2 * hi - widest - 2 * origin).div_euclid(2 * pitch);
@@ -665,10 +719,6 @@ impl Grid {
             ));
         }
         let (cols, rows, nodes) = (cols as usize, rows as usize, nodes as usize);
-        let scale = width[0] as u128 * width[1] as u128;
-        let per_unit =
-            |l: usize| routing.layers[l].sheet_resistance as u128 * 1000 * width[1 - l] as u128;
-        let per_unit = [per_unit(0), per_unit(1)];
         Ok(Grid {
             pitch,
             x,
@@ -676,12 +726,7 @@ impl Grid {
             cols,
             rows,
             nodes,
-            width,
             spacing,
-            step: [per_unit[0] * pitch as u128, per_unit[1] * pitch as u128],
-            per_unit,
-            via: routing.via.resistance as u128 * 1000 * scale,
-            scale,
         })
     }
 
@@ -746,24 +791,44 @@ const FREE: i32 = -1;
 /// Owner of a node reserved for a mirror image that nothing drew.
 const PHANTOM: i32 = -2;
 
-/// What a search must avoid: fixed obstacles, and nodes other nets own.
+/// What a search must avoid: fixed obstacles, one set per pair of widths the
+/// nets draw, and the nodes other nets own.
 struct Obstacles {
-    fixed: Vec<u8>,
+    /// The fixed bits for each distinct `[width on layer 0, width on layer 1]`.
+    fixed: Vec<([i64; 2], Vec<u8>)>,
     owner: Vec<i32>,
 }
 
 impl Obstacles {
-    fn new(grid: &Grid) -> Self {
+    fn new(grid: &Grid, drawn: &[[i64; 2]]) -> Self {
         Obstacles {
-            fixed: vec![0; 2 * grid.nodes],
+            fixed: drawn
+                .iter()
+                .map(|&w| (w, vec![0; 2 * grid.nodes]))
+                .collect(),
             owner: vec![FREE; 2 * grid.nodes],
         }
     }
 
-    /// Blocks every node and edge whose wire on `layer` meets the doubled
-    /// rectangle `r`, except the nodes in `exempt`. Touching is allowed.
-    fn mark(&mut self, grid: &Grid, layer: usize, r: [i64; 4], exempt: &[usize]) {
-        let (w, p) = (grid.width[layer], grid.pitch);
+    fn bits(&self, width: [i64; 2]) -> &[u8] {
+        &self
+            .fixed
+            .iter()
+            .find(|(w, _)| *w == width)
+            .expect("every net's widths are drawn")
+            .1
+    }
+
+    /// Blocks every node and edge whose wire of `width` on `layer` meets the
+    /// doubled rectangle `r`, except the nodes in `exempt`. Touching is allowed.
+    fn mark(&mut self, grid: &Grid, layer: usize, width: [i64; 2], r: [i64; 4], exempt: &[usize]) {
+        let bits = &mut self
+            .fixed
+            .iter_mut()
+            .find(|(w, _)| *w == width)
+            .expect("every net's widths are drawn")
+            .1;
+        let (w, p) = (width[layer], grid.pitch);
         let (x_lo, x_hi) = (above(r[0], w, grid.x, p), below(r[2], -w, grid.x, p));
         let (y_lo, y_hi) = (above(r[1], w, grid.y, p), below(r[3], -w, grid.y, p));
         let meets_node = |cx: i64, cy: i64| {
@@ -777,7 +842,7 @@ impl Obstacles {
                         if meets_node(cx, cy) {
                             let v = grid.flat(layer, i, j);
                             if !exempt.contains(&v) {
-                                self.fixed[v] |= NODE;
+                                bits[v] |= NODE;
                             }
                         }
                     }
@@ -797,7 +862,7 @@ impl Obstacles {
                         for i in il..=ih {
                             let cx = grid.cx(i);
                             if 2 * cx + 2 * p > r[0] && 2 * cx < r[2] {
-                                self.fixed[grid.flat(layer, i, j)] |= EAST;
+                                bits[grid.flat(layer, i, j)] |= EAST;
                             }
                         }
                     }
@@ -816,13 +881,74 @@ impl Obstacles {
                         for j in jl..=jh {
                             let cy = grid.cy(j);
                             if 2 * cy + 2 * p > r[1] && 2 * cy < r[3] {
-                                self.fixed[grid.flat(layer, i, j)] |= NORTH;
+                                bits[grid.flat(layer, i, j)] |= NORTH;
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Every net's sizing, and the distinct pairs of widths the router draws.
+struct Gauges {
+    /// Per net.
+    sizing: Vec<Sizing>,
+    /// Sorted and deduplicated: one obstacle set is built for each.
+    drawn: Vec<[i64; 2]>,
+}
+
+/// One net's wire widths and via count, with the exact costs they give.
+#[derive(Clone, Copy)]
+struct Sizing {
+    /// Width on each layer.
+    width: [i64; 2],
+    /// Via squares at each layer change.
+    count: usize,
+    /// The width stated on each layer's segments: `Some` when it differs
+    /// from the layer's own.
+    drawn: [Option<i64>; 2],
+    /// Resistance of one database unit of wire on each layer, exact:
+    /// microhms times `scale`.
+    per_unit: [u128; 2],
+    /// Resistance of one layer change, its vias in parallel, exact:
+    /// microhms times `scale`.
+    via: u128,
+    /// Exact resistances are microhms times this: the widths' product times
+    /// the via count.
+    scale: u128,
+}
+
+impl Sizing {
+    fn new(routing: &Routing, widths: &Widths) -> Self {
+        let fit = |v: i128| i64::try_from(v).expect("validated");
+        let width = [fit(widths.width[0]), fit(widths.width[1])];
+        let count = usize::try_from(widths.count).expect("validated");
+        let sheet = |l: usize| routing.layers[l].sheet_resistance as u128;
+        let (w0, w1, n) = (width[0] as u128, width[1] as u128, count as u128);
+        Sizing {
+            drawn: [
+                (width[0] != routing.layers[0].width).then_some(width[0]),
+                (width[1] != routing.layers[1].width).then_some(width[1]),
+            ],
+            per_unit: [sheet(0) * 1000 * w1 * n, sheet(1) * 1000 * w0 * n],
+            via: routing.via.resistance as u128 * 1000 * w0 * w1,
+            scale: w0 * w1 * n,
+            width,
+            count,
+        }
+    }
+
+    /// Resistance of one track step on layer `l`, in milliohms times the
+    /// scale: what the search adds up.
+    fn step(&self, l: usize, pitch: i64) -> u128 {
+        self.per_unit[l] / 1000 * pitch as u128
+    }
+
+    /// Resistance of one layer change in milliohms times the scale.
+    fn change(&self) -> u128 {
+        self.via / 1000
     }
 }
 
@@ -922,14 +1048,15 @@ struct Board<'a> {
     routing: &'a Routing,
     pins: Pins,
     grid: Grid,
+    /// Every net's widths and via count, and the pairs of widths drawn.
+    gauges: &'a Gauges,
     real: Obstacles,
     /// Per axis slot, the obstacles and their mirror images about that axis.
     mirrored: Vec<Obstacles>,
     /// The axes the mirrored sets are about, by slot.
     axes: Vec<AxisInfo>,
-    /// The net being routed.
-    tree: Tree,
-    search: Search,
+    /// The tree of the net being routed, and the search's memory.
+    working: Working,
 }
 
 impl<'a> Board<'a> {
@@ -940,7 +1067,9 @@ impl<'a> Board<'a> {
         axes: &Axes,
         pins: Pins,
         grid: Grid,
+        gauges: &'a Gauges,
     ) -> Self {
+        let drawn = &gauges.drawn;
         let pin_nodes = |block: usize, layer: usize| -> Vec<usize> {
             resolved.shapes[block]
                 .pins
@@ -961,46 +1090,49 @@ impl<'a> Board<'a> {
                 .collect()
         };
         let build = |symmetry: Symmetry| -> Obstacles {
-            let mut set = Obstacles::new(&grid);
+            let mut set = Obstacles::new(&grid, drawn);
             let about = |v: usize| match symmetry {
                 Symmetry::None => None,
                 Symmetry::About(k) => grid.mirror(v, &axes.list[k]),
             };
-            for keep_out in &problem.keep_outs {
-                for layer in 0..2 {
-                    let r = doubled(keep_out.rect);
-                    set.mark(&grid, layer, r, &[]);
-                    if let Symmetry::About(k) = symmetry {
-                        set.mark(&grid, layer, flip_rect(r, &axes.list[k]), &[]);
+            // Every width sees the obstacles, each inflated by its own wire.
+            for &widths in drawn {
+                for keep_out in &problem.keep_outs {
+                    for layer in 0..2 {
+                        let r = doubled(keep_out.rect);
+                        set.mark(&grid, layer, widths, r, &[]);
+                        if let Symmetry::About(k) = symmetry {
+                            set.mark(&grid, layer, widths, flip_rect(r, &axes.list[k]), &[]);
+                        }
                     }
                 }
-            }
-            for (b, block) in problem.blocks.iter().enumerate() {
-                let pad = |layer: usize| 2 * grid.spacing[layer];
-                let box_d = doubled(placed(*resolved.shapes[b].bbox, resolved.placed[b]));
-                for (layer, routing_layer) in routing.layers.iter().enumerate() {
-                    if !block
-                        .obstructs
-                        .as_ref()
-                        .expect("validated")
-                        .contains(&routing_layer.id)
-                    {
-                        continue;
-                    }
-                    let around = [
-                        box_d[0] - pad(layer),
-                        box_d[1] - pad(layer),
-                        box_d[2] + pad(layer),
-                        box_d[3] + pad(layer),
-                    ];
-                    let exempt = pin_nodes(b, layer);
-                    set.mark(&grid, layer, around, &exempt);
-                    if let Symmetry::About(k) = symmetry {
-                        let far = exempt
-                            .iter()
-                            .filter_map(|&v| grid.mirror(v, &axes.list[k]))
-                            .collect::<Vec<_>>();
-                        set.mark(&grid, layer, flip_rect(around, &axes.list[k]), &far);
+                for (b, block) in problem.blocks.iter().enumerate() {
+                    let pad = |layer: usize| 2 * grid.spacing[layer];
+                    let box_d = doubled(placed(*resolved.shapes[b].bbox, resolved.placed[b]));
+                    for (layer, routing_layer) in routing.layers.iter().enumerate() {
+                        if !block
+                            .obstructs
+                            .as_ref()
+                            .expect("validated")
+                            .contains(&routing_layer.id)
+                        {
+                            continue;
+                        }
+                        let around = [
+                            box_d[0] - pad(layer),
+                            box_d[1] - pad(layer),
+                            box_d[2] + pad(layer),
+                            box_d[3] + pad(layer),
+                        ];
+                        let exempt = pin_nodes(b, layer);
+                        set.mark(&grid, layer, widths, around, &exempt);
+                        if let Symmetry::About(k) = symmetry {
+                            let far = exempt
+                                .iter()
+                                .filter_map(|&v| grid.mirror(v, &axes.list[k]))
+                                .collect::<Vec<_>>();
+                            set.mark(&grid, layer, widths, flip_rect(around, &axes.list[k]), &far);
+                        }
                     }
                 }
             }
@@ -1025,20 +1157,17 @@ impl<'a> Board<'a> {
         let mirrored: Vec<Obstacles> = (0..axes.list.len())
             .map(|k| build(Symmetry::About(k)))
             .collect();
-        let nodes = grid.nodes;
+        let working = Working::new(grid.nodes);
         Board {
             problem,
             routing,
             pins,
             grid,
+            gauges,
             real,
             mirrored,
             axes: axes.list.clone(),
-            tree: Tree {
-                own: vec![false; 2 * nodes],
-                sources: Vec::new(),
-            },
-            search: Search::new(nodes),
+            working,
         }
     }
 
@@ -1054,8 +1183,7 @@ impl<'a> Board<'a> {
             net: name.clone(),
             after: Vec::new(),
         };
-        self.tree.own.fill(false);
-        self.tree.sources.clear();
+        self.working.start();
         let mut route = Route {
             name: name.clone(),
             segments: Vec::new(),
@@ -1066,39 +1194,36 @@ impl<'a> Board<'a> {
             self.routing.layers[0].id.as_str(),
             self.routing.layers[1].id.as_str(),
         ];
-        let set = match set {
+        let sizing = &self.gauges.sizing[net];
+        let obstacles = match set {
             Set::Real => &self.real,
             Set::Mirrored(k) => &self.mirrored[k],
         };
+        let bits = Bits {
+            fixed: obstacles.bits(sizing.width),
+            owner: &obstacles.owner,
+        };
         for (k, &v) in self.pins.nets[net].iter().enumerate() {
-            if self.tree.own[v] {
+            if self.working.tree.own[v] {
                 continue;
             }
             if k == 0 {
                 // The first pin starts the tree; the others are joined to it.
-                self.tree.own[v] = true;
-                self.tree.sources.push(v);
+                self.working.tree.own[v] = true;
+                self.working.tree.sources.push(v);
                 used.push(v);
                 continue;
             }
-            let path = search(
-                &self.grid,
-                &mut self.tree,
-                &mut self.search,
-                set,
-                net,
-                ranges,
-                v,
-            )
-            .ok_or_else(no_route)?;
+            let path = search(&self.grid, sizing, bits, &mut self.working, net, ranges, v)
+                .ok_or_else(no_route)?;
             for &u in &path {
-                if !self.tree.own[u] {
-                    self.tree.own[u] = true;
-                    self.tree.sources.push(u);
+                if !self.working.tree.own[u] {
+                    self.working.tree.own[u] = true;
+                    self.working.tree.sources.push(u);
                 }
                 used.push(u);
             }
-            append(&self.grid, &ids, &path, &mut route);
+            append(&self.grid, &ids, sizing, &path, &mut route);
             if route.segments.len() > MAX_SEGMENTS || route.vias.len() > MAX_VIAS {
                 return Err(Cause::DocumentLimit { net: name });
             }
@@ -1124,17 +1249,18 @@ impl<'a> Board<'a> {
         }
     }
 
-    /// The exact resistance of a route.
-    fn resistance(&self, route: &Route) -> u128 {
+    /// The exact resistance of a net's route: microhms times its scale.
+    fn resistance(&self, net: usize, route: &Route) -> u128 {
+        let sizing = &self.gauges.sizing[net];
         route
             .segments
             .iter()
             .map(|s| {
                 let l = self.layer(&s.layer);
-                self.grid.per_unit[l] * ((s.x1 - s.x0).abs() + (s.y1 - s.y0).abs()) as u128
+                sizing.per_unit[l] * ((s.x1 - s.x0).abs() + (s.y1 - s.y0).abs()) as u128
             })
             .sum::<u128>()
-            + route.vias.len() as u128 * self.grid.via
+            + route.vias.len() as u128 * sizing.via
     }
 
     fn layer(&self, id: &str) -> usize {
@@ -1156,14 +1282,15 @@ fn flip_rect(r: [i64; 4], axis: &AxisInfo) -> [i64; 4] {
 }
 
 /// Adds a path's wires and vias to a route, merging collinear neighbours.
-fn append(grid: &Grid, ids: &[&str; 2], path: &[usize], route: &mut Route) {
+fn append(grid: &Grid, ids: &[&str; 2], sizing: &Sizing, path: &[usize], route: &mut Route) {
     for step in path.windows(2) {
         let (l0, i0, j0) = grid.unflat(step[0]);
         let (l1, i1, j1) = grid.unflat(step[1]);
         if l0 != l1 {
-            route.vias.push(Point {
+            route.vias.push(ViaChange {
                 x: grid.cx(i0),
                 y: grid.cy(j0),
+                count: sizing.count,
             });
             continue;
         }
@@ -1197,11 +1324,20 @@ fn append(grid: &Grid, ids: &[&str; 2], path: &[usize], route: &mut Route) {
             y0: if horizontal { y0 } else { lo },
             x1: if horizontal { hi } else { x1 },
             y1: if horizontal { y1 } else { hi },
+            width: sizing.drawn[l0],
         });
     }
 }
 
 const NO_PARENT: u32 = u32::MAX;
+
+/// What a search reads: the fixed bits for its net's widths, and the owner
+/// of every node.
+#[derive(Clone, Copy)]
+struct Bits<'a> {
+    fixed: &'a [u8],
+    owner: &'a [i32],
+}
 
 /// The net being routed: the nodes its tree holds, which are also where a
 /// search for the next pin starts.
@@ -1210,8 +1346,9 @@ struct Tree {
     sources: Vec<usize>,
 }
 
-/// Working memory of the search, reused between nets.
-struct Search {
+/// Working memory, reused between nets: the tree and the search's state.
+struct Working {
+    tree: Tree,
     dist: Vec<u128>,
     parent: Vec<u32>,
     seen: Vec<u32>,
@@ -1219,9 +1356,13 @@ struct Search {
     generation: u32,
 }
 
-impl Search {
+impl Working {
     fn new(nodes: usize) -> Self {
-        Search {
+        Working {
+            tree: Tree {
+                own: vec![false; 2 * nodes],
+                sources: Vec::new(),
+            },
             dist: vec![0; 2 * nodes],
             parent: vec![NO_PARENT; 2 * nodes],
             seen: vec![0; 2 * nodes],
@@ -1229,94 +1370,98 @@ impl Search {
             generation: 0,
         }
     }
+
+    /// Empties the tree for the next net.
+    fn start(&mut self) {
+        self.tree.own.fill(false);
+        self.tree.sources.clear();
+    }
 }
 
 /// Least-resistance path from any source to `target`, as flat nodes.
 fn search(
     grid: &Grid,
-    tree: &mut Tree,
-    state: &mut Search,
-    set: &Obstacles,
+    sizing: &Sizing,
+    bits: Bits<'_>,
+    w: &mut Working,
     net: usize,
     ranges: (Range, Range),
     target: usize,
 ) -> Option<Vec<usize>> {
+    let Bits { fixed, owner } = bits;
     let (_, ti, tj) = grid.unflat(target);
     let allowed = |v: usize| -> bool {
-        set.fixed[v] & NODE == 0
-            && (tree.own[v] || set.owner[v] == FREE || set.owner[v] == net as i32)
+        fixed[v] & NODE == 0 && (w.tree.own[v] || owner[v] == FREE || owner[v] == net as i32)
     };
     if !allowed(target) || !ranges.0.holds(ti as i64) || !ranges.1.holds(tj as i64) {
         return None;
     }
-    state.generation = state.generation.wrapping_add(1);
-    let gen = state.generation;
+    w.generation = w.generation.wrapping_add(1);
+    let gen = w.generation;
     let mut heap = BinaryHeap::new();
-    for &v in &tree.sources {
+    for &v in &w.tree.sources {
         if allowed(v) {
-            state.dist[v] = 0;
-            state.parent[v] = NO_PARENT;
-            state.seen[v] = gen;
+            w.dist[v] = 0;
+            w.parent[v] = NO_PARENT;
+            w.seen[v] = gen;
             heap.push(Reverse((0, v as u32)));
         }
     }
     while let Some(Reverse((d, u))) = heap.pop() {
-        if state.settled[u as usize] == gen
-            || state.seen[u as usize] != gen
-            || d != state.dist[u as usize]
-        {
+        if w.settled[u as usize] == gen || w.seen[u as usize] != gen || d != w.dist[u as usize] {
             continue;
         }
-        state.settled[u as usize] = gen;
+        w.settled[u as usize] = gen;
         if u as usize == target {
-            return Some(trace(state, target));
+            return Some(trace(w, target));
         }
         let (l, i, j) = grid.unflat(u as usize);
         let (ii, jj) = (i as i64, j as i64);
         let mut relax = |layer: usize, i: usize, j: usize, cost: u128| {
             let v = grid.flat(layer, i, j);
-            if tree.own[v] || state.settled[v] == gen || !allowed(v) {
+            if w.tree.own[v] || w.settled[v] == gen || !allowed(v) {
                 return;
             }
             let cand = d + cost;
             let from = u as usize;
-            if state.seen[v] != gen
-                || cand < state.dist[v]
-                || (cand == state.dist[v] && from < state.parent[v] as usize)
+            if w.seen[v] != gen
+                || cand < w.dist[v]
+                || (cand == w.dist[v] && from < w.parent[v] as usize)
             {
-                state.dist[v] = cand;
-                state.parent[v] = from as u32;
-                state.seen[v] = gen;
+                w.dist[v] = cand;
+                w.parent[v] = from as u32;
+                w.seen[v] = gen;
                 heap.push(Reverse((cand, v as u32)));
             }
         };
-        let east = set.fixed[u as usize] & EAST == 0;
-        let west = i > 0 && set.fixed[grid.flat(l, i - 1, j)] & EAST == 0;
-        let north = set.fixed[u as usize] & NORTH == 0;
-        let south = j > 0 && set.fixed[grid.flat(l, i, j - 1)] & NORTH == 0;
+        let step = sizing.step(l, grid.pitch);
+        let east = fixed[u as usize] & EAST == 0;
+        let west = i > 0 && fixed[grid.flat(l, i - 1, j)] & EAST == 0;
+        let north = fixed[u as usize] & NORTH == 0;
+        let south = j > 0 && fixed[grid.flat(l, i, j - 1)] & NORTH == 0;
         if east && i + 1 < grid.cols && ranges.0.holds(ii + 1) {
-            relax(l, i + 1, j, grid.step[l]);
+            relax(l, i + 1, j, step);
         }
         if west && ranges.0.holds(ii - 1) {
-            relax(l, i - 1, j, grid.step[l]);
+            relax(l, i - 1, j, step);
         }
         if north && j + 1 < grid.rows && ranges.1.holds(jj + 1) {
-            relax(l, i, j + 1, grid.step[l]);
+            relax(l, i, j + 1, step);
         }
         if south && ranges.1.holds(jj - 1) {
-            relax(l, i, j - 1, grid.step[l]);
+            relax(l, i, j - 1, step);
         }
-        relax(1 - l, i, j, grid.via);
+        relax(1 - l, i, j, sizing.change());
     }
     None
 }
 
 /// Reads a found path back from the parents.
-fn trace(state: &Search, target: usize) -> Vec<usize> {
+fn trace(w: &Working, target: usize) -> Vec<usize> {
     let mut path = vec![target];
     let mut v = target;
-    while state.parent[v] != NO_PARENT {
-        v = state.parent[v] as usize;
+    while w.parent[v] != NO_PARENT {
+        v = w.parent[v] as usize;
         path.push(v);
     }
     path.reverse();

@@ -27,8 +27,8 @@ check prints a JSON report of the constraints the placement breaks.
 place prints a JSON report of a placement it searched for, with the area,
 wirelength, dead space, seed, moves used and the checker's verdict.
 route prints a JSON report of the matched nets it wired about their axes,
-with each net's route, lengths and resistance, each pair's mismatch, and
-the route checker's verdict on the routes.
+with each net's route, widths, lengths and resistance, each pair's
+mismatch, and the route checker's verdict on the routes.
 pattern prints a JSON report of the unit-cell pattern it made for the
 ratioed devices of the request: the array, the search that filled it, and
 for every device and pair the centroid offset, dispersion and residuals
