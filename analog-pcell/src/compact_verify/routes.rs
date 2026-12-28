@@ -54,6 +54,16 @@ struct Point {
     class: [usize; 2],
 }
 
+/// A segment end or via of one route.
+struct Mark<'r> {
+    name: String,
+    /// The layer and width of a wire, or the count of a via.
+    make: (Option<&'r String>, i64),
+    at: [i64; 2],
+    /// The segment's other end; `at` for a via.
+    other: [i64; 2],
+}
+
 pub(super) struct Geometry<'a> {
     problem: &'a Problem,
     routing: &'a Routing,
@@ -455,23 +465,164 @@ impl<'a> Geometry<'a> {
             && at[along] <= to[along]
     }
 
-    /// Whether the input routes of the pair about `axis` through nets `a` and
-    /// `b` mirror each other.
-    fn pair_mirrored(&self, a: usize, b: usize, axis: &str) -> bool {
-        let name = |n: usize| self.problem.nets[n].name.as_str();
-        let route = |n: usize| self.routes.nets.iter().find(|r| r.name == name(n));
-        let declared = self.routing.pairs.iter().any(|p| {
-            p.axis == axis
-                && ((p.a == name(a) && p.b == name(b)) || (p.a == name(b) && p.b == name(a)))
-        });
-        let line = self.problem.symmetry_axes.iter().position(|x| x.id == axis);
-        match (declared, route(a), route(b), line) {
-            (true, Some(a), Some(b), Some(s)) => {
-                let kind = self.problem.symmetry_axes[s].axis;
+    /// Whether the mirror about `axis` ties point `p` to point `q`: a pair on
+    /// it has input routes that mirror, `p` is a segment end or via of its
+    /// `a`, and `q` is that end or via of the image in its `b`. A pin is
+    /// never tied, wherever it lies.
+    fn tied(&self, p: &str, q: &str, axis: &str) -> bool {
+        let Some(s) = self.problem.symmetry_axes.iter().position(|x| x.id == axis) else {
+            return false;
+        };
+        let kind = self.problem.symmetry_axes[s].axis;
+        let normal = usize::from(kind == Axis::Horizontal);
+        let image = |mut at: [i64; 2]| {
+            at[normal] = self.axes[s] - at[normal];
+            at
+        };
+        let route = |n: &str| self.routes.nets.iter().position(|r| r.name == n);
+        self.routing
+            .pairs
+            .iter()
+            .filter(|x| x.axis == axis)
+            .filter_map(|x| Some((route(&x.a)?, route(&x.b)?)))
+            .filter(|&(a, b)| {
+                let (a, b) = (&self.routes.nets[a], &self.routes.nets[b]);
                 mirrored(self.routing, a, b, kind, self.axes[s])
+            })
+            .any(|(a, b)| {
+                let Some(from) = self.marks(a).into_iter().find(|m| m.name == p) else {
+                    return false;
+                };
+                self.marks(b).iter().any(|to| {
+                    to.name == q
+                        && to.make == from.make
+                        && to.at == image(from.at)
+                        && to.other == image(from.other)
+                })
+            })
+    }
+
+    /// The segment ends and vias of route `i`.
+    fn marks(&self, i: usize) -> Vec<Mark<'_>> {
+        let route = &self.routes.nets[i];
+        let mut marks = Vec::new();
+        for (j, s) in route.segments.iter().enumerate() {
+            let own = self.routing.layers.iter().find(|l| l.id == s.layer);
+            let width = s.width.or(own.map(|l| l.width)).unwrap_or(0);
+            let ends = [("start", [s.x0, s.y0]), ("end", [s.x1, s.y1])];
+            for (e, (end, at)) in ends.into_iter().enumerate() {
+                marks.push(Mark {
+                    name: format!("nets[{i}].segments[{j}].{end}"),
+                    make: (Some(&s.layer), width),
+                    at,
+                    other: ends[1 - e].1,
+                });
             }
-            _ => false,
         }
+        for (j, v) in route.vias.iter().enumerate() {
+            marks.push(Mark {
+                name: format!("nets[{i}].vias[{j}]"),
+                make: (None, v.count as i64),
+                at: [v.x, v.y],
+                other: [v.x, v.y],
+            });
+        }
+        marks
+    }
+
+    /// The axis and the order, lower shape first, that hold `a` and `b`
+    /// `need` apart in the input; none when neither axis does, as at a corner.
+    fn side<'s>(a: &'s Shape, b: &'s Shape, need: i64) -> Option<(usize, &'s Shape, &'s Shape)> {
+        let above = |l: &Shape, u: &Shape, k: usize| u.low[k].input - l.high[k].input;
+        let spare = |k: usize| above(a, b, k).max(above(b, a, k)) - need;
+        let k = usize::from(spare(1) > spare(0));
+        let (lower, upper) = if above(a, b, k) >= need {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        (spare(k) >= 0).then_some((k, lower, upper))
+    }
+
+    /// Every two shapes that must keep apart, with the least doubled distance.
+    fn kept_apart(&self) -> impl Iterator<Item = (&String, &String, i64)> {
+        self.shapes.iter().enumerate().flat_map(move |(i, (m, a))| {
+            self.shapes
+                .iter()
+                .skip(i + 1)
+                .filter_map(move |(n, b)| Some((m, n, self.separation(a, b)?.1)))
+        })
+    }
+
+    /// Whether two shapes that must keep apart are held so by neither axis.
+    pub(super) fn corner_contact(&self) -> bool {
+        self.kept_apart()
+            .any(|(a, b, need)| Self::side(&self.shapes[a], &self.shapes[b], need).is_none())
+    }
+
+    /// By how much two shapes of one net overlap in the input, if they are in
+    /// contact: on a shared layer, along more than a point.
+    fn contact(a: &Shape, b: &Shape) -> Option<[i64; 2]> {
+        let over = [0, 1]
+            .map(|k| a.high[k].input.min(b.high[k].input) - a.low[k].input.max(b.low[k].input));
+        (a.net.is_some()
+            && a.net == b.net
+            && (0..2).any(|l| a.layers[l] && b.layers[l])
+            && over[0] >= 0
+            && over[1] >= 0
+            && over != [0, 0])
+        .then_some(over)
+    }
+
+    /// Requires `out`, the same wires and vias elsewhere, to keep what these
+    /// keep: points together, their order along every wire, contacts, and the
+    /// side of everything they stay away from. A certificate need not use all
+    /// of these, so they are checked apart from it.
+    fn keeps(&self, out: &Geometry<'_>) -> Outcome<()> {
+        for (p, point) in self.points.iter().enumerate() {
+            for k in 0..2 {
+                let root = point.class[k];
+                require(out.points[p].input[k] == out.points[root].input[k], || {
+                    format!("{} has left {}", self.names[p], self.names[root])
+                })?;
+            }
+        }
+        for &[s, e] in &self.segments {
+            let along = usize::from(self.points[s].input[0] == self.points[e].input[0]);
+            for p in (0..self.points.len()).filter(|&p| self.lies_on(p, [s, e], along)) {
+                for (a, b) in [(s, p), (p, e)] {
+                    let apart = self.points[b].input[along] - self.points[a].input[along];
+                    let now = out.points[b].input[along] - out.points[a].input[along];
+                    require(now >= apart.min(1), || {
+                        format!("{} has passed {}", self.names[a], self.names[b])
+                    })?;
+                }
+            }
+        }
+        for (i, (m, a)) in self.shapes.iter().enumerate() {
+            for (n, b) in self.shapes.iter().skip(i + 1) {
+                let Some(over) = Self::contact(a, b) else {
+                    continue;
+                };
+                let (c, d) = (&out.shapes[m], &out.shapes[n]);
+                let held = (0..2).all(|k| {
+                    let least = over[k].min(1);
+                    c.high[k].input - d.low[k].input >= least
+                        && d.high[k].input - c.low[k].input >= least
+                });
+                require(held, || format!("{m} and {n} have lost their contact"))?;
+            }
+        }
+        for (m, n, need) in self.kept_apart() {
+            let side = Self::side(&self.shapes[m], &self.shapes[n], need);
+            let held = side.is_some_and(|(k, lower, _)| {
+                let flipped = std::ptr::eq(lower, &self.shapes[n]);
+                let (lower, upper) = if flipped { (n, m) } else { (m, n) };
+                out.shapes[upper].low[k].input - out.shapes[lower].high[k].input >= need
+            });
+            require(held, || format!("{m} and {n} have changed sides"))?;
+        }
+        Ok(())
     }
 
     /// The inequality a route term stands for on axis `k`.
@@ -519,30 +670,14 @@ impl<'a> Geometry<'a> {
             (K::RouteClearance, [a, b]) => {
                 let (a, b) = (shape(a)?, shape(b)?);
                 let (gap, need) = self.separation(a, b).ok_or_else(what)?;
-                let above = |l: &Shape, u: &Shape, k: usize| u.low[k].input - l.high[k].input;
-                let spare = |k: usize| above(a, b, k).max(above(b, a, k)) - need;
-                require(
-                    t.gap == Some(gap)
-                        && usize::from(spare(1) > spare(0)) == k
-                        && above(a, b, k) >= need,
-                    what,
-                )?;
+                let held = Self::side(a, b, need)
+                    .is_some_and(|(axis, lower, _)| axis == k && std::ptr::eq(lower, a));
+                require(t.gap == Some(gap) && held, what)?;
                 difference(&a.high[k], &b.low[k], need)
             }
             (K::RouteContact, [a, b]) => {
                 let (a, b) = (shape(a)?, shape(b)?);
-                let over = [0, 1].map(|k| {
-                    a.high[k].input.min(b.high[k].input) - a.low[k].input.max(b.low[k].input)
-                });
-                require(
-                    a.net.is_some()
-                        && a.net == b.net
-                        && (0..2).any(|l| a.layers[l] && b.layers[l])
-                        && over[0] >= 0
-                        && over[1] >= 0
-                        && over != [0, 0],
-                    what,
-                )?;
+                let over = Self::contact(a, b).ok_or_else(what)?;
                 difference(&b.low[k], &a.high[k], over[k].min(1))
             }
             (K::RouteOrder, [p, q]) => {
@@ -589,13 +724,10 @@ impl<'a> Geometry<'a> {
                     from[k] - to[k],
                 )
             }
-            (K::RouteMirror, [a, b]) => {
-                let (a, b) = (point(a)?, point(b)?);
+            (K::RouteMirror, [p, q]) => {
                 let id = t.constraint.as_deref().ok_or_else(what)?;
-                require(
-                    self.pair_mirrored(self.points[a].net, self.points[b].net, id),
-                    what,
-                )?;
+                require(self.tied(p, q, id), what)?;
+                let (a, b) = (point(p)?, point(q)?);
                 let s = self
                     .problem
                     .symmetry_axes
@@ -603,9 +735,6 @@ impl<'a> Geometry<'a> {
                     .position(|x| x.id == id)
                     .ok_or_else(what)?;
                 let normal = usize::from(self.problem.symmetry_axes[s].axis == Axis::Horizontal);
-                let mut image = self.points[a].input;
-                image[normal] = self.axes[s] - image[normal];
-                require(image == self.points[b].input, what)?;
                 let (ca, cb) = (self.centre(a, k), self.centre(b, k));
                 let (va, vb) = (ca.variable.ok_or_else(what)?, cb.variable.ok_or_else(what)?);
                 if normal == k {
@@ -671,7 +800,6 @@ impl<'a> Geometry<'a> {
             "the returned routes break routing rules".to_owned()
         })?;
 
-        // Points that shared a coordinate still do.
         let out = Geometry::new(
             self.problem,
             plan,
@@ -679,14 +807,7 @@ impl<'a> Geometry<'a> {
             routes,
             &super::footprints(self.problem, plan, &report.placement)?,
         )?;
-        for (p, point) in self.points.iter().enumerate() {
-            for k in 0..2 {
-                let root = point.class[k];
-                require(out.points[p].input[k] == out.points[root].input[k], || {
-                    format!("{} has left {}", self.names[p], self.names[root])
-                })?;
-            }
-        }
+        self.keeps(&out)?;
 
         let total = |route: &Route, layer: &str| {
             route

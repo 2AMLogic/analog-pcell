@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use crate::check::check;
 use crate::compact::{
-    Case, CaseSplit, Certificate, Proves, Report, RouteCompaction, Sense, Side, Term, TermKind,
-    Variable,
+    Case, CaseSplit, Certificate, Proves, RedrawReason, Report, RouteCompaction, Sense, Side, Term,
+    TermKind, Variable, MAX_COMPACT_ROUTE_SHAPES,
 };
 use crate::model::{
     Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, MAX_COORDINATE,
@@ -539,9 +539,27 @@ pub fn verify_compaction_routes(
     routes: &Routes,
     report: &Report,
 ) -> Result<(), String> {
+    let shapes: usize = routes
+        .nets
+        .iter()
+        .map(|r| r.segments.len() + r.vias.len())
+        .sum();
+    require(shapes <= MAX_COMPACT_ROUTE_SHAPES, || {
+        format!("compact takes {MAX_COMPACT_ROUTE_SHAPES} segments and vias")
+    })?;
     match &report.routes {
         None => Err("the report says nothing of the routes".to_owned()),
-        Some(RouteCompaction::Redraw { .. }) => verify(problem, plan, input, None, report),
+        Some(RouteCompaction::Redraw { reason }) => {
+            let boxes = footprints(problem, plan, input)?;
+            let wires = Geometry::new(problem, plan, input, routes, &boxes)?;
+            // A failed route check cannot be rebuilt without solving, but it
+            // is only reached by routes with no corner contact.
+            require(
+                wires.corner_contact() == (*reason == RedrawReason::CornerContact),
+                || "the reason to redraw does not follow from the routes".to_owned(),
+            )?;
+            verify(problem, plan, input, None, report)
+        }
         Some(RouteCompaction::Compacted { .. }) => {
             verify(problem, plan, input, Some(routes), report)
         }
@@ -580,6 +598,8 @@ fn verify(
             )?);
         }
     }
+    // The input's and the output's extents, per axis.
+    let mut extents = [[(0, 0); 2]; 2];
     for (axis, stated) in [&report.width, &report.height].into_iter().enumerate() {
         let view = View {
             problem,
@@ -602,6 +622,7 @@ fn verify(
         if let Some(w) = drawn.as_ref().and_then(|w| w.hull(axis)) {
             (low, high) = (low.min(w.0), high.max(w.1));
         }
+        (extents[0][axis], extents[1][axis]) = (view.hull(), (low, high));
         require(high - low == stated.extent, || {
             format!(
                 "the placement's extent is {}, not {}",
@@ -611,5 +632,33 @@ fn verify(
         })?;
         certificate(&view, stated)?;
     }
-    Ok(())
+    boxes_and_area(report, extents)
+}
+
+/// Checks the stated boxes against the extents of the input and the output,
+/// and the stated reduction against those boxes.
+fn boxes_and_area(report: &Report, extents: [[(i64, i64); 2]; 2]) -> Outcome<()> {
+    let [before, after] = extents.map(|[x, y]| Rect {
+        x0: x.0,
+        y0: y.0,
+        x1: x.1,
+        y1: y.1,
+    });
+    require(
+        report.bbox_before == before && report.bbox_after == after,
+        || format!("the boxes are {before:?} and {after:?}, not as stated"),
+    )?;
+    let area = |r: Rect| i128::from(r.x1 - r.x0) * i128::from(r.y1 - r.y0);
+    let (before, after) = (area(before), area(after));
+    let (saved, whole) = if before == 0 {
+        (0, 1)
+    } else {
+        (before - after, before)
+    };
+    let stated = report.area_reduction_fraction;
+    require(
+        stated.denominator > 0
+            && stated.numerator.checked_mul(whole) == saved.checked_mul(stated.denominator),
+        || "the stated area reduction is wrong".to_owned(),
+    )
 }

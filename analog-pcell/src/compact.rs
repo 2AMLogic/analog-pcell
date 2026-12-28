@@ -1079,10 +1079,7 @@ pub fn compact_routes(
     routes: &Routes,
 ) -> Result<Report, CompactError> {
     judge(problem, plan, placement)?;
-    let judged = check_routes(problem, plan, placement, routes)?;
-    if !judged.satisfied {
-        return Err(CompactError::RouteViolations(Box::new(judged)));
-    }
+    // Counted first: the route check expands every via row.
     let shapes: usize = routes
         .nets
         .iter()
@@ -1094,6 +1091,10 @@ pub fn compact_routes(
             "nets",
             format!("compact takes {MAX_COMPACT_ROUTE_SHAPES} segments and vias"),
         )));
+    }
+    let judged = check_routes(problem, plan, placement, routes)?;
+    if !judged.satisfied {
+        return Err(CompactError::RouteViolations(Box::new(judged)));
     }
     run(problem, plan, placement, Some(routes))
 }

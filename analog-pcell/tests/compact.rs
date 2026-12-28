@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use analog_pcell::Fraction;
 use analog_pcell::{
     check, check_routes, compact, compact_routes, route, verify_compaction,
     verify_compaction_routes, CompactError, CompactReport, LayoutPlan, Placement, Problem, Proves,
-    RedrawReason, RouteCompaction, RouteOutcome, Routes, TermKind,
+    RedrawReason, RouteCompaction, RouteOutcome, Routes, Sense, Term, TermKind,
 };
 use serde_json::{json, Value as Json};
 
@@ -915,4 +916,200 @@ fn the_routed_report_matches_the_committed_file() {
     assert_eq!(output.status.code(), Some(0));
     let expected = std::fs::read_to_string(directory("channel").join("report.json")).unwrap();
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}
+
+/// Blocks `a` and `b`, 6 apart in height, each with two pins that one wire of
+/// its own net touches from below their centres. The two wires mirror.
+fn mirrored_wires() -> (Case, Json) {
+    let block = |id: &str, y: i64| {
+        json!({
+            "id": id,
+            "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10},
+            "pins": [
+                {"name": "q", "x": 2, "y": y, "layer": "m2"},
+                {"name": "r", "x": 8, "y": y, "layer": "m2"}
+            ],
+            "obstructs": []
+        })
+    };
+    let (mut case, _) = channel();
+    let mut routing = case.problem["routing"].clone();
+    routing["layers"][1]["width"] = json!(4);
+    routing["pairs"] = json!([{"a": "p", "b": "n", "axis": "v"}]);
+    let net = |name: &str, id: &str| json!({"name": name, "pins": [{"block": id, "pin": "q"}, {"block": id, "pin": "r"}]});
+    case.problem = json!({
+        "schema": "analog-pcell.problem/1",
+        "dbu_nm": 1,
+        "layout_plan": "plan.json",
+        "blocks": [block("a", 8), block("b", 2), {
+            "id": "t", "bbox": {"x0": 0, "y0": 0, "x1": 6, "y1": 4},
+            "pins": [], "obstructs": []
+        }],
+        "min_spacing": 2,
+        "symmetry_axes": [{"id": "v", "axis": "vertical", "self_symmetric": ["t"]}],
+        "nets": [net("p", "a"), net("n", "b")],
+        "routing": routing
+    });
+    case.plan = json!({"device_groups": [{"id": "a"}, {"id": "b"}, {"id": "t"}]});
+    case.placement = json!({
+        "schema": "analog-pcell.placement/1",
+        "dbu_nm": 1,
+        "blocks": [
+            {"id": "a", "x": 0, "y": 0},
+            {"id": "b", "x": 20, "y": 6},
+            {"id": "t", "x": 12, "y": 0}
+        ],
+        "axes": [{"id": "v", "twice_position": 30}]
+    });
+    let wire = |name: &str, x0: i64| {
+        json!({"name": name, "vias": [], "segments":
+            [{"layer": "m2", "x0": x0, "y0": 6, "x1": x0 + 6, "y1": 6}]})
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1",
+        "dbu_nm": 1,
+        "nets": [wire("p", 2), wire("n", 22)]
+    });
+    (case, routes)
+}
+
+#[test]
+fn a_mirror_term_cannot_tie_pins_that_happen_to_mirror() {
+    let (case, routes) = mirrored_wires();
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(report.height.extent, 10);
+
+    // A legal 16-unit result, "proved" by holding the two pins level.
+    let mut forged = report.clone();
+    forged.placement.blocks[1].y = forged.placement.blocks[0].y + 6;
+    forged.bbox_after.y1 = forged.bbox_after.y0 + 16;
+    let area = |r: analog_pcell::Rect| (r.x1 - r.x0) * (r.y1 - r.y0);
+    let (before, after) = (area(forged.bbox_before), area(forged.bbox_after));
+    forged.area_reduction_fraction.numerator = i128::from(before - after);
+    forged.area_reduction_fraction.denominator = i128::from(before);
+    let term = |kind, blocks: &[&str], minimum| Term {
+        kind,
+        constraint: None,
+        blocks: blocks.iter().map(|&b| b.to_owned()).collect(),
+        shapes: Vec::new(),
+        sense: None,
+        side: None,
+        gap: None,
+        minimum,
+        coefficient: Fraction {
+            numerator: 1,
+            denominator: 1,
+        },
+    };
+    let mut level = term(TermKind::RouteMirror, &[], 6);
+    level.constraint = Some("v".to_owned());
+    level.shapes = vec!["pins[0][0]".to_owned(), "pins[1][1]".to_owned()];
+    level.sense = Some(Sense::AtLeast);
+    forged.height.extent = 16;
+    forged.height.case_count = 1;
+    forged.height.cases.truncate(1);
+    let proof = &mut forged.height.cases[0];
+    proof.splits.clear();
+    proof.proves = Proves::Extent;
+    proof.bound.numerator = 16;
+    proof.bound.denominator = 1;
+    proof.term_count = 3;
+    proof.terms = vec![
+        term(TermKind::BlockLow, &["a"], 0),
+        level,
+        term(TermKind::BlockHigh, &["b"], 10),
+    ];
+    let error = case.verify_routes(&routes, &forged).unwrap_err();
+    assert!(error.contains("does not follow"), "{error}");
+}
+
+#[test]
+fn the_verifier_rejects_a_wire_that_lost_its_contact_or_changed_sides() {
+    // A stub touching a wire along its width, then moved away from it.
+    let (case, mut routes) = channel();
+    routes["nets"][0]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"layer": "m2", "x0": 6, "y0": 53, "x1": 12, "y1": 53}));
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    let stub = &mut out.nets[0].segments[2];
+    (stub.x0, stub.x1, stub.y0, stub.y1) = (1, 2, 6, 6);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("contact"), "{error}");
+
+    // Wires under a keep-out, moved over it while they still touch their pins.
+    let (mut case, routes) = mirrored_wires();
+    case.problem["blocks"].as_array_mut().unwrap().truncate(1);
+    case.problem["blocks"][0]["pins"][0]["y"] = json!(10);
+    case.problem["blocks"][0]["pins"][1]["y"] = json!(10);
+    case.problem["symmetry_axes"] = json!([]);
+    case.problem["routing"]["pairs"] = json!([]);
+    case.problem["nets"].as_array_mut().unwrap().pop();
+    case.problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 4, "y0": 10, "x1": 6, "y1": 11}}]);
+    case.plan = json!({"device_groups": [{"id": "a"}]});
+    case.placement["blocks"].as_array_mut().unwrap().truncate(1);
+    case.placement["axes"] = json!([]);
+    let mut routes = routes;
+    routes["nets"].as_array_mut().unwrap().pop();
+    routes["nets"][0]["segments"][0]["y0"] = json!(8);
+    routes["nets"][0]["segments"][0]["y1"] = json!(8);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    (out.nets[0].segments[0].y0, out.nets[0].segments[0].y1) = (13, 13);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("changed sides"), "{error}");
+}
+
+#[test]
+fn a_redraw_report_is_checked_against_the_input_routes() {
+    let (case, mut routes) = channel();
+    let mut report = case.solved();
+    report.routes = Some(RouteCompaction::Redraw {
+        reason: RedrawReason::CornerContact,
+    });
+    // These routes have no corner contact.
+    assert!(case.verify_routes(&routes, &report).is_err());
+
+    report.routes = Some(RouteCompaction::Redraw {
+        reason: RedrawReason::CheckFailed,
+    });
+    case.verify_routes(&routes, &report).unwrap();
+    routes["nets"][2]["name"] = json!("absent");
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn the_verifier_rejects_wrong_boxes_and_reduction() {
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    let mut shifted = report.clone();
+    shifted.bbox_before.x1 += 10;
+    shifted.bbox_after.x1 += 10;
+    assert!(case.verify_routes(&routes, &shifted).is_err());
+    let mut reduced = report.clone();
+    reduced.area_reduction_fraction.numerator += 1;
+    assert!(case.verify_routes(&routes, &reduced).is_err());
+    let mut blocks = case.solved();
+    blocks.bbox_before.y1 += 1;
+    assert!(case.verify(&blocks).is_err());
+}
+
+#[test]
+fn too_many_route_shapes_are_refused_before_the_route_check() {
+    let (case, mut routes) = channel();
+    // Far past the limit, and each one a defect the route check would report.
+    routes["nets"][0]["vias"] = json!(vec![json!({"x": 90, "y": 90}); 300]);
+    assert!(matches!(
+        case.compact_routes(&routes),
+        Err(CompactError::Input(_))
+    ));
 }
