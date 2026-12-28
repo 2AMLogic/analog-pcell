@@ -1,0 +1,50 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "a",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 10,
+        "y1": 10
+      }
+    },
+    {
+      "id": "b",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 10,
+        "y1": 10
+      }
+    },
+    {
+      "id": "s",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 11,
+        "y1": 10
+      }
+    }
+  ],
+  "min_spacing": 4,
+  "symmetry_axes": [
+    {
+      "id": "v",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "a",
+          "b": "b"
+        }
+      ],
+      "self_symmetric": [
+        "s"
+      ]
+    }
+  ]
+}

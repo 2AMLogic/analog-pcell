@@ -1,0 +1,526 @@
+//! Judges the certificate of a compaction report against the problem and the
+//! input placement. It shares no code with the compactor or its solver: every
+//! inequality is rebuilt here from the documents, and the combinations are
+//! summed in integers over a common denominator.
+
+use std::collections::BTreeMap;
+
+use crate::check::check;
+use crate::compact::{
+    Case, CaseSplit, Certificate, Proves, Report, Sense, Side, Term, TermKind, Variable,
+};
+use crate::model::{Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, MAX_COORDINATE};
+use crate::pattern::Fraction;
+use crate::validate::{resolve, Resolved};
+
+type Outcome<T> = Result<T, String>;
+
+fn require(holds: bool, what: impl Fn() -> String) -> Outcome<()> {
+    if holds {
+        Ok(())
+    } else {
+        Err(what())
+    }
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a as i128
+}
+
+fn overflow() -> String {
+    "a certificate number leaves 128 bits".to_owned()
+}
+
+/// The box a block covers.
+fn footprint(resolved: &Resolved<'_>, placement: &Placement, problem: &Problem, i: usize) -> Rect {
+    let at = placement
+        .blocks
+        .iter()
+        .find(|b| b.id == problem.blocks[i].id)
+        .expect("validated");
+    let local = *resolved.shapes[i].bbox;
+    let flip_x = matches!(
+        at.orientation,
+        Orientation::MirrorX | Orientation::Rotate180
+    );
+    let flip_y = matches!(
+        at.orientation,
+        Orientation::MirrorY | Orientation::Rotate180
+    );
+    let (x0, x1) = if flip_x {
+        (-local.x1, -local.x0)
+    } else {
+        (local.x0, local.x1)
+    };
+    let (y0, y1) = if flip_y {
+        (-local.y1, -local.y0)
+    } else {
+        (local.y0, local.y1)
+    };
+    Rect {
+        x0: x0 + at.x,
+        y0: y0 + at.y,
+        x1: x1 + at.x,
+        y1: y1 + at.y,
+    }
+}
+
+/// What one axis's inequalities are rebuilt from.
+struct View<'a> {
+    problem: &'a Problem,
+    resolved: Resolved<'a>,
+    /// Boxes of the input placement.
+    boxes: Vec<Rect>,
+    /// 0 for x, 1 for y.
+    axis: usize,
+}
+
+/// `sum(coefficient * variable) >= minimum`.
+struct Inequality {
+    coefficients: Vec<(Variable, i64)>,
+    minimum: i64,
+}
+
+impl View<'_> {
+    fn low(&self, r: Rect) -> i64 {
+        [r.x0, r.y0][self.axis]
+    }
+
+    fn size(&self, i: usize) -> i64 {
+        let r = self.boxes[i];
+        [r.x1 - r.x0, r.y1 - r.y0][self.axis]
+    }
+
+    fn block(&self, id: &str) -> Outcome<usize> {
+        self.resolved
+            .blocks
+            .get(id)
+            .copied()
+            .ok_or_else(|| format!("unknown block \"{id}\""))
+    }
+
+    fn spacing(&self, i: usize, j: usize) -> i64 {
+        let id = |i: usize| self.problem.blocks[i].id.as_str();
+        self.problem
+            .spacings
+            .iter()
+            .find(|s| (s.a == id(i) && s.b == id(j)) || (s.a == id(j) && s.b == id(i)))
+            .map_or(self.problem.min_spacing, |s| s.min)
+    }
+
+    /// Whether the documented rule holds `a` below `b` on this axis: of the
+    /// axes that separate two boxes, the one with more to spare, x on a tie.
+    fn held(&self, a: Rect, b: Rect, gap: i64) -> bool {
+        let dx = (b.x0 - a.x1).max(a.x0 - b.x1) - gap;
+        let dy = (b.y0 - a.y1).max(a.y0 - b.y1) - gap;
+        let axis = usize::from(dy > dx);
+        let above = [b.x0 - a.x1, b.y0 - a.y1][self.axis] - gap;
+        axis == self.axis && above >= 0
+    }
+
+    /// Whether nothing fixes positions in the plane, so `L` may be held.
+    fn free(&self) -> bool {
+        let lows = self.boxes.iter().map(|&r| self.low(r));
+        let low = lows.clone().min().unwrap_or(0);
+        let high = (0..self.boxes.len())
+            .map(|i| self.low(self.boxes[i]) + self.size(i))
+            .max()
+            .unwrap_or(0);
+        let range = |v: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&v);
+        self.problem.keep_outs.is_empty()
+            && self.problem.outline.is_none()
+            && range(low)
+            && range(high)
+            && (0..self.boxes.len()).all(|i| {
+                let offset = self.offset(i);
+                range(low - offset) && range(high - self.size(i) - offset)
+            })
+    }
+
+    /// A block's low edge less its origin.
+    fn offset(&self, i: usize) -> i64 {
+        let at = self.resolved.placed[i];
+        self.low(self.boxes[i]) - [at.x, at.y][self.axis]
+    }
+
+    /// The inequality a term stands for, or why there is none.
+    fn rebuild(&self, t: &Term) -> Outcome<Inequality> {
+        use TermKind as K;
+        let what = || format!("term {t:?} does not follow from the documents");
+        let names: Vec<&str> = t.blocks.iter().map(String::as_str).collect();
+        let at = |id: &str| Variable::Block(id.to_owned());
+        let named = t.constraint.as_deref();
+        let sense = |sum: Vec<(Variable, i64)>, value: i64| match t.sense {
+            Some(Sense::AtLeast) => Ok(Inequality {
+                coefficients: sum,
+                minimum: value,
+            }),
+            Some(Sense::AtMost) => Ok(Inequality {
+                coefficients: sum.into_iter().map(|(v, c)| (v, -c)).collect(),
+                minimum: -value,
+            }),
+            None => Err(what()),
+        };
+        let plain = |coefficients: Vec<(Variable, i64)>, minimum: i64| {
+            Ok(Inequality {
+                coefficients,
+                minimum,
+            })
+        };
+        match (t.kind, names.as_slice()) {
+            (K::BlockLow, [a]) => {
+                self.block(a)?;
+                plain(vec![(at(a), 1), (Variable::Low, -1)], 0)
+            }
+            (K::BlockHigh, [a]) => {
+                let i = self.block(a)?;
+                plain(vec![(Variable::High, 1), (at(a), -1)], self.size(i))
+            }
+            (K::Clearance, [a, b]) => {
+                let (i, j) = (self.block(a)?, self.block(b)?);
+                let gap = self.spacing(i, j);
+                require(
+                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j], gap),
+                    what,
+                )?;
+                plain(vec![(at(b), 1), (at(a), -1)], self.size(i) + gap)
+            }
+            (K::KeepOut, [a]) => {
+                let i = self.block(a)?;
+                let keep_out = self
+                    .problem
+                    .keep_outs
+                    .iter()
+                    .find(|k| Some(k.id.as_str()) == named)
+                    .ok_or_else(what)?;
+                let (block, rect) = (self.boxes[i], keep_out.rect);
+                match t.side.ok_or_else(what)? {
+                    Side::High => {
+                        require(self.held(block, rect, 0), what)?;
+                        plain(vec![(at(a), -1)], self.size(i) - self.low(rect))
+                    }
+                    Side::Low => {
+                        require(self.held(rect, block, 0), what)?;
+                        let high = [rect.x1, rect.y1][self.axis];
+                        plain(vec![(at(a), 1)], high)
+                    }
+                }
+            }
+            (K::Outline, [a]) => {
+                let i = self.block(a)?;
+                let o = self.problem.outline.ok_or_else(what)?;
+                match t.side.ok_or_else(what)? {
+                    Side::Low => plain(vec![(at(a), 1)], self.low(o)),
+                    Side::High => {
+                        let high = [o.x1, o.y1][self.axis];
+                        plain(vec![(at(a), -1)], self.size(i) - high)
+                    }
+                }
+            }
+            (K::CoordinateRange, [a]) => {
+                let offset = self.offset(self.block(a)?);
+                match t.side.ok_or_else(what)? {
+                    Side::Low => plain(vec![(at(a), 1)], offset - MAX_COORDINATE),
+                    Side::High => plain(vec![(at(a), -1)], -(offset + MAX_COORDINATE)),
+                }
+            }
+            (K::CoordinateRange, []) => {
+                let id = self.across(named.ok_or_else(what)?)?.id.clone();
+                let sign = match t.side.ok_or_else(what)? {
+                    Side::Low => 1,
+                    Side::High => -1,
+                };
+                plain(vec![(Variable::Axis(id), sign)], -2 * MAX_COORDINATE)
+            }
+            (K::SymmetryPair, [a, b]) => {
+                let (i, j) = (self.block(a)?, self.block(b)?);
+                let axis = self
+                    .problem
+                    .symmetry_axes
+                    .iter()
+                    .find(|x| Some(x.id.as_str()) == named)
+                    .ok_or_else(what)?;
+                require(axis.pairs.iter().any(|p| p.a == *a && p.b == *b), what)?;
+                require(self.size(i) == self.size(j), what)?;
+                if usize::from(axis.axis == Axis::Horizontal) == self.axis {
+                    let position = Variable::Axis(axis.id.clone());
+                    sense(vec![(at(a), 1), (at(b), 1), (position, -1)], -self.size(i))
+                } else {
+                    sense(vec![(at(b), 1), (at(a), -1)], 0)
+                }
+            }
+            (K::SymmetrySelf, [a]) => {
+                let i = self.block(a)?;
+                let axis = self.across(named.ok_or_else(what)?)?;
+                require(axis.self_symmetric.iter().any(|b| b == a), what)?;
+                let position = Variable::Axis(axis.id.clone());
+                sense(vec![(at(a), 2), (position, -1)], -self.size(i))
+            }
+            (K::Alignment, [a, b]) => {
+                let (i, j) = (self.block(a)?, self.block(b)?);
+                let alignment = self
+                    .problem
+                    .alignments
+                    .iter()
+                    .find(|x| Some(x.id.as_str()) == named)
+                    .ok_or_else(what)?;
+                require(
+                    alignment.blocks.first().is_some_and(|r| r == a)
+                        && alignment.blocks.iter().skip(1).any(|o| o == b),
+                    what,
+                )?;
+                let (axis, halves) = match alignment.edge {
+                    Edge::Left => (0, 0),
+                    Edge::Right => (0, 2),
+                    Edge::CenterX => (0, 1),
+                    Edge::Bottom => (1, 0),
+                    Edge::Top => (1, 2),
+                    Edge::CenterY => (1, 1),
+                };
+                require(axis == self.axis, what)?;
+                let twice = halves * (self.size(i) - self.size(j));
+                require(twice % 2 == 0, what)?;
+                sense(vec![(at(b), 1), (at(a), -1)], twice / 2)
+            }
+            (K::Proximity, [a, b]) => {
+                let (i, j) = (self.block(a)?, self.block(b)?);
+                let group = self
+                    .problem
+                    .proximity_groups
+                    .iter()
+                    .find(|x| Some(x.id.as_str()) == named)
+                    .ok_or_else(what)?;
+                require(
+                    i != j
+                        && group.blocks.iter().any(|x| x == a)
+                        && group.blocks.iter().any(|x| x == b),
+                    what,
+                )?;
+                plain(
+                    vec![(at(a), 1), (at(b), -1)],
+                    -(self.size(i) + group.max_gap),
+                )
+            }
+            (K::Anchor, []) => {
+                require(self.free(), what)?;
+                let low = self.boxes.iter().map(|&r| self.low(r)).min().unwrap_or(0);
+                sense(vec![(Variable::Low, 1)], low)
+            }
+            _ => Err(what()),
+        }
+    }
+
+    /// The symmetry axis `id`, which must lie across this view's axis.
+    fn across(&self, id: &str) -> Outcome<&crate::model::SymmetryAxis> {
+        self.problem
+            .symmetry_axes
+            .iter()
+            .find(|a| a.id == id && usize::from(a.axis == Axis::Horizontal) == self.axis)
+            .ok_or_else(|| format!("no symmetry axis \"{id}\" across this axis"))
+    }
+
+    /// Sums one case and checks that it shows what it says.
+    fn case(&self, case: &Case, extent: i64) -> Outcome<()> {
+        require(case.term_count == case.terms.len() as u64, || {
+            "a case does not list all of its terms".to_owned()
+        })?;
+        let mut parts: Vec<(Fraction, Inequality)> = Vec::new();
+        for t in &case.terms {
+            let inequality = self.rebuild(t)?;
+            require(inequality.minimum == t.minimum, || {
+                format!("term {t:?} should have minimum {}", inequality.minimum)
+            })?;
+            require(t.coefficient.numerator > 0, || {
+                "a term's coefficient must be positive".to_owned()
+            })?;
+            parts.push((t.coefficient, inequality));
+        }
+        for split in &case.splits {
+            let sign = match split.sense {
+                Sense::AtLeast => 1,
+                Sense::AtMost => -1,
+            };
+            require(split.coefficient.numerator >= 0, || {
+                "a split's coefficient must not be negative".to_owned()
+            })?;
+            // Every case split is on an integer: `p - L` or `t - 2L`.
+            let weight = match split.variable {
+                Variable::Block(_) => 1,
+                Variable::Axis(_) => 2,
+                Variable::Low | Variable::High => {
+                    return Err("a case splits on a block or an axis".to_owned())
+                }
+            };
+            parts.push((
+                split.coefficient,
+                Inequality {
+                    coefficients: vec![
+                        (split.variable.clone(), sign),
+                        (Variable::Low, -sign * weight),
+                    ],
+                    minimum: sign * split.value,
+                },
+            ));
+        }
+
+        let mut scale = 1i128;
+        for (c, _) in &parts {
+            require(c.denominator > 0, || {
+                "a denominator must be positive".to_owned()
+            })?;
+            scale = (scale / gcd(scale, c.denominator))
+                .checked_mul(c.denominator)
+                .ok_or_else(overflow)?;
+        }
+        let mut left: BTreeMap<String, (Variable, i128)> = BTreeMap::new();
+        let mut right = 0i128;
+        for (c, inequality) in &parts {
+            let weight = c
+                .numerator
+                .checked_mul(scale / c.denominator)
+                .ok_or_else(overflow)?;
+            for (variable, k) in &inequality.coefficients {
+                let amount = weight.checked_mul((*k).into()).ok_or_else(overflow)?;
+                let entry = left
+                    .entry(format!("{variable:?}"))
+                    .or_insert((variable.clone(), 0));
+                entry.1 = entry.1.checked_add(amount).ok_or_else(overflow)?;
+            }
+            right = weight
+                .checked_mul(inequality.minimum.into())
+                .and_then(|v| right.checked_add(v))
+                .ok_or_else(overflow)?;
+        }
+        left.retain(|_, (_, k)| *k != 0);
+        require(
+            case.bound.denominator > 0
+                && case.bound.numerator.checked_mul(scale)
+                    == right.checked_mul(case.bound.denominator),
+            || format!("the terms sum to {right}/{scale}, not the stated bound"),
+        )?;
+        match case.proves {
+            Proves::Empty => require(left.is_empty() && right > 0, || {
+                "an empty case must combine to 0 >= a positive number".to_owned()
+            }),
+            Proves::Extent => {
+                let width: Vec<(&Variable, i128)> = left.values().map(|(v, k)| (v, *k)).collect();
+                require(
+                    width.len() == 2
+                        && width.contains(&(&Variable::High, scale))
+                        && width.contains(&(&Variable::Low, -scale)),
+                    || format!("the terms do not combine to R - L: {left:?}"),
+                )?;
+                // Integer positions make R - L an integer, so it rounds up.
+                require(right > i128::from(extent - 1) * scale, || {
+                    format!("the terms bound the extent below {extent}")
+                })
+            }
+        }
+    }
+}
+
+/// Whether the splits from `depth` on cover every integer value: the cases
+/// that share a path divide on one variable into `<= v` and `>= v + 1`.
+fn covers(cases: &[&[CaseSplit]], depth: usize) -> bool {
+    if cases.len() == 1 && cases[0].len() == depth {
+        return true;
+    }
+    let Some(first) = cases.first().and_then(|c| c.get(depth)) else {
+        return false;
+    };
+    let value = match first.sense {
+        Sense::AtMost => first.value,
+        Sense::AtLeast => first.value - 1,
+    };
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    for &case in cases {
+        let Some(split) = case.get(depth) else {
+            return false;
+        };
+        if split.variable != first.variable {
+            return false;
+        }
+        match split.sense {
+            Sense::AtMost if split.value == value => low.push(case),
+            Sense::AtLeast if split.value == value + 1 => high.push(case),
+            _ => return false,
+        }
+    }
+    covers(&low, depth + 1) && covers(&high, depth + 1)
+}
+
+fn certificate(view: &View<'_>, certificate: &Certificate) -> Outcome<()> {
+    require(
+        !certificate.truncated && certificate.case_count == certificate.cases.len() as u64,
+        || "the certificate is truncated, so it proves nothing".to_owned(),
+    )?;
+    let paths: Vec<&[CaseSplit]> = certificate
+        .cases
+        .iter()
+        .map(|c| c.splits.as_slice())
+        .collect();
+    require(covers(&paths, 0), || {
+        "the cases do not cover every placement".to_owned()
+    })?;
+    for case in &certificate.cases {
+        view.case(case, certificate.extent)?;
+    }
+    Ok(())
+}
+
+/// Checks a compaction report against its inputs: the placement satisfies
+/// [`check`], is as wide and tall as the report says, and each certificate
+/// proves that no placement of the input's topology is narrower or shorter.
+///
+/// Returns what is wrong. A truncated certificate is not accepted.
+pub fn verify_compaction(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    input: &Placement,
+    report: &Report,
+) -> Result<(), String> {
+    for (name, placement) in [("input", input), ("output", &report.placement)] {
+        let judged = check(problem, plan, placement).map_err(|e| e.to_string())?;
+        require(judged.satisfied, || {
+            format!("the {name} placement breaks constraints")
+        })?;
+    }
+    for (axis, stated) in [&report.width, &report.height].into_iter().enumerate() {
+        let resolved = resolve(problem, plan, input).map_err(|e| e.to_string())?;
+        let boxes = (0..problem.blocks.len())
+            .map(|i| footprint(&resolved, input, problem, i))
+            .collect();
+        let view = View {
+            problem,
+            resolved,
+            boxes,
+            axis,
+        };
+        let out = resolve(problem, plan, &report.placement).map_err(|e| e.to_string())?;
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for i in 0..problem.blocks.len() {
+            let r = footprint(&out, &report.placement, problem, i);
+            low = low.min(view.low(r));
+            high = high.max([r.x1, r.y1][axis]);
+        }
+        if problem.blocks.is_empty() {
+            require(stated.extent == 0, || {
+                "no block has a nonzero extent".to_owned()
+            })?;
+            continue;
+        }
+        require(high - low == stated.extent, || {
+            format!(
+                "the placement's extent is {}, not {}",
+                high - low,
+                stated.extent
+            )
+        })?;
+        certificate(&view, stated)?;
+    }
+    Ok(())
+}

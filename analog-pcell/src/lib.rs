@@ -91,6 +91,7 @@
 
 mod check;
 mod compact;
+mod compact_verify;
 mod emit;
 mod error;
 mod geometry;
@@ -110,6 +111,7 @@ pub use compact::{
     Side, Slack, Term, TermKind, Variable, COMPACT_SCHEMA, MAX_CASES, MAX_COMPACT_BLOCKS,
     MAX_COMPACT_NETS, MAX_COMPACT_PINS, MAX_SLACK_ENTRIES, MAX_TERMS,
 };
+pub use compact_verify::verify_compaction;
 pub use emit::{
     emit, ComposeLayer, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection,
     EmitError, ExplicitPlacement, Label, Leg, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions,

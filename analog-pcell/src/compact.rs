@@ -28,7 +28,7 @@ use crate::model::{
 };
 use crate::pattern::Fraction;
 use crate::validate::{resolve, Resolved};
-use ilp::{Fail, Leaf, Rat, Row};
+use ilp::{Fail, Frame, Leaf, Rat, Row};
 
 /// Schema identifier of the report.
 pub const COMPACT_SCHEMA: &str = "analog-pcell.compact/1";
@@ -120,13 +120,14 @@ pub struct Term {
     pub coefficient: Fraction,
 }
 
-/// What a case split bounds.
+/// A variable of a term or of a case split. A split bounds a block's
+/// `p - L` or an axis's `t - 2L`, which translation does not change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum Variable {
-    /// A block's low edge.
+    /// A block's low edge, `p`.
     Block(String),
-    /// A symmetry axis's doubled position.
+    /// A symmetry axis's doubled position, `t`.
     Axis(String),
     /// `L`.
     Low,
@@ -134,7 +135,8 @@ pub enum Variable {
     High,
 }
 
-/// One branch of the proof: the variable is at most, or at least, `value`.
+/// One branch of the proof: `p - L` of a block, or `t - 2L` of an axis, is at
+/// most, or at least, `value`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CaseSplit {
     /// What is bounded.
@@ -643,6 +645,20 @@ impl Model<'_> {
 
     fn solve(&self, k: usize) -> Result<Solved, CompactError> {
         let n = self.boxes.len();
+        if n == 0 {
+            // No box, and so nothing to prove: an axis or net needs a block.
+            return Ok(Solved {
+                low: Vec::new(),
+                axes: Vec::new(),
+                slack: Vec::new(),
+                certificate: Certificate {
+                    extent: 0,
+                    case_count: 0,
+                    truncated: false,
+                    cases: Vec::new(),
+                },
+            });
+        }
         let across: Vec<usize> = self.across(k).collect();
         let first = across.len();
         let (l, r) = (first + n, first + n + 1);
@@ -667,7 +683,14 @@ impl Model<'_> {
         let mut cost = vec![0i64; count];
         cost[r] = 1;
         cost[l] = -1;
-        let width = ilp::minimize(&s.rows, &cost, &x)?;
+        let mut frame = Frame {
+            origin: l,
+            weight: vec![1; count],
+            ceil: Some(moved),
+        };
+        frame.weight[..first].fill(2);
+        frame.weight[moved] = 0;
+        let width = ilp::minimize(&s.rows, &cost, &x, &frame)?;
         let extent = width.value;
         let certificate = certificate(&s, extent, &width.leaves)?;
         x = width.x;
@@ -691,7 +714,7 @@ impl Model<'_> {
                 }
                 (x[high], x[low]) = ends;
             }
-            let shortest = ilp::minimize(&s.rows, &cost, &x)?;
+            let shortest = ilp::minimize(&s.rows, &cost, &x, &frame)?;
             x = shortest.x;
             let bound: Vec<_> = (r + 1..moved).map(|v| (v, -cost[v])).collect();
             s.row(&bound, -shortest.value);
@@ -703,7 +726,12 @@ impl Model<'_> {
             s.row(&[(moved, 1), (l, 1)], input_low);
             let mut cost = vec![0i64; count];
             cost[moved] = 1;
-            x = ilp::minimize(&s.rows, &cost, &x)?.x;
+            x = ilp::minimize(&s.rows, &cost, &x, &frame)?.x;
+            // Two positions may be equally near: take the lower.
+            s.row(&[(moved, -1)], -x[moved]);
+            let mut cost = vec![0i64; count];
+            cost[l] = 1;
+            x = ilp::minimize(&s.rows, &cost, &x, &frame)?.x;
         }
         let anchor = x[l];
         s.fix(l, anchor);
@@ -719,9 +747,9 @@ impl Model<'_> {
         for i in 0..n {
             let mut cost = vec![0i64; count];
             cost[first + i] = 1;
-            let low = ilp::minimize(&free, &cost, &x)?.value;
+            let low = ilp::minimize(&free, &cost, &x, &frame)?.value;
             cost[first + i] = -1;
-            let high = -ilp::minimize(&free, &cost, &x)?.value;
+            let high = -ilp::minimize(&free, &cost, &x, &frame)?.value;
             slack.push(high - low);
             least.push(low);
         }
@@ -730,7 +758,7 @@ impl Model<'_> {
             if x[first + i] != floor {
                 let mut cost = vec![0i64; count];
                 cost[first + i] = 1;
-                x = ilp::minimize(&s.rows, &cost, &x)?.x;
+                x = ilp::minimize(&s.rows, &cost, &x, &frame)?.x;
             }
             let value = x[first + i];
             s.fix(first + i, value);
@@ -805,7 +833,8 @@ fn certificate(s: &System, extent: i64, leaves: &[Leaf]) -> Result<Certificate, 
                     taken[at] = y;
                     let split = leaf.splits[at];
                     let sign = if split.at_most { -1 } else { 1 };
-                    (sign * split.value, vec![(split.variable, sign)])
+                    let low = (split.origin, -sign * split.weight);
+                    (sign * split.value, vec![(split.variable, sign), low])
                 }
             };
             bound = bound.add(y.mul(Rat::int(rhs.into()))?)?;

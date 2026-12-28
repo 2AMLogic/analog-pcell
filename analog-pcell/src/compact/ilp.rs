@@ -7,6 +7,10 @@
 //! its combination of the rows has `c` on the left and the bound on the right.
 //! Integrality is reached by depth-first branch and bound, started from a
 //! known integer point.
+//!
+//! Positions that may slide together make branching on their values drift
+//! without end. A [`Frame`] names the variable they are measured from, and
+//! the branches are on those differences, which the constraints bound.
 
 use std::cmp::Ordering;
 
@@ -301,19 +305,82 @@ fn relax(n: usize, rows: &[&Row], cost: &[i64]) -> Result<Relaxation> {
     Ok(Relaxation::Optimal { value, v, y })
 }
 
-/// A branch: `v[variable] <= value` or `v[variable] >= value`.
+/// Which variables move together. Adding `weight[i] * f` to every `v[i]` must
+/// leave each row either unchanged or a bound on one variable with an
+/// integer right side, apart from rows that hold where `ceil` is rounded up.
+pub(super) struct Frame {
+    /// The variable of weight 1 the others are measured from.
+    pub origin: usize,
+    pub weight: Vec<i64>,
+    /// A variable at least the distance of `origin` from an integer: it is
+    /// rounded up, never branched on.
+    pub ceil: Option<usize>,
+}
+
+impl Frame {
+    /// The frame in which nothing moves.
+    #[cfg(test)]
+    fn fixed(n: usize) -> Frame {
+        Frame {
+            origin: 0,
+            weight: vec![0; n],
+            ceil: None,
+        }
+    }
+
+    /// `v[i] - weight[i] * v[origin]`.
+    fn relative(&self, v: &[Rat], i: usize) -> Result<Rat> {
+        match self.weight[i] {
+            0 => Ok(v[i]),
+            w => v[i].add(v[self.origin].mul(Rat::int(w.into()))?.neg()),
+        }
+    }
+
+    /// The integer points reached by sliding `v`, whose differences are all
+    /// integers, down or up to the next integer origin.
+    fn slide(&self, v: &[Rat]) -> Result<Vec<Vec<i64>>> {
+        let origin = v[self.origin];
+        [origin.floor(), origin.ceil()]
+            .into_iter()
+            .map(|to| {
+                (0..v.len())
+                    .map(|i| {
+                        let value = if Some(i) == self.ceil {
+                            v[i].ceil()
+                        } else if self.weight[i] == 0 {
+                            v[i].n
+                        } else {
+                            self.relative(v, i)?.n + i128::from(self.weight[i]) * to
+                        };
+                        i64::try_from(value).map_err(|_| Fail::Overflow)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// A branch: `v[variable] - weight * v[origin]` is at most, or at least,
+/// `value`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Split {
     pub variable: usize,
     pub at_most: bool,
     pub value: i64,
+    /// The variable's weight, and the origin it multiplies.
+    pub weight: i64,
+    pub origin: usize,
 }
 
 impl Split {
     fn row(self) -> Row {
         let sign = if self.at_most { -1 } else { 1 };
+        let mut coeffs = vec![(self.variable, sign)];
+        if self.weight != 0 {
+            coeffs.push((self.origin, -sign * self.weight));
+        }
         Row {
-            coeffs: vec![(self.variable, sign)],
+            coeffs,
             rhs: sign * self.value,
         }
     }
@@ -345,9 +412,26 @@ fn dot(cost: &[i64], x: &[i64]) -> Result<i64> {
     i64::try_from(sum).map_err(|_| Fail::Overflow)
 }
 
+fn satisfies(rows: &[&Row], x: &[i64]) -> bool {
+    rows.iter().all(|r| {
+        let left: i128 = r
+            .coeffs
+            .iter()
+            .map(|&(i, c)| i128::from(c) * i128::from(x[i]))
+            .sum();
+        left >= i128::from(r.rhs)
+    })
+}
+
 /// Minimises `cost` over the integer points of `rows`, one of which is
-/// `start`. The first fractional variable in index order is branched on.
-pub(super) fn minimize(rows: &[Row], cost: &[i64], start: &[i64]) -> Result<Minimum> {
+/// `start`. The first variable in index order whose difference from the
+/// frame's origin is fractional is branched on.
+pub(super) fn minimize(
+    rows: &[Row],
+    cost: &[i64],
+    start: &[i64],
+    frame: &Frame,
+) -> Result<Minimum> {
     let n = start.len();
     let mut x = start.to_vec();
     let mut best = dot(cost, start)?;
@@ -366,7 +450,14 @@ pub(super) fn minimize(rows: &[Row], cost: &[i64], start: &[i64]) -> Result<Mini
             Relaxation::Infeasible { y } => leaves.push(Leaf { splits, y }),
             Relaxation::Optimal { value, v, y } => {
                 let bound = value.ceil();
-                let fraction = v.iter().position(|r| r.d != 1);
+                let mut fraction = None;
+                for i in (0..n).filter(|&i| Some(i) != frame.ceil) {
+                    let relative = frame.relative(&v, i)?;
+                    if relative.d != 1 {
+                        fraction = Some((i, relative));
+                        break;
+                    }
+                }
                 if splits.is_empty() {
                     root = Some((
                         bound,
@@ -378,14 +469,16 @@ pub(super) fn minimize(rows: &[Row], cost: &[i64], start: &[i64]) -> Result<Mini
                 }
                 if bound >= i128::from(best) {
                     leaves.push(Leaf { splits, y });
-                } else if let Some(i) = fraction {
-                    let low = i64::try_from(v[i].floor()).map_err(|_| Fail::Overflow)?;
+                } else if let Some((i, relative)) = fraction {
+                    let low = i64::try_from(relative.floor()).map_err(|_| Fail::Overflow)?;
                     let branch = |at_most: bool, value: i64| {
                         let mut s = splits.clone();
                         s.push(Split {
                             variable: i,
                             at_most,
                             value,
+                            weight: frame.weight[i],
+                            origin: frame.origin,
                         });
                         s
                     };
@@ -393,11 +486,20 @@ pub(super) fn minimize(rows: &[Row], cost: &[i64], start: &[i64]) -> Result<Mini
                     stack.push(branch(false, low + 1));
                     stack.push(branch(true, low));
                 } else {
-                    x = v
-                        .iter()
-                        .map(|r| i64::try_from(r.n).map_err(|_| Fail::Overflow))
-                        .collect::<Result<_>>()?;
-                    best = dot(cost, &x)?;
+                    let mut found = None;
+                    for point in frame.slide(&v)? {
+                        if satisfies(&all, &point) {
+                            let value = dot(cost, &point)?;
+                            if found.as_ref().is_none_or(|(least, _)| value < *least) {
+                                found = Some((value, point));
+                            }
+                        }
+                    }
+                    // The frame's contract makes one of the two feasible.
+                    let (value, point) = found.ok_or(Fail::Limit)?;
+                    if value < best {
+                        (best, x) = (value, point);
+                    }
                     leaves.push(Leaf { splits, y });
                 }
             }
@@ -479,7 +581,7 @@ mod tests {
                         .all(|r| r.coeffs.iter().map(|&(i, c)| c * x[i]).sum::<i64>() >= r.rhs)
                 })
                 .unwrap();
-            let got = minimize(&rows, &cost, &start).unwrap();
+            let got = minimize(&rows, &cost, &start, &Frame::fixed(n)).unwrap();
             assert_eq!(got.value, expected, "{rows:?} {cost:?}");
             solved += 1;
             branched += usize::from(got.leaves.len() > 1);

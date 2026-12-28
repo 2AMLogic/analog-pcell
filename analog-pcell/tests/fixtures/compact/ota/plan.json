@@ -1,0 +1,19 @@
+{
+  "device_groups": [
+    {
+      "id": "in_l"
+    },
+    {
+      "id": "in_r"
+    },
+    {
+      "id": "load_l"
+    },
+    {
+      "id": "load_r"
+    },
+    {
+      "id": "tail"
+    }
+  ]
+}

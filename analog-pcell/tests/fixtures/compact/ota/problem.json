@@ -1,0 +1,162 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "in_l",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 40,
+        "y1": 30
+      },
+      "pins": [
+        {
+          "name": "d",
+          "x": 20,
+          "y": 30
+        },
+        {
+          "name": "s",
+          "x": 30,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "id": "in_r",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 40,
+        "y1": 30
+      },
+      "pins": [
+        {
+          "name": "d",
+          "x": 20,
+          "y": 30
+        },
+        {
+          "name": "s",
+          "x": 30,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "id": "load_l",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 30,
+        "y1": 30
+      },
+      "pins": [
+        {
+          "name": "d",
+          "x": 12,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "id": "load_r",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 30,
+        "y1": 30
+      },
+      "pins": [
+        {
+          "name": "d",
+          "x": 12,
+          "y": 0
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 60,
+        "y1": 20
+      },
+      "pins": [
+        {
+          "name": "d",
+          "x": 30,
+          "y": 20
+        }
+      ]
+    }
+  ],
+  "min_spacing": 10,
+  "symmetry_axes": [
+    {
+      "id": "mid",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "in_l",
+          "b": "in_r"
+        },
+        {
+          "a": "load_l",
+          "b": "load_r"
+        }
+      ],
+      "self_symmetric": [
+        "tail"
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "out_l",
+      "pins": [
+        {
+          "block": "in_l",
+          "pin": "d"
+        },
+        {
+          "block": "load_l",
+          "pin": "d"
+        }
+      ]
+    },
+    {
+      "name": "out_r",
+      "pins": [
+        {
+          "block": "in_r",
+          "pin": "d"
+        },
+        {
+          "block": "load_r",
+          "pin": "d"
+        }
+      ]
+    },
+    {
+      "name": "tail",
+      "pins": [
+        {
+          "block": "in_l",
+          "pin": "s"
+        },
+        {
+          "block": "in_r",
+          "pin": "s"
+        },
+        {
+          "block": "tail",
+          "pin": "d"
+        }
+      ]
+    }
+  ]
+}
