@@ -465,41 +465,44 @@ impl<'a> Geometry<'a> {
             && at[along] <= to[along]
     }
 
-    /// Whether the mirror about `axis` ties point `p` to point `q`: a pair on
-    /// it has input routes that mirror, `p` is a segment end or via of its
-    /// `a`, and `q` is that end or via of the image in its `b`. A pin is
-    /// never tied, wherever it lies.
-    fn tied(&self, p: &str, q: &str, axis: &str) -> bool {
-        let Some(s) = self.problem.symmetry_axes.iter().position(|x| x.id == axis) else {
-            return false;
-        };
-        let kind = self.problem.symmetry_axes[s].axis;
-        let normal = usize::from(kind == Axis::Horizontal);
+    /// Which segment end or via of route `b` is the image of each one of route
+    /// `a` in the input, one to one; none when the routes do not mirror about
+    /// symmetry axis `s`. Of equal entries, the first unused one is taken.
+    fn images(&self, a: usize, b: usize, s: usize) -> Option<Vec<(String, String)>> {
+        let normal = usize::from(self.problem.symmetry_axes[s].axis == Axis::Horizontal);
         let image = |mut at: [i64; 2]| {
             at[normal] = self.axes[s] - at[normal];
             at
+        };
+        let (from, mut to) = (self.marks(a), self.marks(b));
+        if from.len() != to.len() {
+            return None;
+        }
+        from.into_iter()
+            .map(|m| {
+                let i = to.iter().position(|o| {
+                    o.make == m.make && o.at == image(m.at) && o.other == image(m.other)
+                })?;
+                Some((m.name, to.remove(i).name))
+            })
+            .collect()
+    }
+
+    /// Whether the mirror about `axis` ties point `p` to point `q`: a pair on
+    /// it has input routes that mirror, `p` is a segment end or via of its
+    /// `a`, and `q` is the image of it in its `b`. A pin is never tied,
+    /// wherever it lies.
+    fn tied(&self, p: &str, q: &str, axis: &str) -> bool {
+        let Some(s) = self.problem.symmetry_axes.iter().position(|x| x.id == axis) else {
+            return false;
         };
         let route = |n: &str| self.routes.nets.iter().position(|r| r.name == n);
         self.routing
             .pairs
             .iter()
             .filter(|x| x.axis == axis)
-            .filter_map(|x| Some((route(&x.a)?, route(&x.b)?)))
-            .filter(|&(a, b)| {
-                let (a, b) = (&self.routes.nets[a], &self.routes.nets[b]);
-                mirrored(self.routing, a, b, kind, self.axes[s])
-            })
-            .any(|(a, b)| {
-                let Some(from) = self.marks(a).into_iter().find(|m| m.name == p) else {
-                    return false;
-                };
-                self.marks(b).iter().any(|to| {
-                    to.name == q
-                        && to.make == from.make
-                        && to.at == image(from.at)
-                        && to.other == image(from.other)
-                })
-            })
+            .filter_map(|x| self.images(route(&x.a)?, route(&x.b)?, s))
+            .any(|images| images.iter().any(|(from, to)| from == p && to == q))
     }
 
     /// The segment ends and vias of route `i`.
@@ -855,9 +858,21 @@ impl<'a> Geometry<'a> {
             };
             let was = held(before, self.axes[s]);
             let is = after.is_some_and(|x| held(routes, x.twice_position));
-            require(is || !was, || {
-                format!("the pair \"{}\", \"{}\" lost its mirror", pair.a, pair.b)
-            })?;
+            // Entry for entry as in the input: a `route_mirror` term may
+            // rest on any of them, so another matching is not enough.
+            if let Some(images) = self.images(a, b, s) {
+                let normal = usize::from(kind == Axis::Horizontal);
+                let held = after.is_some_and(|x| {
+                    images.iter().all(|(p, q)| {
+                        let mut image = out.points[out.index[p]].input;
+                        image[normal] = x.twice_position - image[normal];
+                        out.points[out.index[q]].input == image
+                    })
+                });
+                require(held, || {
+                    format!("the pair \"{}\", \"{}\" lost its mirror", pair.a, pair.b)
+                })?;
+            }
             expected.push((&pair.a, &pair.b, &pair.axis, was, is));
         }
         let stated: Vec<_> = pairs

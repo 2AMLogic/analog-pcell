@@ -423,10 +423,12 @@ impl View<'_> {
                 .ok_or_else(overflow)?;
         }
         left.retain(|_, (_, k)| *k != 0);
+        // Both products must exist: two overflows would compare equal.
+        let stated = case.bound.numerator.checked_mul(scale);
+        let summed = right.checked_mul(case.bound.denominator);
         require(
             case.bound.denominator > 0
-                && case.bound.numerator.checked_mul(scale)
-                    == right.checked_mul(case.bound.denominator),
+                && stated.ok_or_else(overflow)? == summed.ok_or_else(overflow)?,
             || format!("the terms sum to {right}/{scale}, not the stated bound"),
         )?;
         match case.proves {
@@ -442,9 +444,11 @@ impl View<'_> {
                     || format!("the terms do not combine to R - L: {left:?}"),
                 )?;
                 // Integer positions make R - L an integer, so it rounds up.
-                require(right > i128::from(extent - 1) * scale, || {
-                    format!("the terms bound the extent below {extent}")
-                })
+                let below = i128::from(extent) - 1;
+                require(
+                    right > below.checked_mul(scale).ok_or_else(overflow)?,
+                    || format!("the terms bound the extent below {extent}"),
+                )
             }
         }
     }
@@ -579,6 +583,16 @@ fn verify(
             format!("the {name} placement breaks constraints")
         })?;
     }
+    // Pin offsets and box sizes are read from the input, so every block must
+    // keep what decides them.
+    for out in &report.placement.blocks {
+        require(
+            input.blocks.iter().any(|b| {
+                b.id == out.id && b.orientation == out.orientation && b.variant_id == out.variant_id
+            }),
+            || format!("block \"{}\" changed its orientation or variant", out.id),
+        )?;
+    }
     let boxes = footprints(problem, plan, input)?;
     let wires = routes
         .map(|r| Geometry::new(problem, plan, input, r, &boxes))
@@ -655,10 +669,11 @@ fn boxes_and_area(report: &Report, extents: [[(i64, i64); 2]; 2]) -> Outcome<()>
     } else {
         (before - after, before)
     };
+    // The report states the fraction in lowest terms.
+    let common = gcd(saved, whole);
     let stated = report.area_reduction_fraction;
     require(
-        stated.denominator > 0
-            && stated.numerator.checked_mul(whole) == saved.checked_mul(stated.denominator),
+        (stated.numerator, stated.denominator) == (saved / common, whole / common),
         || "the stated area reduction is wrong".to_owned(),
     )
 }

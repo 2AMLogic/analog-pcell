@@ -413,7 +413,9 @@ rounded up to whole units of its variables.
 `anchor` then takes the input's low edge of blocks, wires and vias.
 `verify_compaction_routes` checks a report with routes: it rebuilds these
 terms too (a `route_mirror` only between the segment ends or vias that the
-mirrored routes match, never between pins), and checks that the returned routes
+mirrored routes match, never between pins), requires every block to keep its
+orientation and variant and every matched end or via to stay the image of the
+same one, and checks that the returned routes
 are the input's wires and vias, pass the route check, keep everything under
 [What is kept](#compacting-routes), give the stated lengths and pairs, and with
 the blocks have the stated extents, boxes and area reduction. For a `redraw`

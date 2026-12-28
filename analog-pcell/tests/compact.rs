@@ -7,8 +7,8 @@ use std::process::{Command, Output};
 use analog_pcell::Fraction;
 use analog_pcell::{
     check, check_routes, compact, compact_routes, route, verify_compaction,
-    verify_compaction_routes, CompactError, CompactReport, LayoutPlan, Placement, Problem, Proves,
-    RedrawReason, RouteCompaction, RouteOutcome, Routes, Sense, Term, TermKind,
+    verify_compaction_routes, CompactError, CompactReport, LayoutPlan, Orientation, Placement,
+    Problem, Proves, RedrawReason, RouteCompaction, RouteOutcome, Routes, Sense, Term, TermKind,
 };
 use serde_json::{json, Value as Json};
 
@@ -1112,4 +1112,107 @@ fn too_many_route_shapes_are_refused_before_the_route_check() {
         case.compact_routes(&routes),
         Err(CompactError::Input(_))
     ));
+}
+
+#[test]
+fn the_verifier_rejects_a_flipped_block() {
+    let (case, routes) = channel();
+    let mut report = case.compact_routes(&routes).unwrap();
+    // The same box, with the routed pin moved to the opposite edge.
+    let block = report
+        .placement
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "u")
+        .unwrap();
+    assert_eq!((block.orientation, block.y), (Orientation::None, 0));
+    (block.orientation, block.y) = (Orientation::MirrorY, 4);
+    let Some(RouteCompaction::Compacted {
+        routes: out, nets, ..
+    }) = report.routes.as_mut()
+    else {
+        panic!("not compacted");
+    };
+    let (net, wire) = out
+        .nets
+        .iter_mut()
+        .enumerate()
+        .find(|(_, n)| n.name == "w")
+        .unwrap();
+    assert_eq!(wire.segments[0].y0, 4);
+    wire.segments[0].y0 = 0;
+    let length = nets[net]
+        .length_after
+        .iter_mut()
+        .find(|l| l.layer == "m1")
+        .unwrap();
+    assert_eq!(length.length, 18);
+    length.length = 22;
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("orientation"), "{error}");
+}
+
+#[test]
+fn a_mirrored_pair_keeps_each_via_with_its_image() {
+    // Wider blocks, so that the pins hold each wire long.
+    let (mut case, mut routes) = mirrored_wires();
+    for block in 0..2 {
+        case.problem["blocks"][block]["bbox"]["x1"] = json!(30);
+        case.problem["blocks"][block]["pins"][1]["x"] = json!(28);
+    }
+    case.placement["blocks"][1]["x"] = json!(40);
+    case.placement["blocks"][2]["x"] = json!(32);
+    case.placement["axes"][0]["twice_position"] = json!(70);
+    for (net, x0) in [(0, 2), (1, 42)] {
+        routes["nets"][net]["segments"][0]["x0"] = json!(x0);
+        routes["nets"][net]["segments"][0]["x1"] = json!(x0 + 26);
+    }
+    let via = |x: i64| json!({"x": x, "y": 6, "count": 1});
+    routes["nets"][0]["vias"] = json!([via(12), via(18)]);
+    routes["nets"][1]["vias"] = json!([via(58), via(52)]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let twice = report.placement.axes[0].twice_position;
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    // Two distinct places inside the wire, and their images in the same order.
+    let wire = &out.nets[0].segments[0];
+    let inside = [wire.x0 + 1, wire.x1 - 1];
+    assert!(inside[0] < inside[1]);
+    for (i, x) in inside.into_iter().enumerate() {
+        out.nets[0].vias[i].x = x;
+        out.nets[1].vias[i].x = twice - x;
+    }
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    out.nets[1].vias.swap(0, 1);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("lost its mirror"), "{error}");
+}
+
+#[test]
+fn the_verifier_rejects_fractions_whose_products_overflow() {
+    let huge = Fraction {
+        numerator: i128::MAX - 1,
+        denominator: i128::MAX,
+    };
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    let mut reduced = report.clone();
+    reduced.area_reduction_fraction = huge;
+    assert!(case.verify_routes(&routes, &reduced).is_err());
+
+    // Halves written as 2/2 make both cross products of the bound overflow.
+    let mut bounded = report;
+    let proof = &mut bounded.width.cases[0];
+    for term in &mut proof.terms {
+        term.coefficient.numerator *= 2;
+        term.coefficient.denominator *= 2;
+    }
+    case.verify_routes(&routes, &bounded).unwrap();
+    bounded.width.cases[0].bound = huge;
+    assert!(case.verify_routes(&routes, &bounded).is_err());
 }
