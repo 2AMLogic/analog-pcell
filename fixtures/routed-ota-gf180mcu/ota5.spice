@@ -1,0 +1,18 @@
+* Five-transistor operational transconductance amplifier, reference for LVS
+* on gf180mcuD.
+* M1 and M2 are the NMOS input pair, M3 and M4 the PMOS mirror load with M3
+* diode-connected, and M5 the NMOS tail current source. VINN, at the gate of
+* M2, is the inverting input; VINP, at the gate of M1, is the other one.
+* Every device is drawn with W = 1.0 um and L = 0.6 um.
+*
+* The bodies are stated as drawn. Each block draws four tap pads, but nothing
+* names or routes them, so no body reaches a named net: the three NMOS bodies
+* share the deck's synthesized substrate net VSUBS, and each PMOS block has
+* its own untied n-well, WELL3 for M3 and WELL4 for M4.
+.subckt ota5 VINP VINN VBIAS VDD VSS VOUT N1 TAIL VSUBS
+M1 N1 VINP TAIL VSUBS nfet L=0.6U W=1.0U
+M2 VOUT VINN TAIL VSUBS nfet L=0.6U W=1.0U
+M3 N1 N1 VDD WELL3 pfet L=0.6U W=1.0U
+M4 VOUT N1 VDD WELL4 pfet L=0.6U W=1.0U
+M5 TAIL VBIAS VSS VSUBS nfet L=0.6U W=1.0U
+.ends
