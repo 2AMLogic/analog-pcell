@@ -31,6 +31,13 @@
 //! annealed, with a change of variant among the moves. The domain, the
 //! objective and the tie-break are stated in `docs/formats.md`.
 //!
+//! A ring is one item of the floorplan too, of its outer rectangle. Its
+//! cavity is a floorplan of its own: the members in no axis and the axes
+//! inside it are packed into the rectangle the ring lets them occupy, the
+//! cavity less its clearance, so a member never touches a wall. The walls
+//! count as the ring's material; the cavity does not, so a member there is
+//! counted once.
+//!
 //! Keep-outs, the outline, proximity and alignment are not structural. They
 //! are a penalty the search minimises before area and wirelength, and the
 //! checker decides at the end whether the best candidate may be returned.
@@ -108,7 +115,9 @@ pub enum Status {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cause {
     /// The problem has an outline, and no orientation of any shape of the
-    /// block fits inside it without covering a keep-out.
+    /// block fits inside it without covering a keep-out; or the block is
+    /// enclosed by a ring and no shape of it fits inside the ring's inner
+    /// rectangle.
     NoLegalPosition {
         /// The block.
         block: String,
@@ -231,7 +240,7 @@ pub fn place(
     options: &Options,
 ) -> Result<Report, InputError> {
     let index = validate::problem_index(problem, plan)?;
-    let model = Model::new(problem, &index);
+    let model = Model::new(problem, plan, &index);
     let report = |moves_used, outcome| Report {
         schema: PLACE_SCHEMA,
         seed: options.seed,
@@ -294,6 +303,24 @@ pub fn place(
 enum Item {
     Block(usize),
     Island(usize),
+    Ring(usize),
+}
+
+/// One ring: the block that draws it, the floorplan of its cavity, and the
+/// rectangle the members must lie inside, in the ring's local frame.
+struct Ring {
+    block: usize,
+    members: Vec<usize>,
+    /// The items packed into the cavity: member blocks in no axis, then the
+    /// axes whose every member is enclosed.
+    items: Vec<Item>,
+    bbox: Rect,
+    /// The cavity less the clearance.
+    inner: Rect,
+    /// The cavity: the part of the bbox that is not material.
+    cavity: Rect,
+    /// The least distance from the outer rectangle to any member.
+    inset: i64,
 }
 
 /// One symmetry island: the blocks of one axis.
@@ -342,6 +369,14 @@ struct Model<'a> {
     min_spacing: i64,
     items: Vec<Item>,
     islands: Vec<Island>,
+    /// In plan order.
+    rings: Vec<Ring>,
+    /// The ring each block is enclosed by, in problem order; absent outside
+    /// every ring, and for a ring itself.
+    ring_of: Vec<Option<usize>>,
+    /// The cavity of each ring block in its local frame, in problem order;
+    /// absent for every other block.
+    holes: Vec<Option<Rect>>,
     outline: Option<Rect>,
     keep_outs: Vec<Rect>,
     proximity: Vec<(Vec<usize>, i64)>,
@@ -367,6 +402,8 @@ struct State {
     /// For each island, its sequence across the axis and the rank of each
     /// pair item along it.
     halves: Vec<(Vec<usize>, Vec<usize>)>,
+    /// For each ring, the sequence pair of the floorplan of its cavity.
+    rooms: Vec<(Vec<usize>, Vec<usize>)>,
     /// The shape each block takes, as an index into its entry in `shapes`.
     /// A pair's two blocks share one.
     chosen: Vec<usize>,
@@ -411,6 +448,8 @@ struct Evaluation {
 enum Movement {
     Top(usize, usize, bool),
     Island(usize, usize, usize, bool),
+    /// Two items of a ring's cavity changed order.
+    Room(usize, usize, usize, bool),
     /// A group took another shape; the index is its shape before the move.
     Shape(usize, usize),
     Nudge(i64, i64),
@@ -562,7 +601,7 @@ fn variant_of<'a>(problem: &'a Problem, block: usize, shape: &Footprint) -> Opti
 }
 
 impl<'a> Model<'a> {
-    fn new(problem: &'a Problem, index: &BTreeMap<&str, usize>) -> Self {
+    fn new(problem: &'a Problem, plan: &LayoutPlan, index: &BTreeMap<&str, usize>) -> Self {
         let of = |id: &str| index[id];
         let mut shapes: Vec<Vec<Footprint>> = problem.blocks.iter().map(footprints).collect();
         let mut mismatched = None;
@@ -669,10 +708,68 @@ impl<'a> Model<'a> {
                 }
             })
             .collect();
+        // Validation makes every member of an axis lie in one ring.
+        let mut ring_of = vec![None; shapes.len()];
+        let mut rings: Vec<Ring> = Vec::new();
+        for e in validate::enclosures(plan, index) {
+            let block = &problem.blocks[e.ring];
+            let ring = block.ring.as_ref().expect("validated");
+            let bbox = block.bbox.expect("a ring is rigid");
+            let inset = ring.wall + ring.clearance;
+            let k = rings.len();
+            for &m in &e.members {
+                ring_of[m] = Some(k);
+            }
+            let items: Vec<Item> = e
+                .members
+                .iter()
+                .copied()
+                .filter(|&m| island_of[m].is_none())
+                .map(Item::Block)
+                .chain(
+                    (0..islands.len())
+                        .filter(|&l| ring_of[islands[l].members[0]] == Some(k))
+                        .map(Item::Island),
+                )
+                .collect();
+            rings.push(Ring {
+                block: e.ring,
+                members: e.members.clone(),
+                items,
+                bbox,
+                inner: Rect {
+                    x0: bbox.x0 + inset,
+                    y0: bbox.y0 + inset,
+                    x1: bbox.x1 - inset,
+                    y1: bbox.y1 - inset,
+                },
+                cavity: Rect {
+                    x0: bbox.x0 + ring.wall,
+                    y0: bbox.y0 + ring.wall,
+                    x1: bbox.x1 - ring.wall,
+                    y1: bbox.y1 - ring.wall,
+                },
+                inset,
+            });
+        }
         let items: Vec<Item> = (0..shapes.len())
-            .filter(|b| island_of[*b].is_none())
+            .filter(|b| island_of[*b].is_none() && ring_of[*b].is_none())
+            .filter(|b| !rings.iter().any(|ring| ring.block == *b))
             .map(Item::Block)
-            .chain((0..islands.len()).map(Item::Island))
+            .chain(
+                (0..islands.len())
+                    .filter(|&k| ring_of[islands[k].members[0]].is_none())
+                    .map(Item::Island),
+            )
+            .chain((0..rings.len()).map(Item::Ring))
+            .collect();
+        let holes: Vec<Option<Rect>> = (0..shapes.len())
+            .map(|b| {
+                rings
+                    .iter()
+                    .find(|ring| ring.block == b)
+                    .map(|ring| ring.cavity)
+            })
             .collect();
 
         let proximity: Vec<(Vec<usize>, i64)> = problem
@@ -707,7 +804,7 @@ impl<'a> Model<'a> {
         let max_spacing = spacings
             .values()
             .copied()
-            .chain([min_spacing])
+            .chain([min_spacing, i64::from(!rings.is_empty())])
             .max()
             .unwrap_or(0);
         // The widest and the tallest shape of each block, so that the bounds
@@ -767,6 +864,9 @@ impl<'a> Model<'a> {
             min_spacing,
             items,
             islands,
+            rings,
+            ring_of,
+            holes,
             outline: problem.outline,
             keep_outs: problem.keep_outs.iter().map(|k| k.rect).collect(),
             proximity,
@@ -794,26 +894,40 @@ impl<'a> Model<'a> {
         Self::pair_spacing(&self.spacings, self.min_spacing, a, b)
     }
 
-    fn item_gap(&self, i: usize, j: usize) -> i64 {
-        let to_block = |members: &[usize], b: usize| {
-            members
-                .iter()
-                .map(|&m| self.spacing(m, b))
-                .max()
-                .unwrap_or(0)
+    /// The blocks whose rectangles lie inside the item, each with the least
+    /// distance from the item's edge to it: a ring's members are behind its
+    /// walls and clearance. Borrowed, not collected: packing asks for every
+    /// pair of items on every move.
+    fn constituents(&self, item: Item) -> impl Iterator<Item = (usize, i64)> + '_ {
+        let (frame, members, inset): (Option<usize>, &[usize], i64) = match item {
+            Item::Block(b) => (Some(b), &[], 0),
+            Item::Island(k) => (None, &self.islands[k].members, 0),
+            Item::Ring(k) => {
+                let ring = &self.rings[k];
+                (Some(ring.block), &ring.members, ring.inset)
+            }
         };
-        match (self.items[i], self.items[j]) {
-            (Item::Block(a), Item::Block(b)) => self.spacing(a, b),
-            (Item::Island(k), Item::Block(b)) => to_block(&self.islands[k].members, b),
-            (Item::Block(a), Item::Island(k)) => to_block(&self.islands[k].members, a),
-            (Item::Island(k), Item::Island(l)) => self.islands[k]
-                .members
-                .iter()
-                .flat_map(|a| self.islands[l].members.iter().map(move |b| (*a, *b)))
-                .map(|(a, b)| self.spacing(a, b))
-                .max()
-                .unwrap_or(0),
+        frame
+            .map(|b| (b, 0))
+            .into_iter()
+            .chain(members.iter().map(move |&m| (m, inset)))
+    }
+
+    /// The gap two items keep, so that every block inside one is at least
+    /// its spacing from every block inside the other. Nothing outside a ring
+    /// may touch it, so a ring keeps at least one unit whatever the spacing.
+    fn gap_between(&self, a: Item, b: Item) -> i64 {
+        // Almost every pair of a large floorplan: one lookup, no iterators.
+        if let (Item::Block(c), Item::Block(d)) = (a, b) {
+            return self.spacing(c, d).max(0);
         }
+        let ringed = matches!(a, Item::Ring(_)) || matches!(b, Item::Ring(_));
+        self.constituents(a)
+            .flat_map(|(c, ci)| {
+                self.constituents(b)
+                    .map(move |(d, di)| self.spacing(c, d) - ci - di)
+            })
+            .fold(i64::from(ringed), i64::max)
     }
 
     /// Extent of each half-item across the axis, doubled, and along it, for
@@ -902,6 +1016,14 @@ impl<'a> Model<'a> {
                     )
                 })
                 .collect(),
+            rooms: self
+                .rings
+                .iter()
+                .map(|ring| {
+                    let plain = (0..ring.items.len()).collect::<Vec<usize>>();
+                    (plain.clone(), plain)
+                })
+                .collect(),
             chosen,
             shift: (0, 0),
         }
@@ -963,26 +1085,96 @@ impl<'a> Model<'a> {
         twice
     }
 
+    /// Positions ring `k` with the lower-left of its outer rectangle at `at`,
+    /// and packs the floorplan of its cavity from the lower-left of the
+    /// rectangle its members must lie inside.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_ring(
+        &self,
+        k: usize,
+        room: &(Vec<usize>, Vec<usize>),
+        halves: &[packing::Half],
+        at: (i64, i64),
+        blocks: &[Rect],
+        origins: &mut [(i64, i64)],
+        facings: &mut [Orientation],
+        twice: &mut [i64],
+    ) {
+        let ring = &self.rings[k];
+        origins[ring.block] = (at.0 - ring.bbox.x0, at.1 - ring.bbox.y0);
+        let sizes: Vec<(i64, i64)> = ring
+            .items
+            .iter()
+            .map(|item| match *item {
+                Item::Block(b) => (width(blocks[b]), height(blocks[b])),
+                Item::Island(l) => match self.islands[l].axis {
+                    Axis::Vertical => (halves[l].across, halves[l].length),
+                    Axis::Horizontal => (halves[l].length, halves[l].across),
+                },
+                Item::Ring(_) => unreachable!("validation forbids nested rings"),
+            })
+            .collect();
+        let packed = packing::pack(&room.0, &room.1, &sizes, &|i, j| {
+            self.gap_between(ring.items[i], ring.items[j])
+        });
+        let base = (
+            at.0 + ring.inner.x0 - ring.bbox.x0,
+            at.1 + ring.inner.y0 - ring.bbox.y0,
+        );
+        for (item, &p) in ring.items.iter().zip(&packed) {
+            let at = (base.0 + p.0, base.1 + p.1);
+            match *item {
+                Item::Block(b) => origins[b] = (at.0 - blocks[b].x0, at.1 - blocks[b].y0),
+                Item::Island(l) => {
+                    twice[l] = self.fill_island(l, &halves[l], at, blocks, origins, facings)
+                }
+                Item::Ring(_) => unreachable!("validation forbids nested rings"),
+            }
+        }
+    }
+
     /// Whether some orientation of the shape fits inside the outline without
-    /// covering a keep-out. The left and bottom edges of the legal positions
-    /// are the outline's and the keep-outs', so these are tried exhaustively.
-    fn legal_position(&self, shape: Rect) -> bool {
+    /// covering a keep-out. A legal position can be slid left and down until
+    /// material meets the outline or a keep-out, so those contacts are tried
+    /// exhaustively. For a ring, `wall` is its wall's width: its cavity covers
+    /// nothing, and the far wall, like the near one, may be what stops it.
+    fn legal_position(&self, shape: Rect, wall: Option<i64>) -> bool {
         let Some(outline) = self.outline else {
             return true;
         };
         let inside = |r: Rect| {
             r.x0 >= outline.x0 && r.y0 >= outline.y0 && r.x1 <= outline.x1 && r.y1 <= outline.y1
         };
+        let covers = |r: Rect, k: Rect| {
+            let mut shared = overlap_area(r, k);
+            if let Some(wall) = wall {
+                shared -= overlap_area(
+                    Rect {
+                        x0: r.x0 + wall,
+                        y0: r.y0 + wall,
+                        x1: r.x1 - wall,
+                        y1: r.y1 - wall,
+                    },
+                    k,
+                );
+            }
+            shared
+        };
         ORIENTATIONS.iter().any(|&o| {
             let local = orient(shape, o);
-            let xs = std::iter::once(outline.x0 - local.x0)
-                .chain(self.keep_outs.iter().map(|k| k.x1 - local.x0));
-            let ys = std::iter::once(outline.y0 - local.y0)
-                .chain(self.keep_outs.iter().map(|k| k.y1 - local.y0));
+            // The far wall's near edge is the cavity's far edge.
+            let far_x = wall.map(|wall| local.x1 - wall);
+            let far_y = wall.map(|wall| local.y1 - wall);
+            let xs = std::iter::once(outline.x0 - local.x0).chain(self.keep_outs.iter().flat_map(
+                move |k| std::iter::once(k.x1 - local.x0).chain(far_x.map(|far| k.x1 - far)),
+            ));
+            let ys = std::iter::once(outline.y0 - local.y0).chain(self.keep_outs.iter().flat_map(
+                move |k| std::iter::once(k.y1 - local.y0).chain(far_y.map(|far| k.y1 - far)),
+            ));
             xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
                 .any(|(x, y)| {
                     let r = moved(local, x, y);
-                    inside(r) && self.keep_outs.iter().all(|k| overlap_area(r, *k) == 0)
+                    inside(r) && self.keep_outs.iter().all(|k| covers(r, *k) == 0)
                 })
         })
     }
@@ -1014,11 +1206,29 @@ impl<'a> Model<'a> {
         }
         if self.outline.is_some() {
             for b in 0..self.shapes.len() {
-                if !self.shapes[b].iter().any(|f| self.legal_position(f.bbox)) {
+                let wall = self.problem.blocks[b].ring.as_ref().map(|ring| ring.wall);
+                if !self.shapes[b]
+                    .iter()
+                    .any(|f| self.legal_position(f.bbox, wall))
+                {
                     return Some(Outcome::Infeasible {
                         cause: Cause::NoLegalPosition { block: name(b) },
                     });
                 }
+            }
+        }
+        // A member no shape of which fits into its ring's inner rectangle
+        // has no legal position either, whatever the ring's own.
+        for ring in &self.rings {
+            let (w, h) = (width(ring.inner), height(ring.inner));
+            if let Some(m) = ring.members.iter().find(|&&m| {
+                !self.shapes[m]
+                    .iter()
+                    .any(|f| width(f.bbox) <= w && height(f.bbox) <= h)
+            }) {
+                return Some(Outcome::Infeasible {
+                    cause: Cause::NoLegalPosition { block: name(*m) },
+                });
             }
         }
         for b in 0..self.shapes.len() {
@@ -1049,7 +1259,8 @@ impl<'a> Model<'a> {
         [self.items.len(); 2].into_iter().chain(
             self.islands
                 .iter()
-                .flat_map(|island| [island.pairs.len() + island.selfs.len(), island.pairs.len()]),
+                .flat_map(|island| [island.pairs.len() + island.selfs.len(), island.pairs.len()])
+                .chain(self.rings.iter().flat_map(|ring| [ring.items.len(); 2])),
         )
     }
 
@@ -1105,7 +1316,17 @@ fn wirelength(
 }
 
 /// What the placement still breaks, in the units the checker measures.
-fn penalties(model: &Model, rects: &[Rect], dx: i64, dy: i64) -> i128 {
+///
+/// `holes` is each ring's cavity, placed, and `rooms` the rectangle each
+/// member must lie inside, placed; absent for the other blocks.
+fn penalties(
+    model: &Model,
+    rects: &[Rect],
+    holes: &[Option<Rect>],
+    rooms: &[Option<Rect>],
+    dx: i64,
+    dy: i64,
+) -> i128 {
     let mut total = 0i128;
     for (members, max_gap) in &model.proximity {
         for (i, &a) in members.iter().enumerate() {
@@ -1134,14 +1355,30 @@ fn penalties(model: &Model, rects: &[Rect], dx: i64, dy: i64) -> i128 {
             total += (((line(b) - reference).abs() + scale - 1) / scale) as i128;
         }
     }
+    // A member outside the rectangle its ring lets it occupy.
+    for (&rect, room) in rects.iter().zip(rooms) {
+        if let Some(room) = room {
+            total += (area_of(rect) - overlap_area(rect, *room)) as i128;
+        }
+    }
     if model.outline.is_some() || !model.keep_outs.is_empty() {
-        for &rect in rects {
+        // A ring's walls alone are material: its cavity covers nothing.
+        for (&rect, &hole) in rects.iter().zip(holes) {
             let rect = moved(rect, dx, dy);
+            let hole = hole.map(|hole| moved(hole, dx, dy));
             if let Some(outline) = model.outline {
-                total += (area_of(rect) - overlap_area(rect, outline)) as i128;
+                let mut outside = area_of(rect) - overlap_area(rect, outline);
+                if let Some(hole) = hole {
+                    outside -= area_of(hole) - overlap_area(hole, outline);
+                }
+                total += outside as i128;
             }
             for keep_out in &model.keep_outs {
-                total += overlap_area(rect, *keep_out) as i128;
+                let mut shared = overlap_area(rect, *keep_out);
+                if let Some(hole) = hole {
+                    shared -= overlap_area(hole, *keep_out);
+                }
+                total += shared as i128;
             }
         }
     }
@@ -1218,9 +1455,12 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
                 Axis::Vertical => (halves[*k].across, halves[*k].length),
                 Axis::Horizontal => (halves[*k].length, halves[*k].across),
             },
+            Item::Ring(k) => (width(model.rings[*k].bbox), height(model.rings[*k].bbox)),
         })
         .collect();
-    let positions = packing::pack(&state.x, &state.y, &sizes, &|i, j| model.item_gap(i, j));
+    let positions = packing::pack(&state.x, &state.y, &sizes, &|i, j| {
+        model.gap_between(model.items[i], model.items[j])
+    });
 
     let mut origins = vec![(0, 0); count];
     let mut facings = vec![Orientation::None; count];
@@ -1231,6 +1471,16 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
             Item::Island(k) => {
                 twice[k] = model.fill_island(k, &halves[k], at, &blocks, &mut origins, &mut facings)
             }
+            Item::Ring(k) => model.fill_ring(
+                k,
+                &state.rooms[k],
+                &halves,
+                at,
+                &blocks,
+                &mut origins,
+                &mut facings,
+                &mut twice,
+            ),
         }
     }
 
@@ -1273,8 +1523,28 @@ fn evaluate(model: &Model, state: &State) -> Evaluation {
     );
     let excess = excess_x as i128 + excess_y as i128;
 
-    let block_area: i128 = blocks.iter().map(|&r| i128::from(area_of(r))).sum();
-    let penalty = penalties(model, &rects, dx, dy) + excess;
+    // A ring's walls alone are material: its cavity is left to its members.
+    let block_area: i128 = blocks
+        .iter()
+        .zip(&model.holes)
+        .map(|(&r, hole)| i128::from(area_of(r)) - hole.map_or(0, |hole| i128::from(area_of(hole))))
+        .sum();
+    let holes: Vec<Option<Rect>> = model
+        .holes
+        .iter()
+        .zip(&origins)
+        .map(|(hole, o)| hole.map(|hole| moved(hole, o.0, o.1)))
+        .collect();
+    let rooms: Vec<Option<Rect>> = (0..count)
+        .map(|b| {
+            model.ring_of[b].map(|k| {
+                let ring = &model.rings[k];
+                let o = origins[ring.block];
+                moved(ring.inner, o.0, o.1)
+            })
+        })
+        .collect();
+    let penalty = penalties(model, &rects, &holes, &rooms, dx, dy) + excess;
     let objective = area.saturating_add(model.wire_weight.saturating_mul(wirelength));
     Evaluation {
         cost: Cost { penalty, objective },
@@ -1408,6 +1678,10 @@ fn exhaustive(model: &Model) -> State {
                     x.clone_from(sequence.next().expect("an island's sequence"));
                     rank.clone_from(sequence.next().expect("its ranks"));
                 }
+                for (x, y) in &mut state.rooms {
+                    x.clone_from(sequence.next().expect("a ring's sequence"));
+                    y.clone_from(sequence.next().expect("a ring's other sequence"));
+                }
                 let cost = evaluate(model, &state).cost;
                 if best.as_ref().is_none_or(|(c, _)| cost < *c) {
                     best = Some((cost, state.clone()));
@@ -1450,7 +1724,9 @@ fn two(rng: &mut Rng, len: usize) -> (usize, usize) {
 fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
     let island_moves = if model.islands.is_empty() { 0 } else { 2 };
     let shape_moves = usize::from(!model.movable.is_empty());
-    let kinds = 2 + island_moves + shape_moves + usize::from(!model.keep_outs.is_empty());
+    let room_moves = usize::from(!model.rings.is_empty()) * 2;
+    let kinds =
+        2 + island_moves + shape_moves + room_moves + usize::from(!model.keep_outs.is_empty());
     match rng.below(kinds) {
         0 => {
             let (i, j) = two(rng, state.x.len());
@@ -1478,7 +1754,20 @@ fn propose(model: &Model, state: &mut State, rng: &mut Rng) -> Movement {
             }
             Movement::Island(k, i, j, across)
         }
-        kind if kind < 2 + island_moves + shape_moves => {
+        kind if kind < 2 + island_moves + room_moves => {
+            // Two items of a ring's cavity change order.
+            let k = rng.below(model.rings.len());
+            let (x, y) = &mut state.rooms[k];
+            let in_y = kind == 2 + island_moves + 1;
+            let (i, j) = two(rng, if in_y { y.len() } else { x.len() });
+            if in_y {
+                y.swap(i, j);
+            } else {
+                x.swap(i, j);
+            }
+            Movement::Room(k, i, j, in_y)
+        }
+        kind if kind < 2 + island_moves + room_moves + shape_moves => {
             // A group with a choice takes another of its shapes at random.
             let g = model.movable[rng.below(model.movable.len())];
             let group = &model.groups[g];
@@ -1526,6 +1815,14 @@ fn undo(model: &Model, state: &mut State, movement: Movement) {
                 x.swap(i, j)
             } else {
                 rank.swap(i, j)
+            }
+        }
+        Movement::Room(k, i, j, in_y) => {
+            let (x, y) = &mut state.rooms[k];
+            if in_y {
+                y.swap(i, j)
+            } else {
+                x.swap(i, j)
             }
         }
         Movement::Shape(g, from) => {
@@ -1723,7 +2020,7 @@ mod tests {
 
     fn model_of<'p>(problem: &'p Problem, plan: &LayoutPlan) -> Model<'p> {
         let index = validate::problem_index(problem, plan).unwrap();
-        Model::new(problem, &index)
+        Model::new(problem, plan, &index)
     }
 
     #[test]
@@ -1794,6 +2091,55 @@ mod tests {
                 denominator: 666
             }
         );
+    }
+
+    #[test]
+    fn a_ring_is_one_item_with_a_floorplan_of_its_cavity() {
+        // A ring around a free block and an island, with a block outside it.
+        let plan = LayoutPlan::from_json(
+            r#"{"device_groups": [
+                {"id": "guard", "encloses": ["a", "p", "q"]},
+                {"id": "a"}, {"id": "p"}, {"id": "q"}, {"id": "b"}]}"#,
+        )
+        .unwrap();
+        let problem = Problem::from_json(&format!(
+            "{{\"schema\": \"analog-pcell.problem/1\", \"dbu_nm\": 1, \"layout_plan\": \"p.json\",
+              \"blocks\": [{{\"id\": \"guard\", \"bbox\": {{\"x0\": 0, \"y0\": 0, \"x1\": 100, \"y1\": 80}},
+                           \"ring\": {{\"wall\": 5, \"clearance\": 3}}}},
+                          {}, {}, {}, {}],
+              \"min_spacing\": 2,
+              \"spacings\": [{{\"a\": \"a\", \"b\": \"b\", \"min\": 20}}],
+              \"symmetry_axes\": [{{\"id\": \"ax\", \"axis\": \"vertical\",
+                                   \"pairs\": [{{\"a\": \"p\", \"b\": \"q\"}}]}}]}}",
+            block("a", 10, 10),
+            block("p", 6, 6),
+            block("q", 6, 6),
+            block("b", 8, 8)
+        ))
+        .unwrap();
+        let model = model_of(&problem, &plan);
+        // The floorplan holds the ring and the foreign block; the cavity's
+        // floorplan holds `a` and the island, in that order.
+        assert_eq!(model.items, [Item::Block(4), Item::Ring(0)]);
+        assert_eq!(model.rings[0].items, [Item::Block(1), Item::Island(0)]);
+        assert_eq!(model.rings[0].members, [1, 2, 3]);
+        // Walls of 5 and a clearance of 3 leave 8..92 × 8..72 for the members.
+        assert_eq!(
+            model.rings[0].inner,
+            Rect {
+                x0: 8,
+                y0: 8,
+                x1: 92,
+                y1: 72
+            }
+        );
+        assert_eq!(model.sequences().collect::<Vec<_>>(), [2, 2, 1, 1, 2, 2]);
+        assert_eq!(model.initial_state().rooms, vec![(vec![0, 1], vec![0, 1])]);
+        // The foreign block keeps 20 from `a`, which is 8 behind the ring's
+        // edge: 12 from the ring itself, and the plain 2 from every other item.
+        assert_eq!(model.gap_between(Item::Block(4), Item::Ring(0)), 12);
+        assert_eq!(model.gap_between(Item::Block(1), Item::Island(0)), 2);
+        assert_eq!(model.gap_between(Item::Island(0), Item::Block(4)), 2);
     }
 
     #[test]

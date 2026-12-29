@@ -35,7 +35,7 @@ use crate::model::{
 use crate::pattern::Fraction;
 use crate::route::Length;
 use crate::route_check::{check_routes, Report as RouteCheckReport};
-use crate::validate::{resolve, Resolved};
+use crate::validate::{self, resolve, Resolved};
 use ilp::{Fail, Frame, Leaf, Rat, Row};
 use routes::{mirror_match, Base, Wires};
 pub use routes::{RedrawReason, RouteCompaction, RouteNet, RoutePair, MAX_COMPACT_ROUTE_SHAPES};
@@ -1059,7 +1059,8 @@ fn reduction(before: Rect, after: Rect) -> Result<Fraction, CompactError> {
 /// height its topology allows, then shortens its nets within that box.
 ///
 /// Orientations, variants and the side of every other block and keep-out
-/// that each block is on are kept. The result satisfies [`check`].
+/// that each block is on are kept. The result satisfies [`check`]. A plan
+/// with a ring is refused: compaction does not model a ring's walls.
 pub fn compact(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -1074,7 +1075,8 @@ pub fn compact(
 ///
 /// The routes must pass [`check_routes`]. The report's `routes` holds either
 /// routes that pass it for the returned placement, or says that they must be
-/// redrawn, and then the rest of the report is that of [`compact`].
+/// redrawn, and then the rest of the report is that of [`compact`]. A plan
+/// with a ring is refused, as for [`compact`].
 pub fn compact_routes(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -1107,6 +1109,8 @@ fn judge(problem: &Problem, plan: &LayoutPlan, placement: &Placement) -> Result<
     if !judged.satisfied {
         return Err(CompactError::Violations(Box::new(judged)));
     }
+    // The rows state a ring's walls and its members' room in no way.
+    validate::refuse_rings(plan, "compaction")?;
     Ok(within_limits(problem)?)
 }
 

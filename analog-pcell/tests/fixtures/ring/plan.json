@@ -1,0 +1,25 @@
+{
+  "schema": "klt.layout_plan.request/1",
+  "device_groups": [
+    {
+      "id": "guard",
+      "encloses": [
+        "left",
+        "right",
+        "tail"
+      ]
+    },
+    {
+      "id": "left"
+    },
+    {
+      "id": "right"
+    },
+    {
+      "id": "tail"
+    },
+    {
+      "id": "cap"
+    }
+  ]
+}

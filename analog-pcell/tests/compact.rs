@@ -1463,3 +1463,104 @@ fn a_wire_carried_by_a_block_stays_in_the_coordinate_range() {
     assert_eq!(size(&report)[0], 12);
     assert_eq!(report.slack[1].x, 0);
 }
+
+#[test]
+fn a_ringed_placement_is_refused_by_name_before_any_compaction() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ring");
+    let read = |name: &str| {
+        serde_json::from_str::<Json>(&std::fs::read_to_string(fixture.join(name)).unwrap()).unwrap()
+    };
+    let typed = |placement: &Json| {
+        let show = |e: analog_pcell::InputError| e.to_string();
+        (
+            Problem::from_json(&read("problem.json").to_string())
+                .map_err(show)
+                .unwrap(),
+            LayoutPlan::from_json(&read("plan.json").to_string())
+                .map_err(show)
+                .unwrap(),
+            Placement::from_json(&placement.to_string())
+                .map_err(show)
+                .unwrap(),
+        )
+    };
+    let message = |stage: &str| {
+        format!(
+            "layout plan: device_groups[0].encloses: {stage} does not support enclosure (guard rings): ring \"guard\" encloses other groups"
+        )
+    };
+    let routes =
+        Routes::from_json(r#"{"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": []}"#)
+            .unwrap();
+
+    // A legal ringed placement passes the checker and is then refused: the
+    // rows of a compaction do not model a ring's walls.
+    let (problem, plan, legal) = typed(&read("pass.json"));
+    assert!(check(&problem, &plan, &legal).unwrap().satisfied);
+    let refused = compact(&problem, &plan, &legal).unwrap_err();
+    assert!(
+        matches!(&refused, CompactError::Input(e) if e.document == analog_pcell::Document::LayoutPlan && e.path == "device_groups[0].encloses"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.to_string(), message("compaction"));
+    assert_eq!(
+        compact_routes(&problem, &plan, &legal, &routes)
+            .unwrap_err()
+            .to_string(),
+        message("compaction")
+    );
+    // A broken one is reported with the checker's report first.
+    let (_, _, broken) = typed(&read("fail.json"));
+    assert!(matches!(
+        compact(&problem, &plan, &broken),
+        Err(CompactError::Violations(_))
+    ));
+    assert!(matches!(
+        compact_routes(&problem, &plan, &broken, &routes),
+        Err(CompactError::Violations(_))
+    ));
+
+    // The command exits 2 with the diagnostic on standard error, with or
+    // without a routes document.
+    let routes_file = std::env::temp_dir().join(format!(
+        "analog-pcell-empty-routes-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &routes_file,
+        r#"{"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": []}"#,
+    )
+    .unwrap();
+    let runs = [
+        Command::new(env!("CARGO_BIN_EXE_analog-pcell"))
+            .arg("compact")
+            .arg("--problem")
+            .arg(fixture.join("problem.json"))
+            .arg("--placement")
+            .arg(fixture.join("pass.json"))
+            .output()
+            .unwrap(),
+        Command::new(env!("CARGO_BIN_EXE_analog-pcell"))
+            .arg("compact")
+            .arg("--problem")
+            .arg(fixture.join("problem.json"))
+            .arg("--placement")
+            .arg(fixture.join("pass.json"))
+            .arg("--routes")
+            .arg(&routes_file)
+            .output()
+            .unwrap(),
+    ];
+    std::fs::remove_file(&routes_file).unwrap();
+    for output in runs {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.ends_with(
+                "layout plan: device_groups[0].encloses: compaction does not support enclosure (guard rings): ring \"guard\" encloses other groups\n"
+            ),
+            "{stderr}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+}

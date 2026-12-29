@@ -44,6 +44,11 @@ emit writes a klt gen-compose request, with explicit origins in micrometres,
 for a placement the checker accepts, to the output file. With --routes it
 also hands the planner's routes to klt as the paths it draws, after the
 route checker has found them sound.
+A layout-plan group whose encloses is nonempty is a guard ring around the
+groups it names, drawn by the ring field of that group's block. check and
+place judge it by its frame: the members inside the cavity, their clearance
+to the walls, and no other block in the ring's rectangle. compact, route and
+emit refuse a ringed plan, naming the ring, until they can keep its walls.
 The layout plan is read from the path the problem names, relative to it.
 Exit status: 0 satisfied, placed, routed without a defect or a pattern,
 or a request written, 1 violations (also an input compact refuses), no placement,

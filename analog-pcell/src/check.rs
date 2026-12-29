@@ -29,6 +29,10 @@ pub enum Kind {
     KeepOut,
     /// A block lies partly outside the outline.
     Outline,
+    /// A ring's member lies outside the rectangle the ring lets it occupy,
+    /// a block outside the ring shares area with the ring's outer rectangle,
+    /// or a symmetry axis of the ring's members lies outside its cavity.
+    Enclosure,
 }
 
 /// What `measured` and `required` are. Lengths are in database units.
@@ -57,8 +61,11 @@ pub enum Quantity {
     EdgePosition,
     /// Doubled coordinate of an aligned centre.
     TwiceCenterPosition,
-    /// Area of a block outside the outline, in square database units.
+    /// Area of a block outside the outline, or of a ring's member outside
+    /// the rectangle the ring lets it occupy, in square database units.
     OutsideArea,
+    /// Doubled coordinate of a symmetry axis, against the cavity it must lie in.
+    TwiceAxisPosition,
 }
 
 /// How `measured` must relate to `required`.
@@ -90,7 +97,8 @@ pub enum Value {
 pub struct Violation {
     /// What kind of constraint.
     pub kind: Kind,
-    /// Its id; absent for overlap, spacing and outline.
+    /// Its id: the ring's for `enclosure`. Absent for overlap, spacing and
+    /// outline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraint: Option<String>,
     /// The blocks involved.
@@ -248,10 +256,11 @@ fn gap(a: Rect, b: Rect) -> i64 {
 /// Judges a placement against every constraint of the problem.
 ///
 /// A block with variants is judged by the shape of the variant its entry
-/// selects, and a pair must select the same variant twice. Returns an error,
-/// not a report, when the documents are inconsistent. A plan whose groups
-/// enclose other groups is rejected, because a ring cannot be judged by its
-/// bounding box.
+/// selects, and a pair must select the same variant twice. A ring is judged
+/// by its frame: each block its plan entry encloses must lie inside the
+/// cavity, `clearance` from the inner face of the walls, and no other block
+/// may share area with the ring's outer rectangle. Returns an error, not a
+/// report, when the documents are inconsistent.
 pub fn check(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -274,13 +283,16 @@ pub(crate) fn check_with_kinds(
         .map(|(shape, at)| place(*shape.bbox, at))
         .collect();
 
+    let frames = frames(problem, plan, resolved, &rects);
+
     let mut found = Found::default();
-    pairwise(problem, resolved, &rects, &mut found);
+    pairwise(problem, resolved, &rects, &frames, &mut found);
     symmetry(problem, resolved, &rects, &mut found);
     proximity(problem, resolved, &rects, &mut found);
     alignment(problem, resolved, &rects, &mut found);
-    keep_outs(problem, &rects, &mut found);
+    keep_outs(problem, &rects, &frames, &mut found);
     outline(problem, &rects, &mut found);
+    enclosure(problem, resolved, &rects, &frames, &mut found);
 
     let mut unchecked = Vec::new();
     if !plan.rows.is_empty() {
@@ -304,9 +316,100 @@ pub(crate) fn check_with_kinds(
     (report, found.kinds)
 }
 
+/// The placed frame of one ring.
+struct Frame<'a> {
+    /// The block that draws the ring.
+    block: usize,
+    /// Its id.
+    id: &'a str,
+    /// The placed outer rectangle: all of it belongs to the ring and its members.
+    outer: Rect,
+    /// The cavity the walls leave.
+    cavity: Rect,
+    /// The cavity less the clearance: where every member must lie.
+    inner: Rect,
+    /// The enclosed blocks, in the plan's `encloses` order.
+    members: Vec<usize>,
+}
+
+/// The frames of the plan's rings, placed as their blocks are, and which
+/// ring each block lies in.
+struct Frames<'a> {
+    /// In plan order.
+    rings: Vec<Frame<'a>>,
+    /// The enclosure a block belongs to, as an index into `rings`: a member
+    /// is in its ring's, a ring in its own, and a block outside every ring in none.
+    home: Vec<Option<usize>>,
+}
+
+impl Frames<'_> {
+    /// Whether `ring` is a ring and `other` a block it encloses.
+    fn encloses(&self, ring: usize, other: usize) -> bool {
+        self.home[ring].is_some() && self.home[ring] == self.home[other] && {
+            self.rings[self.home[ring].expect("some, checked above")].block == ring
+        }
+    }
+}
+
+/// Shrinks a rectangle by `by` on every side.
+fn inset(r: Rect, by: i64) -> Rect {
+    Rect {
+        x0: r.x0 + by,
+        y0: r.y0 + by,
+        x1: r.x1 - by,
+        y1: r.y1 - by,
+    }
+}
+
+fn area(r: Rect) -> i64 {
+    (r.x1 - r.x0) * (r.y1 - r.y0)
+}
+
+fn frames<'a>(
+    problem: &'a Problem,
+    plan: &LayoutPlan,
+    resolved: &Resolved<'_>,
+    rects: &[Rect],
+) -> Frames<'a> {
+    let mut frames = Frames {
+        rings: Vec::new(),
+        home: vec![None; problem.blocks.len()],
+    };
+    for e in crate::validate::enclosures(plan, &resolved.blocks) {
+        let block = &problem.blocks[e.ring];
+        let ring = block
+            .ring
+            .as_ref()
+            .expect("validated: a ring has its frame");
+        let outer = rects[e.ring];
+        let k = frames.rings.len();
+        frames.rings.push(Frame {
+            block: e.ring,
+            id: block.id.as_str(),
+            outer,
+            cavity: inset(outer, ring.wall),
+            inner: inset(outer, ring.wall + ring.clearance),
+            members: e.members.clone(),
+        });
+        frames.home[e.ring] = Some(k);
+        for m in &e.members {
+            frames.home[*m] = Some(k);
+        }
+    }
+    frames
+}
+
 /// Overlap for every pair, then spacing for every pair. The two are separate
 /// constraints: an overlapping pair breaks both if it has a positive minimum.
-fn pairwise(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: &mut Found) {
+/// A ring and the block it encloses are not a pair: the enclosure pass judges
+/// them by the frame.
+fn pairwise(
+    problem: &Problem,
+    resolved: &Resolved<'_>,
+    rects: &[Rect],
+    frames: &Frames<'_>,
+    found: &mut Found,
+) {
     let overrides: std::collections::BTreeMap<(usize, usize), i64> = problem
         .spacings
         .iter()
@@ -317,7 +420,12 @@ fn pairwise(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: &
         })
         .collect();
     let id = |i: usize| problem.blocks[i].id.as_str();
-    let pairs = || (0..rects.len()).flat_map(|i| (i + 1..rects.len()).map(move |j| (i, j)));
+    // A ring's outer rectangle holds its members on purpose.
+    let pairs = || {
+        (0..rects.len())
+            .flat_map(|i| (i + 1..rects.len()).map(move |j| (i, j)))
+            .filter(|&(i, j)| !(frames.encloses(i, j) || frames.encloses(j, i)))
+    };
 
     for (i, j) in pairs() {
         let area = overlap_area(rects[i], rects[j]);
@@ -489,17 +597,22 @@ fn alignment(problem: &Problem, resolved: &Resolved<'_>, rects: &[Rect], found: 
     }
 }
 
-fn keep_outs(problem: &Problem, rects: &[Rect], found: &mut Found) {
+/// A ring is judged by its walls: a keep-out inside its cavity touches no
+/// material, and the members are judged on their own.
+fn keep_outs(problem: &Problem, rects: &[Rect], frames: &Frames<'_>, found: &mut Found) {
     for keep_out in &problem.keep_outs {
-        for (block, &rect) in problem.blocks.iter().zip(rects) {
-            let area = overlap_area(rect, keep_out.rect);
-            if area > 0 {
+        for (b, &rect) in rects.iter().enumerate() {
+            let mut shared = overlap_area(rect, keep_out.rect);
+            if let Some(k) = frames.home[b].filter(|&k| frames.rings[k].block == b) {
+                shared -= overlap_area(frames.rings[k].cavity, keep_out.rect);
+            }
+            if shared > 0 {
                 found.add(
                     Kind::KeepOut,
                     Some(&keep_out.id),
-                    &[&block.id],
+                    &[problem.blocks[b].id.as_str()],
                     Quantity::OverlapArea,
-                    Value::Integer(area),
+                    Value::Integer(shared),
                     Relation::Equal,
                     Value::Integer(0),
                 );
@@ -513,8 +626,7 @@ fn outline(problem: &Problem, rects: &[Rect], found: &mut Found) {
         return;
     };
     for (block, &rect) in problem.blocks.iter().zip(rects) {
-        let inside = overlap_area(rect, *outline);
-        let outside = (rect.x1 - rect.x0) * (rect.y1 - rect.y0) - inside;
+        let outside = area(rect) - overlap_area(rect, *outline);
         if outside > 0 {
             found.add(
                 Kind::Outline,
@@ -524,6 +636,99 @@ fn outline(problem: &Problem, rects: &[Rect], found: &mut Found) {
                 Value::Integer(outside),
                 Relation::Equal,
                 Value::Integer(0),
+            );
+        }
+    }
+}
+
+/// Every ring, in plan order: its members in `encloses` order, then the other
+/// blocks in problem order, then each symmetry axis of its members.
+fn enclosure(
+    problem: &Problem,
+    resolved: &Resolved<'_>,
+    rects: &[Rect],
+    frames: &Frames<'_>,
+    found: &mut Found,
+) {
+    for (k, frame) in frames.rings.iter().enumerate() {
+        let in_ring = |b: usize| frames.home[b] == Some(k);
+        for &m in &frame.members {
+            let outside = area(rects[m]) - overlap_area(rects[m], frame.inner);
+            if outside > 0 {
+                found.add(
+                    Kind::Enclosure,
+                    Some(frame.id),
+                    &[problem.blocks[m].id.as_str()],
+                    Quantity::OutsideArea,
+                    Value::Integer(outside),
+                    Relation::Equal,
+                    Value::Integer(0),
+                );
+            }
+        }
+        for (b, block) in problem.blocks.iter().enumerate() {
+            if in_ring(b) {
+                continue;
+            }
+            let shared = overlap_area(rects[b], frame.outer);
+            if shared > 0 {
+                found.add(
+                    Kind::Enclosure,
+                    Some(frame.id),
+                    &[block.id.as_str()],
+                    Quantity::OverlapArea,
+                    Value::Integer(shared),
+                    Relation::Equal,
+                    Value::Integer(0),
+                );
+            } else if gap(rects[b], frame.outer) == 0 {
+                // Edge or corner contact reaches the reserved region too.
+                found.add(
+                    Kind::Enclosure,
+                    Some(frame.id),
+                    &[block.id.as_str()],
+                    Quantity::Gap,
+                    Value::Integer(0),
+                    Relation::AtLeast,
+                    Value::Integer(1),
+                );
+            }
+        }
+        for (axis, &twice) in problem.symmetry_axes.iter().zip(&resolved.axes) {
+            let first = match axis.pairs.first() {
+                Some(pair) => pair.a.as_str(),
+                None => axis.self_symmetric[0].as_str(),
+            };
+            if frames.home[resolved.blocks[first]] != Some(k) {
+                continue;
+            }
+            // Validation puts every member of the axis in this ring.
+            let (low, high) = match axis.axis {
+                Axis::Vertical => (2 * frame.cavity.x0, 2 * frame.cavity.x1),
+                Axis::Horizontal => (2 * frame.cavity.y0, 2 * frame.cavity.y1),
+            };
+            if (low..=high).contains(&twice) {
+                continue;
+            }
+            let (relation, bound) = if twice < low {
+                (Relation::AtLeast, low)
+            } else {
+                (Relation::AtMost, high)
+            };
+            let blocks: Vec<&str> = axis
+                .pairs
+                .iter()
+                .flat_map(|p| [p.a.as_str(), p.b.as_str()])
+                .chain(axis.self_symmetric.iter().map(String::as_str))
+                .collect();
+            found.add(
+                Kind::Enclosure,
+                Some(frame.id),
+                &blocks,
+                Quantity::TwiceAxisPosition,
+                Value::Integer(twice),
+                relation,
+                Value::Integer(bound),
             );
         }
     }

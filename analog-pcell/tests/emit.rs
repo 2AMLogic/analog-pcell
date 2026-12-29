@@ -79,9 +79,10 @@ fn report(block: &Json) -> Json {
         "pdk": {"name": "sky130A", "variant": "sky130A", "version": "open_pdks f6eeac7d"},
         "dbu_um": 0.001,
         "bbox_um": {"x0": um("x0"), "y0": um("y0"), "x1": um("x1"), "y1": um("y1")},
-        "ports": block["pins"]
-            .as_array()
-            .unwrap()
+        "ports": block
+            .get("pins")
+            .and_then(Json::as_array)
+            .unwrap_or(&Vec::new())
             .iter()
             .map(|pin| json!({
                 "name": pin["name"],
@@ -1673,4 +1674,107 @@ fn the_routers_routes_of_unpaired_nets_are_handed_over() {
     assert_eq!((tree.net.as_str(), two.net.as_str()), ("N", "M"));
     assert!(!tree.legs.is_empty() && tree.waypoints_um.is_empty());
     assert!(two.legs.is_empty() && !two.waypoints_um.is_empty());
+}
+
+/// The ring fixture: a legal placement of a ring around three groups, with a
+/// block outside it, and a compose setup for it.
+fn ringed(scratch: &Scratch) -> (Json, Json, Placement, Json) {
+    let fixture = repository().join("analog-pcell/tests/fixtures/ring");
+    let problem = json_of(&fixture.join("problem.json"));
+    let plan = json_of(&fixture.join("plan.json"));
+    let placement: Placement = serde_json::from_value(json_of(&fixture.join("pass.json"))).unwrap();
+    write_reports(scratch, &problem);
+    let setup = json!({
+        "schema": "analog-pcell.compose_setup/1",
+        "pdk": {"variant": "sky130A"},
+        "blocks": problem["blocks"].as_array().unwrap().iter().map(|block| json!({
+            "id": block["id"], "generator_report": format!("gen/{}.json", block["id"].as_str().unwrap())
+        })).collect::<Vec<_>>(),
+        "options": {"cell_name": "top", "output": "top.gds"}
+    });
+    (problem, plan, placement, setup)
+}
+
+#[test]
+fn a_ringed_placement_is_refused_before_any_request() {
+    let scratch = Scratch::new();
+    let (problem, plan, placement, setup) = ringed(&scratch);
+    let refused = EmitError::Enclosure {
+        rings: vec!["guard".to_owned()],
+    };
+    let error = run(&scratch, &problem, &plan, &placement, &setup).unwrap_err();
+    assert_eq!(error, refused);
+    let shown = error.to_string();
+    assert!(shown.contains("guard ring(s) guard"), "{shown}");
+    assert!(shown.contains("klt.gen_compose.request/1"), "{shown}");
+    assert!(shown.contains("options.check_placement"), "{shown}");
+    // With routes too: the refusal comes before any route is read, so even
+    // an empty routes document, or one that disagrees with the problem, is
+    // never reached.
+    let empty =
+        Routes::from_json(r#"{"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": []}"#)
+            .unwrap();
+    assert_eq!(
+        run_routed(&scratch, &problem, &plan, &placement, &setup, Some(&empty)).unwrap_err(),
+        refused
+    );
+    let stray = Routes::from_json(
+        r#"{"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": [
+            {"name": "nowhere", "segments": [{"layer": "m1", "x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run_routed(&scratch, &problem, &plan, &placement, &setup, Some(&stray)).unwrap_err(),
+        refused
+    );
+    // A broken ringed placement is refused with its report, as for any placement.
+    let mut moved = serde_json::to_value(&placement).unwrap();
+    moved["blocks"][4]["x"] = json!(100);
+    moved["blocks"][4]["y"] = json!(120);
+    let placement: Placement = serde_json::from_value(moved).unwrap();
+    assert!(matches!(
+        run(&scratch, &problem, &plan, &placement, &setup),
+        Err(EmitError::Violations(_))
+    ));
+
+    // The command exits 2, names the ring and writes nothing.
+    let ringed_setup = setup;
+    std::fs::copy(
+        repository().join("analog-pcell/tests/fixtures/ring/plan.json"),
+        scratch.path().join("plan.json"),
+    )
+    .unwrap();
+    scratch.write("problem.json", &problem.to_string());
+    scratch.write("placement.json", &placement_json(&ringed(&scratch).2));
+    scratch.write("compose-setup.json", &ringed_setup.to_string());
+    let output = scratch.path().join("build/compose-request.json");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    for routes in [None, Some(&empty)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_analog-pcell"));
+        command
+            .current_dir(scratch.path())
+            .arg("emit")
+            .arg("--problem")
+            .arg(scratch.path().join("problem.json"))
+            .arg("--placement")
+            .arg(scratch.path().join("placement.json"))
+            .arg("--setup")
+            .arg(scratch.path().join("compose-setup.json"))
+            .arg("--output")
+            .arg(&output);
+        if let Some(routes) = routes {
+            scratch.write("routes.json", &serde_json::to_string(routes).unwrap());
+            command
+                .arg("--routes")
+                .arg(scratch.path().join("routes.json"));
+        }
+        let done = command.output().unwrap();
+        assert_eq!(done.status.code(), Some(2), "{done:?}");
+        let stderr = String::from_utf8(done.stderr).unwrap();
+        assert!(stderr.contains("guard ring(s) guard"), "{stderr}");
+        assert!(stderr.contains("klt.gen_compose.request/1"), "{stderr}");
+        assert!(done.stdout.is_empty());
+        assert!(!output.exists(), "no request was written");
+    }
 }
