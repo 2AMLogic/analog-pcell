@@ -17,6 +17,12 @@
 //! via count, those of the larger current. Obstacles, the grid and the
 //! resistance all use the chosen widths.
 //!
+//! With `routing.grid.pin_tracks` the tracks are no longer evenly spaced: the
+//! lattice is joined by every net pin's coordinates and closed under
+//! reflection about the paired axes. Tracks may then be arbitrarily close, so
+//! clearance between nets is taken from the drawn rectangles of both, and each
+//! path is checked against its own net's geometry before it is kept.
+//!
 //! For each pair, `a` is routed on its side of the axis against the obstacles
 //! and their mirror images, and `b` is the exact mirror image of the result.
 //! The symmetrised obstacles make that valid: whatever `a` avoids, `b` avoids
@@ -33,7 +39,7 @@
 //! the same inputs give the same bytes on every platform.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeSet, BinaryHeap};
 
 use serde::Serialize;
 
@@ -44,6 +50,7 @@ use crate::model::{
     ViaChange, ROUTES_SCHEMA,
 };
 use crate::route_check::{self, Report as CheckReport};
+use crate::route_clean::{self, Quad, Shape};
 use crate::validate::{self, Resolved, Widths};
 
 /// Schema identifier of the report.
@@ -61,6 +68,9 @@ pub const MAX_VIAS: usize = 4096;
 pub const MAX_NOT_ROUTED: usize = 256;
 /// Most grid nodes per layer the outline may hold.
 pub const MAX_GRID_NODES: usize = 1 << 18;
+/// With pin tracks, most searches repeated for one pin because the path found
+/// would have broken its own net's geometry rules; then the net has no route.
+pub const MAX_CLEANUP_RETRIES: usize = 256;
 
 /// How the router ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -216,9 +226,10 @@ pub struct Report {
 ///
 /// Pins and wires meet only on grid nodes, so every pin on a net must be a
 /// node of the routing grid, and the grid must mirror onto itself about every
-/// axis that has a pair; both are input errors. The outline is the routing
-/// region. Nets are routed in `routing.pairs` order, `a` before `b`, and the
-/// unpaired ones after them in `problem.nets` order; a net
+/// axis that has a pair; both are input errors. `routing.grid.pin_tracks`
+/// adds the tracks that make both hold for every pin inside the outline. The
+/// outline is the routing region. Nets are routed in `routing.pairs` order,
+/// `a` before `b`, and the unpaired ones after them in `problem.nets` order; a net
 /// that finds no route when its turn comes fails the whole run, and the
 /// failure names the nets routed before it rather than claiming the problem
 /// is impossible.
@@ -252,7 +263,7 @@ pub fn route(
             || validate::partner_of(problem, net).is_some_and(|p| problem.nets[p].current.is_some())
     };
     // Every net is sized, so the pair's partner and the report agree; only
-    // the routed nets are drawn, so only their widths get obstacles.
+    // the routed nets are drawn, so only their footprints get obstacles.
     let sizing: Vec<Sizing> = (0..problem.nets.len())
         .map(|n| {
             Sizing::new(
@@ -261,7 +272,10 @@ pub fn route(
             )
         })
         .collect();
-    let mut drawn: Vec<[i64; 2]> = routed.iter().map(|&n| sizing[n].width).collect();
+    let mut drawn: Vec<Footprint> = routed
+        .iter()
+        .map(|&n| sizing[n].footprint(routing))
+        .collect();
     drawn.sort_unstable();
     drawn.dedup();
     let sizing = Gauges { sizing, drawn };
@@ -303,7 +317,10 @@ pub fn route(
                 .max(sizing.sizing[n].width[1])
         },
     );
-    let grid = Grid::new(routing, outline, widest)?;
+    let mut grid = Grid::new(routing, outline, widest)?;
+    if routing.grid.pin_tracks {
+        grid.add_pin_tracks(problem, routing, &resolved, outline, widest)?;
+    }
     let axes = Axes::new(problem, routing, &resolved, &grid)?;
     let pins = Pins::new(problem, routing, &resolved, &grid)?;
     let mut board = Board::new(problem, routing, &resolved, &axes, pins, grid, &sizing);
@@ -321,7 +338,12 @@ pub fn route(
         let mut independent = true;
         if let Some(side) = side {
             if board.pins.mirror(ia, ib, axis, &board.grid) {
-                match board.route_net(ia, Set::Mirrored(slot), axis.range(side, &board.grid)) {
+                let set = Set::Mirrored {
+                    slot,
+                    partner: ib,
+                    side,
+                };
+                match board.route_net(ia, set, axis.range(side, &board.grid)) {
                     Ok((route_a, used_a)) => {
                         let mut route_b = mirror(&route_a, axis);
                         route_b.name = pair.b.clone();
@@ -329,8 +351,8 @@ pub fn route(
                             .iter()
                             .filter_map(|&v| board.grid.mirror(v, axis))
                             .collect();
-                        board.reserve(&used_a, ia);
-                        board.reserve(&used_b, ib);
+                        board.reserve(&used_a, &route_a, ia);
+                        board.reserve(&used_b, &route_b, ib);
                         let exact = board.resistance(ia, &route_a);
                         nets.push(net_report(
                             routing,
@@ -379,14 +401,14 @@ pub fn route(
                     Ok(found) => found,
                     Err(cause) => return failed(with_after(cause, &done)),
                 };
-            board.reserve(&used_a, ia);
+            board.reserve(&used_a, &route_a, ia);
             done.push(pair.a.clone());
             let (route_b, used_b) =
                 match board.route_net(ib, Set::Real, (Range::all(), Range::all())) {
                     Ok(found) => found,
                     Err(cause) => return failed(with_after(cause, &done)),
                 };
-            board.reserve(&used_b, ib);
+            board.reserve(&used_b, &route_b, ib);
             done.push(pair.b.clone());
             let (ea, eb) = (
                 board.resistance(ia, &route_a),
@@ -425,7 +447,7 @@ pub fn route(
             Ok(found) => found,
             Err(cause) => return failed(with_after(cause, &done)),
         };
-        board.reserve(&used, n);
+        board.reserve(&used, &route, n);
         done.push(problem.nets[n].name.clone());
         let exact = board.resistance(n, &route);
         nets.push(net_report(
@@ -544,10 +566,16 @@ fn mirror(route: &Route, axis: &AxisInfo) -> Route {
 #[derive(Clone, Copy)]
 enum Set {
     Real,
-    Mirrored(usize),
+    /// The obstacles and their images about the axis of `slot`, for the net
+    /// on `side` of it whose mirror image is `partner`.
+    Mirrored {
+        slot: usize,
+        partner: usize,
+        side: Side,
+    },
 }
 
-/// A half-open band of node indices a search may use.
+/// A closed band of node indices a search may use.
 #[derive(Clone, Copy)]
 struct Range {
     low: i64,
@@ -578,32 +606,31 @@ enum Side {
 struct AxisInfo {
     vertical: bool,
     twice: i64,
-    /// Node index `i` across the axis maps to `c - i`.
-    c: i64,
 }
 
 impl AxisInfo {
     /// The columns and rows a mirrored route of `side` may use: those that
-    /// map onto the grid, on that side of the axis.
+    /// map onto the grid, on that side of the axis. They are consecutive.
     fn range(&self, side: Side, grid: &Grid) -> (Range, Range) {
-        let half = |count: usize| {
-            let count = count as i64;
-            let (low, high) = ((self.c - (count - 1)).max(0), self.c.min(count - 1));
-            match side {
-                Side::Low => Range {
-                    low,
-                    high: high.min((self.c - 1).div_euclid(2)),
-                },
-                Side::High => Range {
-                    low: low.max(self.c.div_euclid(2) + 1),
-                    high,
-                },
-            }
+        let tracks = if self.vertical { &grid.xs } else { &grid.ys };
+        let mut band = Range {
+            low: i64::MAX,
+            high: i64::MIN,
         };
+        for (i, &at) in tracks.iter().enumerate() {
+            let here = match side {
+                Side::Low => 2 * at < self.twice,
+                Side::High => 2 * at > self.twice,
+            };
+            if here && tracks.binary_search(&(self.twice - at)).is_ok() {
+                band.low = band.low.min(i as i64);
+                band.high = band.high.max(i as i64);
+            }
+        }
         if self.vertical {
-            (half(grid.cols), Range::all())
+            (band, Range::all())
         } else {
-            (Range::all(), half(grid.rows))
+            (Range::all(), band)
         }
     }
 }
@@ -635,8 +662,12 @@ impl Axes {
             }
             let vertical = problem.symmetry_axes[k].axis == Axis::Vertical;
             let twice = resolved.axes[k];
-            let origin = if vertical { grid.x } else { grid.y };
-            if (twice - 2 * origin) % grid.pitch != 0 {
+            let origin = if vertical {
+                routing.grid.x
+            } else {
+                routing.grid.y
+            };
+            if !routing.grid.pin_tracks && (twice - 2 * origin) % grid.pitch != 0 {
                 return Err(InputError::new(
                     Document::Problem,
                     "routing.grid",
@@ -646,11 +677,7 @@ impl Axes {
                     ),
                 ));
             }
-            list.push(AxisInfo {
-                vertical,
-                twice,
-                c: (twice - 2 * origin) / grid.pitch,
-            });
+            list.push(AxisInfo { vertical, twice });
             slots[k] = Some(list.len() - 1);
         }
         Ok(Axes { list, slots })
@@ -692,30 +719,14 @@ fn ceil_div(a: i64, b: i64) -> i64 {
     -(-a).div_euclid(b)
 }
 
-/// Smallest node index whose doubled coordinate plus `shift` may exceed `bound`.
-fn above(bound: i64, shift: i64, origin: i64, pitch: i64) -> i64 {
-    (bound - shift - 2 * origin).div_euclid(2 * pitch) - 1
-}
-
-/// Largest node index whose doubled coordinate plus `shift` may be below `bound`.
-fn below(bound: i64, shift: i64, origin: i64, pitch: i64) -> i64 {
-    (bound - shift - 2 * origin).div_euclid(2 * pitch) + 1
-}
-
-/// Clamps a loose index range to the grid.
-fn between(low: i64, high: i64, count: usize) -> Option<(usize, usize)> {
-    let low = low.max(0);
-    let high = high.min(count as i64 - 1);
-    (low <= high).then_some((low as usize, high as usize))
-}
-
-/// The node grid.
+/// The node grid: every column at every row, on both layers.
 struct Grid {
+    /// Distance between neighbouring tracks of the base lattice.
     pitch: i64,
-    /// x of column 0.
-    x: i64,
-    /// y of row 0.
-    y: i64,
+    /// x of every column, ascending.
+    xs: Vec<i64>,
+    /// y of every row, ascending.
+    ys: Vec<i64>,
     cols: usize,
     rows: usize,
     nodes: usize,
@@ -723,8 +734,8 @@ struct Grid {
 }
 
 impl Grid {
-    /// The nodes whose wire of the widest width any net draws fits inside
-    /// the outline.
+    /// The lattice nodes whose wire of the widest width any net draws fits
+    /// inside the outline.
     fn new(routing: &Routing, outline: Rect, widest: i64) -> Result<Self, InputError> {
         let (pitch, gx, gy) = (routing.grid.pitch, routing.grid.x, routing.grid.y);
         let spacing = [routing.layers[0].spacing, routing.layers[1].spacing];
@@ -736,56 +747,154 @@ impl Grid {
         let (x, cols) = span(outline.x0, outline.x1, gx);
         let (y, rows) = span(outline.y0, outline.y1, gy);
         let nodes = cols.saturating_mul(rows);
-        if nodes == 0 {
-            return Err(InputError::new(
-                Document::Problem,
-                "outline",
-                "holds no routing grid node",
-            ));
+        let limit = MAX_GRID_NODES as i64;
+        // With pin tracks an empty lattice may still be given nodes.
+        let pinned = routing.grid.pin_tracks;
+        if nodes == 0 && !pinned {
+            return Err(no_node());
         }
-        if nodes > MAX_GRID_NODES as i64 {
+        if nodes > limit || cols > limit || rows > limit {
             return Err(InputError::new(
                 Document::Problem,
                 "routing.grid",
                 format!("the outline holds {nodes} nodes per layer, at most {MAX_GRID_NODES}"),
             ));
         }
-        let (cols, rows, nodes) = (cols as usize, rows as usize, nodes as usize);
-        Ok(Grid {
+        let tracks = |first: i64, count: i64| (0..count).map(|i| first + i * pitch).collect();
+        let mut grid = Grid {
             pitch,
-            x,
-            y,
-            cols,
-            rows,
-            nodes,
+            xs: tracks(x, cols),
+            ys: tracks(y, rows),
+            cols: 0,
+            rows: 0,
+            nodes: 0,
             spacing,
-        })
+        };
+        grid.count();
+        Ok(grid)
+    }
+
+    fn count(&mut self) {
+        self.cols = self.xs.len();
+        self.rows = self.ys.len();
+        self.nodes = self.cols * self.rows;
+    }
+
+    /// Adds the coordinates of every net pin, then closes the columns under
+    /// reflection about every vertical paired axis and the rows about every
+    /// horizontal one. Only tracks a wire of the widest width fits on are
+    /// kept, so a pin outside them stays off the grid.
+    fn add_pin_tracks(
+        &mut self,
+        problem: &Problem,
+        routing: &Routing,
+        resolved: &Resolved<'_>,
+        outline: Rect,
+        widest: i64,
+    ) -> Result<(), InputError> {
+        let too_many = || {
+            InputError::new(
+                Document::Problem,
+                "routing.grid",
+                format!(
+                    "the lattice and pin tracks hold more than {MAX_GRID_NODES} nodes per layer"
+                ),
+            )
+        };
+        let pins: Vec<(i64, i64)> = problem
+            .nets
+            .iter()
+            .flat_map(|net| &net.pins)
+            .map(|p| {
+                let b = resolved.blocks[p.block.as_str()];
+                let pin = resolved.shapes[b]
+                    .pins
+                    .iter()
+                    .find(|q| q.name == p.pin)
+                    .expect("validated");
+                placed_pin(pin, resolved.placed[b])
+            })
+            .collect();
+        let close = |tracks: &[i64],
+                     pins: Vec<i64>,
+                     low: i64,
+                     high: i64,
+                     vertical: bool|
+         -> Result<Vec<i64>, InputError> {
+            let images: BTreeSet<i64> = routing
+                .pairs
+                .iter()
+                .filter_map(|pair| {
+                    let k = problem
+                        .symmetry_axes
+                        .iter()
+                        .position(|a| a.id == pair.axis)
+                        .expect("validated");
+                    ((problem.symmetry_axes[k].axis == Axis::Vertical) == vertical)
+                        .then_some(resolved.axes[k])
+                })
+                .collect();
+            let fits = |at: i64| 2 * at - widest >= 2 * low && 2 * at + widest <= 2 * high;
+            let mut set: BTreeSet<i64> = tracks.iter().copied().collect();
+            set.extend(pins.into_iter().filter(|&at| fits(at)));
+            let mut open: Vec<i64> = set.iter().copied().collect();
+            while let Some(at) = open.pop() {
+                for &twice in &images {
+                    let image = twice - at;
+                    if fits(image) && set.insert(image) {
+                        open.push(image);
+                        // Parallel axes can fill the outline; stop early.
+                        if set.len() > MAX_GRID_NODES {
+                            return Err(too_many());
+                        }
+                    }
+                }
+                if set.len() > MAX_GRID_NODES {
+                    return Err(too_many());
+                }
+            }
+            Ok(set.into_iter().collect())
+        };
+        self.xs = close(
+            &self.xs,
+            pins.iter().map(|p| p.0).collect(),
+            outline.x0,
+            outline.x1,
+            true,
+        )?;
+        self.ys = close(
+            &self.ys,
+            pins.iter().map(|p| p.1).collect(),
+            outline.y0,
+            outline.y1,
+            false,
+        )?;
+        if self.xs.len().saturating_mul(self.ys.len()) > MAX_GRID_NODES {
+            return Err(too_many());
+        }
+        self.count();
+        if self.nodes == 0 {
+            return Err(no_node());
+        }
+        Ok(())
     }
 
     /// The column of a coordinate, when it is one.
     fn column(&self, x: i64) -> Option<usize> {
-        self.index(x - self.x, self.cols)
+        self.xs.binary_search(&x).ok()
     }
 
     /// The row of a coordinate, when it is one.
     fn row(&self, y: i64) -> Option<usize> {
-        self.index(y - self.y, self.rows)
-    }
-
-    fn index(&self, offset: i64, count: usize) -> Option<usize> {
-        if offset.rem_euclid(self.pitch) != 0 {
-            return None;
-        }
-        let i = offset.div_euclid(self.pitch);
-        (0..count as i64).contains(&i).then_some(i as usize)
+        self.ys.binary_search(&y).ok()
     }
 
     fn cx(&self, i: usize) -> i64 {
-        self.x + self.pitch * i as i64
+        self.xs[i]
     }
 
     fn cy(&self, j: usize) -> i64 {
-        self.y + self.pitch * j as i64
+        self.ys[j]
     }
 
     fn flat(&self, layer: usize, i: usize, j: usize) -> usize {
@@ -800,39 +909,100 @@ impl Grid {
     /// The node that mirrors `flat` about the axis, when it is on the grid.
     fn mirror(&self, flat: usize, axis: &AxisInfo) -> Option<usize> {
         let (layer, i, j) = self.unflat(flat);
-        let (count, index) = if axis.vertical {
-            (self.cols, i as i64)
+        if axis.vertical {
+            let m = self.column(axis.twice - self.cx(i))?;
+            Some(self.flat(layer, m, j))
         } else {
-            (self.rows, j as i64)
-        };
-        let m = axis.c - index;
-        (0..count as i64).contains(&m).then(|| {
-            if axis.vertical {
-                self.flat(layer, m as usize, j)
-            } else {
-                self.flat(layer, i, m as usize)
-            }
-        })
+            let m = self.row(axis.twice - self.cy(j))?;
+            Some(self.flat(layer, i, m))
+        }
     }
+
+    /// Forbid the step of a run nearest a same-net breach. On a wire,
+    /// project the gap onto the run and select the edge at that coordinate.
+    fn forbid_step(&self, bits: &mut [u8], run: [usize; 2], at: [i64; 2]) {
+        let (l0, i0, j0) = self.unflat(run[0]);
+        let (l1, i1, j1) = self.unflat(run[1]);
+        let edge = |tracks: &[i64], lo, hi, pos| {
+            lo + tracks[lo..hi]
+                .partition_point(|&v| 2 * v <= pos)
+                .saturating_sub(1)
+        };
+        if l0 != l1 {
+            bits[run[0]] |= VIA;
+        } else if j0 == j1 {
+            let i = edge(&self.xs, i0, i1, at[0]);
+            bits[self.flat(l0, i, j0)] |= EAST;
+        } else {
+            let j = edge(&self.ys, j0, j1, at[1]);
+            bits[self.flat(l0, i0, j)] |= NORTH;
+        }
+    }
+
+    /// Blocks moves whose drawn rectangle overlaps `r` on this layer.
+    /// The uniform grid also reserves a wire-width square at each node.
+    fn mark(&self, bits: &mut [u8], layer: usize, footprint: Footprint, r: Quad, exempt: &[usize]) {
+        let width = footprint.wire[layer];
+        let across = |t: &[i64], lo: i64, hi: i64, span: i64| {
+            t.partition_point(|&c| 2 * c + span <= lo)..t.partition_point(|&c| 2 * c - span < hi)
+        };
+        let along = |t: &[i64], lo: i64, hi: i64| {
+            let edges = t.len().saturating_sub(1);
+            t[t.len() - edges..].partition_point(|&c| 2 * c <= lo)
+                ..t[..edges].partition_point(|&c| 2 * c < hi)
+        };
+        let ([dx, dy], bit) = match footprint.via {
+            Some(spans) => (spans, VIA),
+            None => ([width, width], NODE),
+        };
+        let columns = across(&self.xs, r[0], r[2], dx);
+        for j in across(&self.ys, r[1], r[3], dy) {
+            for i in columns.clone() {
+                let v = self.flat(layer, i, j);
+                if !exempt.contains(&v) {
+                    bits[v] |= bit;
+                }
+            }
+        }
+        // An east edge spans columns i and i + 1; a north edge rows j and j + 1.
+        let east = along(&self.xs, r[0], r[2]);
+        for j in across(&self.ys, r[1], r[3], width) {
+            for i in east.clone() {
+                bits[self.flat(layer, i, j)] |= EAST;
+            }
+        }
+        let north = along(&self.ys, r[1], r[3]);
+        for i in across(&self.xs, r[0], r[2], width) {
+            for j in north.clone() {
+                bits[self.flat(layer, i, j)] |= NORTH;
+            }
+        }
+    }
+}
+
+fn no_node() -> InputError {
+    InputError::new(Document::Problem, "outline", "holds no routing grid node")
 }
 
 const NODE: u8 = 1;
 const EAST: u8 = 2;
 const NORTH: u8 = 4;
+/// A layer change is blocked if either layer has this bit at its center.
+const VIA: u8 = 8;
 const FREE: i32 = -1;
 /// Owner of a node reserved for a mirror image that nothing drew.
 const PHANTOM: i32 = -2;
 
-/// What a search must avoid: fixed obstacles, one set per pair of widths the
+/// What a search must avoid: fixed obstacles, one set per footprint the
 /// nets draw, and the nodes other nets own.
 struct Obstacles {
-    /// The fixed bits for each distinct `[width on layer 0, width on layer 1]`.
-    fixed: Vec<([i64; 2], Vec<u8>)>,
+    /// The fixed bits for each distinct wire and via footprint.
+    fixed: Vec<(Footprint, Vec<u8>)>,
     owner: Vec<i32>,
 }
 
 impl Obstacles {
-    fn new(grid: &Grid, drawn: &[[i64; 2]]) -> Self {
+    fn new(grid: &Grid, drawn: &[Footprint]) -> Self {
         Obstacles {
             fixed: drawn
                 .iter()
@@ -842,93 +1012,30 @@ impl Obstacles {
         }
     }
 
-    fn bits(&self, width: [i64; 2]) -> &[u8] {
+    fn bits(&self, footprint: Footprint) -> &[u8] {
         &self
             .fixed
             .iter()
-            .find(|(w, _)| *w == width)
-            .expect("every net's widths are drawn")
+            .find(|(f, _)| *f == footprint)
+            .expect("every routed footprint has an obstacle set")
             .1
-    }
-
-    /// Blocks every node and edge whose wire of `width` on `layer` meets the
-    /// doubled rectangle `r`, except the nodes in `exempt`. Touching is allowed.
-    fn mark(&mut self, grid: &Grid, layer: usize, width: [i64; 2], r: [i64; 4], exempt: &[usize]) {
-        let bits = &mut self
-            .fixed
-            .iter_mut()
-            .find(|(w, _)| *w == width)
-            .expect("every net's widths are drawn")
-            .1;
-        let (w, p) = (width[layer], grid.pitch);
-        let (x_lo, x_hi) = (above(r[0], w, grid.x, p), below(r[2], -w, grid.x, p));
-        let (y_lo, y_hi) = (above(r[1], w, grid.y, p), below(r[3], -w, grid.y, p));
-        let meets_node = |cx: i64, cy: i64| {
-            2 * cx + w > r[0] && 2 * cx - w < r[2] && 2 * cy + w > r[1] && 2 * cy - w < r[3]
-        };
-        if let Some((il, ih)) = between(x_lo, x_hi, grid.cols) {
-            if let Some((jl, jh)) = between(y_lo, y_hi, grid.rows) {
-                for j in jl..=jh {
-                    for i in il..=ih {
-                        let (cx, cy) = (grid.cx(i), grid.cy(j));
-                        if meets_node(cx, cy) {
-                            let v = grid.flat(layer, i, j);
-                            if !exempt.contains(&v) {
-                                bits[v] |= NODE;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // An east edge spans columns i and i + 1; a north edge rows j and j + 1.
-        if let Some((jl, jh)) = between(y_lo, y_hi, grid.rows) {
-            if let Some((il, ih)) = between(
-                above(r[0], 2 * p, grid.x, p),
-                below(r[2], 0, grid.x, p),
-                grid.cols - 1,
-            ) {
-                for j in jl..=jh {
-                    let cy = grid.cy(j);
-                    if 2 * cy + w > r[1] && 2 * cy - w < r[3] {
-                        for i in il..=ih {
-                            let cx = grid.cx(i);
-                            if 2 * cx + 2 * p > r[0] && 2 * cx < r[2] {
-                                bits[grid.flat(layer, i, j)] |= EAST;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((il, ih)) = between(x_lo, x_hi, grid.cols) {
-            if let Some((jl, jh)) = between(
-                above(r[1], 2 * p, grid.y, p),
-                below(r[3], 0, grid.y, p),
-                grid.rows - 1,
-            ) {
-                for i in il..=ih {
-                    let cx = grid.cx(i);
-                    if 2 * cx + w > r[0] && 2 * cx - w < r[2] {
-                        for j in jl..=jh {
-                            let cy = grid.cy(j);
-                            if 2 * cy + 2 * p > r[1] && 2 * cy < r[3] {
-                                bits[grid.flat(layer, i, j)] |= NORTH;
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
-/// Every net's sizing, and the distinct pairs of widths the router draws.
+/// A wire's width on each layer and, on pin tracks, the dimensions of a
+/// layer change. An east or north step ends flush at both node centers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Footprint {
+    wire: [i64; 2],
+    via: Option<[i64; 2]>,
+}
+
+/// Every net's sizing, and the distinct footprints the router draws.
 struct Gauges {
     /// Per net.
     sizing: Vec<Sizing>,
     /// Sorted and deduplicated: one obstacle set is built for each.
-    drawn: Vec<[i64; 2]>,
+    drawn: Vec<Footprint>,
 }
 
 /// One net's wire widths and via count, with the exact costs they give.
@@ -972,10 +1079,21 @@ impl Sizing {
         }
     }
 
-    /// Resistance of one track step on layer `l`, in milliohms times the
-    /// scale: what the search adds up.
-    fn step(&self, l: usize, pitch: i64) -> u128 {
-        self.per_unit[l] / 1000 * pitch as u128
+    fn footprint(&self, routing: &Routing) -> Footprint {
+        let size = routing.via.size;
+        Footprint {
+            wire: self.width,
+            via: routing
+                .grid
+                .pin_tracks
+                .then_some([size * self.count as i64, size]),
+        }
+    }
+
+    /// Resistance of a track step of `span` on layer `l`, in milliohms times
+    /// the scale: what the search adds up.
+    fn step(&self, l: usize, span: i64) -> u128 {
+        self.per_unit[l] / 1000 * span as u128
     }
 
     /// Resistance of one layer change in milliohms times the scale.
@@ -1040,8 +1158,12 @@ impl Pins {
         let mut side: Option<Side> = None;
         for &v in &self.nets[net] {
             let (_, i, j) = grid.unflat(v);
-            let index = (if axis.vertical { i } else { j }) as i64;
-            let here = match (2 * index).cmp(&axis.c) {
+            let at = if axis.vertical {
+                grid.cx(i)
+            } else {
+                grid.cy(j)
+            };
+            let here = match (2 * at).cmp(&axis.twice) {
                 std::cmp::Ordering::Less => Side::Low,
                 std::cmp::Ordering::Greater => Side::High,
                 std::cmp::Ordering::Equal => return None,
@@ -1080,7 +1202,7 @@ struct Board<'a> {
     routing: &'a Routing,
     pins: Pins,
     grid: Grid,
-    /// Every net's widths and via count, and the pairs of widths drawn.
+    /// Every net's widths and via count, and the footprints drawn.
     gauges: &'a Gauges,
     real: Obstacles,
     /// Per axis slot, the obstacles and their mirror images about that axis.
@@ -1089,6 +1211,9 @@ struct Board<'a> {
     axes: Vec<AxisInfo>,
     /// The tree of the net being routed, and the search's memory.
     working: Working,
+    /// With pin tracks, every net's pins and drawn wires and vias so far, as
+    /// `(net, layer, rectangle)`.
+    copper: Vec<(usize, usize, Quad)>,
 }
 
 impl<'a> Board<'a> {
@@ -1127,15 +1252,23 @@ impl<'a> Board<'a> {
                 Symmetry::None => None,
                 Symmetry::About(k) => grid.mirror(v, &axes.list[k]),
             };
-            // Every width sees the obstacles, each inflated by its own wire.
-            for &widths in drawn {
+            for (footprint, bits) in &mut set.fixed {
+                let mut mark = |layer, rect, exempt: &[usize]| {
+                    grid.mark(bits, layer, *footprint, rect, exempt);
+                    if let Symmetry::About(k) = symmetry {
+                        let far: Vec<_> = exempt.iter().filter_map(|&v| about(v)).collect();
+                        grid.mark(
+                            bits,
+                            layer,
+                            *footprint,
+                            flip_rect(rect, &axes.list[k]),
+                            &far,
+                        );
+                    }
+                };
                 for keep_out in &problem.keep_outs {
                     for layer in 0..2 {
-                        let r = doubled(keep_out.rect);
-                        set.mark(&grid, layer, widths, r, &[]);
-                        if let Symmetry::About(k) = symmetry {
-                            set.mark(&grid, layer, widths, flip_rect(r, &axes.list[k]), &[]);
-                        }
+                        mark(layer, doubled(keep_out.rect), &[]);
                     }
                 }
                 for (b, block) in problem.blocks.iter().enumerate() {
@@ -1156,15 +1289,7 @@ impl<'a> Board<'a> {
                             box_d[2] + pad(layer),
                             box_d[3] + pad(layer),
                         ];
-                        let exempt = pin_nodes(b, layer);
-                        set.mark(&grid, layer, widths, around, &exempt);
-                        if let Symmetry::About(k) = symmetry {
-                            let far = exempt
-                                .iter()
-                                .filter_map(|&v| grid.mirror(v, &axes.list[k]))
-                                .collect::<Vec<_>>();
-                            set.mark(&grid, layer, widths, flip_rect(around, &axes.list[k]), &far);
-                        }
+                        mark(layer, around, &pin_nodes(b, layer));
                     }
                 }
             }
@@ -1190,7 +1315,18 @@ impl<'a> Board<'a> {
             .map(|k| build(Symmetry::About(k)))
             .collect();
         let working = Working::new(grid.nodes);
+        let mut copper = Vec::new();
+        if routing.grid.pin_tracks {
+            for (net, nodes) in pins.nets.iter().enumerate() {
+                for &v in nodes {
+                    let (l, i, j) = grid.unflat(v);
+                    let pin = square(grid.cx(i), grid.cy(j), routing.layers[l].width);
+                    copper.push((net, l, pin));
+                }
+            }
+        }
         Board {
+            copper,
             problem,
             routing,
             pins,
@@ -1201,6 +1337,58 @@ impl<'a> Board<'a> {
             axes: axes.list.clone(),
             working,
         }
+    }
+
+    /// With pin tracks, the net's obstacle bits: the fixed ones, and every
+    /// wire step or via row that would touch another net's copper along an
+    /// edge or come closer than the spacing. Against a mirrored set the
+    /// images of all copper but the partner's count too, and the wire must
+    /// stay clear of its own image.
+    fn clearance(&self, net: usize, set: Set, footprint: Footprint, fixed: &[u8]) -> Vec<u8> {
+        let mut bits = fixed.to_vec();
+        let mut block = |layer: usize, r: Quad| {
+            let s = self.grid.spacing[layer];
+            let grown = |dx: i64, dy: i64| [r[0] - dx, r[1] - dy, r[2] + dx, r[3] + dy];
+            if s > 0 {
+                self.grid
+                    .mark(&mut bits, layer, footprint, grown(2 * s, 2 * s), &[]);
+            } else {
+                // Shared edges, but not shared corners.
+                self.grid
+                    .mark(&mut bits, layer, footprint, grown(1, 0), &[]);
+                self.grid
+                    .mark(&mut bits, layer, footprint, grown(0, 1), &[]);
+            }
+        };
+        for &(owner, layer, r) in &self.copper {
+            if owner != net {
+                block(layer, r);
+            }
+            if let Set::Mirrored { slot, partner, .. } = set {
+                if owner != partner {
+                    block(layer, flip_rect(r, &self.axes[slot]));
+                }
+            }
+        }
+        if let Set::Mirrored { slot, side, .. } = set {
+            let axis = &self.axes[slot];
+            let far = i64::MAX / 4;
+            for layer in 0..2 {
+                // The gap to the image is twice the distance to the axis.
+                // At zero spacing, shared edges still need to be excluded.
+                let edge = axis.twice - self.grid.spacing[layer].max(1);
+                let mut beyond = if axis.vertical {
+                    [edge, -far, far, far]
+                } else {
+                    [-far, edge, far, far]
+                };
+                if side == Side::High {
+                    beyond = flip_rect(beyond, axis);
+                }
+                self.grid.mark(&mut bits, layer, footprint, beyond, &[]);
+            }
+        }
+        bits
     }
 
     /// Routes the net as a tree against `set`, within `ranges`.
@@ -1226,15 +1414,23 @@ impl<'a> Board<'a> {
             self.routing.layers[0].id.as_str(),
             self.routing.layers[1].id.as_str(),
         ];
-        let sizing = &self.gauges.sizing[net];
+        let sizing = self.gauges.sizing[net];
+        let pinned = self.routing.grid.pin_tracks;
         let obstacles = match set {
             Set::Real => &self.real,
-            Set::Mirrored(k) => &self.mirrored[k],
+            Set::Mirrored { slot, .. } => &self.mirrored[slot],
         };
-        let bits = Bits {
-            fixed: obstacles.bits(sizing.width),
-            owner: &obstacles.owner,
-        };
+        let footprint = sizing.footprint(self.routing);
+        let fixed = obstacles.bits(footprint);
+        let cleared = pinned.then(|| self.clearance(net, set, footprint, fixed));
+        let fixed = cleared.as_deref().unwrap_or(fixed);
+        // The net's own geometry: its pins, then each accepted path.
+        let mut own: Vec<Shape> = self
+            .copper
+            .iter()
+            .filter(|c| c.0 == net)
+            .map(|&(_, layer, r)| Shape::pin(layer, r))
+            .collect();
         for (k, &v) in self.pins.nets[net].iter().enumerate() {
             if self.working.tree.own[v] {
                 continue;
@@ -1246,8 +1442,33 @@ impl<'a> Board<'a> {
                 used.push(v);
                 continue;
             }
-            let path = search(&self.grid, sizing, bits, &mut self.working, net, ranges, v)
-                .ok_or_else(no_route)?;
+            // Elements forbidden because a path through them broke a rule.
+            let mut forbidden: Option<Vec<u8>> = None;
+            let mut retries = 0;
+            let path = loop {
+                let bits = Bits {
+                    fixed: forbidden.as_deref().unwrap_or(fixed),
+                    owner: &obstacles.owner,
+                };
+                let path = search(&self.grid, &sizing, bits, &mut self.working, net, ranges, v)
+                    .ok_or_else(no_route)?;
+                if !pinned {
+                    break path;
+                }
+                let drawn = shapes(&self.grid, &sizing, self.routing.via.size, &path);
+                let new: Vec<Shape> = drawn.iter().map(|d| d.0).collect();
+                let Some((bad, at)) = route_clean::first_breach(&own, &new, self.grid.spacing)
+                else {
+                    own.extend(new);
+                    break path;
+                };
+                retries += 1;
+                if retries > MAX_CLEANUP_RETRIES {
+                    return Err(no_route());
+                }
+                let bits = forbidden.get_or_insert_with(|| fixed.to_vec());
+                self.grid.forbid_step(bits, drawn[bad].1, at);
+            };
             for &u in &path {
                 if !self.working.tree.own[u] {
                     self.working.tree.own[u] = true;
@@ -1255,7 +1476,7 @@ impl<'a> Board<'a> {
                 }
                 used.push(u);
             }
-            append(&self.grid, &ids, sizing, &path, &mut route);
+            append(&self.grid, &ids, &sizing, &path, &mut route);
             if route.segments.len() > MAX_SEGMENTS || route.vias.len() > MAX_VIAS {
                 return Err(Cause::DocumentLimit { net: name });
             }
@@ -1264,7 +1485,8 @@ impl<'a> Board<'a> {
     }
 
     /// Gives the net's nodes to it, in every set: really, and as mirror images.
-    fn reserve(&mut self, used: &[usize], net: usize) {
+    /// With pin tracks its drawn rectangles become copper to keep clear of.
+    fn reserve(&mut self, used: &[usize], route: &Route, net: usize) {
         for &v in used {
             self.real.owner[v] = net as i32;
         }
@@ -1278,6 +1500,19 @@ impl<'a> Board<'a> {
                     }
                 }
             }
+        }
+        if !self.routing.grid.pin_tracks {
+            return;
+        }
+        for s in &route.segments {
+            let l = self.layer(&s.layer);
+            let w = self.gauges.sizing[net].width[l];
+            let r = wire_rect(s.x0, s.y0, s.x1, s.y1, w);
+            self.copper.push((net, l, r));
+        }
+        for v in &route.vias {
+            let r = via_row(v.x, v.y, self.routing.via.size, v.count);
+            self.copper.extend([(net, 0, r), (net, 1, r)]);
         }
     }
 
@@ -1304,6 +1539,63 @@ impl<'a> Board<'a> {
     }
 }
 
+/// A square of side `side` about a point, in doubled coordinates.
+fn square(x: i64, y: i64, side: i64) -> Quad {
+    [2 * x - side, 2 * y - side, 2 * x + side, 2 * y + side]
+}
+
+/// The row of `count` via squares along x about a point, doubled.
+fn via_row(x: i64, y: i64, size: i64, count: usize) -> Quad {
+    let half = size * count as i64;
+    [2 * x - half, 2 * y - size, 2 * x + half, 2 * y + size]
+}
+
+/// Collinear runs, each given by its two ends in increasing flat-index
+/// order. On this row-major grid consecutive steps in one direction have
+/// the same signed stride. A layer change is always a run of one step.
+fn runs(mut path: &[usize]) -> impl Iterator<Item = [usize; 2]> + '_ {
+    std::iter::from_fn(move || {
+        let (&start, tail) = path.split_first()?;
+        let stride = *tail.first()? as isize - start as isize;
+        let end = 1 + tail
+            .windows(2)
+            .take_while(|s| s[1] as isize - s[0] as isize == stride)
+            .count();
+        let last = path[end];
+        path = &path[end..];
+        Some([start.min(last), start.max(last)])
+    })
+}
+
+/// The copper each run draws, with its endpoints for a possible retry.
+fn shapes(grid: &Grid, sizing: &Sizing, via: i64, path: &[usize]) -> Vec<(Shape, [usize; 2])> {
+    let mut drawn = Vec::new();
+    for run in runs(path) {
+        let (l0, i0, j0) = grid.unflat(run[0]);
+        let (l1, i1, j1) = grid.unflat(run[1]);
+        let (x0, y0) = (grid.cx(i0), grid.cy(j0));
+        if l0 != l1 {
+            let r = via_row(x0, y0, via, sizing.count);
+            for layer in 0..2 {
+                drawn.push((Shape::via(layer, r), run));
+            }
+        } else {
+            let r = wire_rect(x0, y0, grid.cx(i1), grid.cy(j1), sizing.width[l0]);
+            drawn.push((Shape::wire(l0, r), run));
+        }
+    }
+    drawn
+}
+
+/// The doubled rectangle of an ordered segment with flush ends.
+fn wire_rect(x0: i64, y0: i64, x1: i64, y1: i64, width: i64) -> Quad {
+    if y0 == y1 {
+        [2 * x0, 2 * y0 - width, 2 * x1, 2 * y0 + width]
+    } else {
+        [2 * x0 - width, 2 * y0, 2 * x0 + width, 2 * y1]
+    }
+}
+
 /// The mirror image of a doubled rectangle about an axis.
 fn flip_rect(r: [i64; 4], axis: &AxisInfo) -> [i64; 4] {
     if axis.vertical {
@@ -1315,9 +1607,9 @@ fn flip_rect(r: [i64; 4], axis: &AxisInfo) -> [i64; 4] {
 
 /// Adds a path's wires and vias to a route, merging collinear neighbours.
 fn append(grid: &Grid, ids: &[&str; 2], sizing: &Sizing, path: &[usize], route: &mut Route) {
-    for step in path.windows(2) {
-        let (l0, i0, j0) = grid.unflat(step[0]);
-        let (l1, i1, j1) = grid.unflat(step[1]);
+    for [start, end] in runs(path) {
+        let (l0, i0, j0) = grid.unflat(start);
+        let (l1, i1, j1) = grid.unflat(end);
         if l0 != l1 {
             route.vias.push(ViaChange {
                 x: grid.cx(i0),
@@ -1328,34 +1620,32 @@ fn append(grid: &Grid, ids: &[&str; 2], sizing: &Sizing, path: &[usize], route: 
         }
         let (x0, y0, x1, y1) = (grid.cx(i0), grid.cy(j0), grid.cx(i1), grid.cy(j1));
         let horizontal = y0 == y1;
-        let (a, b) = if horizontal { (x0, x1) } else { (y0, y1) };
-        let (lo, hi) = (a.min(b), a.max(b));
         if let Some(last) = route.segments.last_mut() {
             // A new branch can start anywhere on the tree. Merge only when
             // the intervals on the same line meet.
             let joins = last.layer == ids[l0]
                 && if horizontal {
-                    last.y0 == y0 && last.y1 == y0 && last.x0 <= hi && lo <= last.x1
+                    last.y0 == y0 && last.y1 == y0 && last.x0 <= x1 && x0 <= last.x1
                 } else {
-                    last.x0 == x0 && last.x1 == x0 && last.y0 <= hi && lo <= last.y1
+                    last.x0 == x0 && last.x1 == x0 && last.y0 <= y1 && y0 <= last.y1
                 };
             if joins {
                 if horizontal {
-                    last.x0 = last.x0.min(lo);
-                    last.x1 = last.x1.max(hi);
+                    last.x0 = last.x0.min(x0);
+                    last.x1 = last.x1.max(x1);
                 } else {
-                    last.y0 = last.y0.min(lo);
-                    last.y1 = last.y1.max(hi);
+                    last.y0 = last.y0.min(y0);
+                    last.y1 = last.y1.max(y1);
                 }
                 continue;
             }
         }
         route.segments.push(Segment {
             layer: ids[l0].to_owned(),
-            x0: if horizontal { lo } else { x0 },
-            y0: if horizontal { y0 } else { lo },
-            x1: if horizontal { hi } else { x1 },
-            y1: if horizontal { y1 } else { hi },
+            x0,
+            y0,
+            x1,
+            y1,
             width: sizing.drawn[l0],
         });
     }
@@ -1466,24 +1756,26 @@ fn search(
                 heap.push(Reverse((cand, v as u32)));
             }
         };
-        let step = sizing.step(l, grid.pitch);
+        let across = |a: i64, b: i64| sizing.step(l, b - a);
         let east = fixed[u as usize] & EAST == 0;
         let west = i > 0 && fixed[grid.flat(l, i - 1, j)] & EAST == 0;
         let north = fixed[u as usize] & NORTH == 0;
         let south = j > 0 && fixed[grid.flat(l, i, j - 1)] & NORTH == 0;
         if east && i + 1 < grid.cols && ranges.0.holds(ii + 1) {
-            relax(l, i + 1, j, step);
+            relax(l, i + 1, j, across(grid.cx(i), grid.cx(i + 1)));
         }
         if west && ranges.0.holds(ii - 1) {
-            relax(l, i - 1, j, step);
+            relax(l, i - 1, j, across(grid.cx(i - 1), grid.cx(i)));
         }
         if north && j + 1 < grid.rows && ranges.1.holds(jj + 1) {
-            relax(l, i, j + 1, step);
+            relax(l, i, j + 1, across(grid.cy(j), grid.cy(j + 1)));
         }
         if south && ranges.1.holds(jj - 1) {
-            relax(l, i, j - 1, step);
+            relax(l, i, j - 1, across(grid.cy(j - 1), grid.cy(j)));
         }
-        relax(1 - l, i, j, sizing.change());
+        if (fixed[u as usize] | fixed[grid.flat(1 - l, i, j)]) & VIA == 0 {
+            relax(1 - l, i, j, sizing.change());
+        }
     }
     None
 }
@@ -1498,4 +1790,39 @@ fn trace(w: &Working, target: usize) -> Vec<usize> {
     }
     path.reverse();
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_checks_a_straight_run_once_and_retries_at_the_gap() {
+        let problem =
+            Problem::from_json(include_str!("../tests/fixtures/route/problem.json")).unwrap();
+        let routing = problem.routing.unwrap();
+        let sizing = Sizing::new(&routing, &validate::widths_for(&routing, 0));
+        let outline = Rect {
+            x0: 0,
+            y0: -5,
+            x1: 640020,
+            y1: 5,
+        };
+        let grid = Grid::new(&routing, outline, 10).unwrap();
+        let path: Vec<_> = (0..grid.cols).rev().collect();
+        assert_eq!(path.len(), 32_001);
+
+        let drawn = shapes(&grid, &sizing, routing.via.size, &path);
+        let &[(wire, run)] = drawn.as_slice() else {
+            panic!("expected one wire, got {} shapes", drawn.len());
+        };
+        // The pin's left edge falls inside the grid edge before its center.
+        let middle = grid.cols / 2;
+        let pin = Shape::pin(0, square(grid.cx(middle), 15, 10));
+        let (_, at) = route_clean::first_breach(&[pin], &[wire], grid.spacing).unwrap();
+        let mut bits = vec![0; 2 * grid.nodes];
+        grid.forbid_step(&mut bits, run, at);
+        assert_eq!(bits[middle - 1], EAST);
+        assert_eq!(bits.iter().filter(|&&b| b != 0).count(), 1);
+    }
 }

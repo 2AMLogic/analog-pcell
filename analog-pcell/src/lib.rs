@@ -101,6 +101,7 @@ mod pattern;
 mod place;
 mod route;
 mod route_check;
+mod route_clean;
 mod shape;
 mod validate;
 
@@ -140,8 +141,8 @@ pub use place::{
 };
 pub use route::{
     route, Asymmetry, Cause as RouteCause, Length, NetReport, Outcome as RouteOutcome, PairReport,
-    Report as RouteReport, Status as RouteStatus, Width, MAX_GRID_NODES, MAX_NOT_ROUTED,
-    MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
+    Report as RouteReport, Status as RouteStatus, Width, MAX_CLEANUP_RETRIES, MAX_GRID_NODES,
+    MAX_NOT_ROUTED, MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
 };
 pub use route_check::{
     check_routes, Defect, Report as RouteCheckReport, MAX_DEFECTS, ROUTE_CHECK_SCHEMA,

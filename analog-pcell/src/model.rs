@@ -295,7 +295,8 @@ json_object! {
 }
 
 json_object! {
-    /// Where the routing grid's nodes are: `(x + i * pitch, y + j * pitch)`.
+    /// Where the routing grid's nodes are: `(x + i * pitch, y + j * pitch)`,
+    /// and with `pin_tracks` on the pins' tracks too.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     #[serde(deny_unknown_fields)]
     pub struct RoutingGrid {
@@ -305,6 +306,11 @@ json_object! {
         pub x: i64,
         /// y of a node.
         pub y: i64,
+        /// Adds tracks at every net pin's coordinates, and at their images
+        /// about the paired axes.
+        #[serialize(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
+        pub pin_tracks: bool,
     }
 }
 
