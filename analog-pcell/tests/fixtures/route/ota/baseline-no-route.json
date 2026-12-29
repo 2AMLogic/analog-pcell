@@ -1,0 +1,15 @@
+{
+  "schema": "analog-pcell.route/1",
+  "max_not_routed": 256,
+  "outcome": {
+    "status": "failed",
+    "cause": {
+      "kind": "no_route",
+      "net": "N1",
+      "after": [
+        "VOUT",
+        "VDD"
+      ]
+    }
+  }
+}

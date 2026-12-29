@@ -33,6 +33,14 @@
 //! With `routing.route_unpaired`, the nets in no pair are then routed one at a
 //! time, in document order, against the real obstacles and every earlier
 //! route. They come after the pairs, so they cannot disturb a mirrored one.
+//! With `routing.max_order_attempts`, a pass that finds no route is repeated
+//! in other orders, each from the board as the pairs left it. A pass depends
+//! only on the nets it took and their order, so an order that begins like a
+//! failed one as far as the failure fails too and is skipped. The next order
+//! is the failed one with the failing net moved to the front or, when that is
+//! already known to fail, the first order by document position that is not.
+//! Every attempt therefore differs and, with attempts enough, every order is
+//! tried or ruled out.
 //!
 //! Nothing here shares code with the route checker, so that it can judge the
 //! result. Every number is an integer and ties are broken by node order, so
@@ -71,6 +79,8 @@ pub const MAX_GRID_NODES: usize = 1 << 18;
 /// With pin tracks, most searches repeated for one pin because the path found
 /// would have broken its own net's geometry rules; then the net has no route.
 pub const MAX_CLEANUP_RETRIES: usize = 256;
+/// Largest `routing.max_order_attempts`.
+pub const MAX_ORDER_ATTEMPTS: usize = 1024;
 
 /// How the router ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -210,6 +220,33 @@ impl Outcome {
     }
 }
 
+/// How a search over unpaired net orders ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderSearchEnd {
+    /// An order routed every net.
+    Routed,
+    /// `max_attempts` were made and none succeeded; untried orders remain.
+    AttemptLimit,
+    /// Every order was tried or ruled out, and none succeeded.
+    AllOrdersFailed,
+}
+
+/// What the search over unpaired net orders did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OrderSearch {
+    /// `routing.max_order_attempts`.
+    pub max_attempts: usize,
+    /// Passes over the unpaired nets, the one in `nets` order included.
+    pub attempts: usize,
+    /// How it ended.
+    pub end: OrderSearchEnd,
+    /// The unpaired nets in the order that succeeded, at most
+    /// `MAX_ROUTE_NETS`; absent when none did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+}
+
 /// The router's report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -217,6 +254,11 @@ pub struct Report {
     pub schema: &'static str,
     /// Listing limit of `not_routed`, [`MAX_NOT_ROUTED`].
     pub max_not_routed: usize,
+    /// The search over unpaired net orders: present when
+    /// `routing.max_order_attempts` is set and the pass in `nets` order
+    /// routed every net or found no route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_search: Option<OrderSearch>,
     /// What it found.
     pub outcome: Outcome,
 }
@@ -233,6 +275,11 @@ pub struct Report {
 /// that finds no route when its turn comes fails the whole run, and the
 /// failure names the nets routed before it rather than claiming the problem
 /// is impossible.
+///
+/// With `routing.max_order_attempts`, a `no_route` among the unpaired nets
+/// starts a bounded search over their orders, the pairs' routes fixed; see
+/// [`OrderSearch`]. When it succeeds the routes are in the successful order,
+/// and when it does not the failure is that of the pass in `nets` order.
 pub fn route(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -246,6 +293,7 @@ pub fn route(
     let report = |outcome| Report {
         schema: ROUTE_SCHEMA,
         max_not_routed: MAX_NOT_ROUTED,
+        order_search: None,
         outcome,
     };
     let paired: Vec<usize> = routing
@@ -293,7 +341,7 @@ pub fn route(
             dbu_nm: problem.dbu_nm,
             nets: routes,
         };
-        Ok(report(Outcome::Routed {
+        Ok::<_, InputError>(report(Outcome::Routed {
             check: route_check::check_routes(problem, plan, placement, &routes)?,
             routes,
             nets,
@@ -442,25 +490,126 @@ pub fn route(
             });
         }
     }
-    for &n in &unpaired {
-        let (route, used) = match board.route_net(n, Set::Real, (Range::all(), Range::all())) {
-            Ok(found) => found,
-            Err(cause) => return failed(with_after(cause, &done)),
+    // The board and the history as the pairs left them: every attempt
+    // starts there.
+    let after_pairs = routing.max_order_attempts.map(|_| board.snapshot());
+    let mut order = unpaired.clone();
+    let mut attempts = 0;
+    // Beginnings of orders that are known not to succeed.
+    let mut dead: BTreeSet<Vec<usize>> = BTreeSet::new();
+    // The failure of the pass in `nets` order.
+    let mut first_failure = None;
+    loop {
+        attempts += 1;
+        let (mut nets, mut routes) = (nets.clone(), routes.clone());
+        let mut done = done.clone();
+        let mut stopped = None;
+        for (k, &n) in order.iter().enumerate() {
+            let (route, used) = match board.route_net(n, Set::Real, (Range::all(), Range::all())) {
+                Ok(found) => found,
+                Err(cause) => {
+                    stopped = Some((k, with_after(cause, &done)));
+                    break;
+                }
+            };
+            board.reserve(&used, &route, n);
+            done.push(problem.nets[n].name.clone());
+            let exact = board.resistance(n, &route);
+            nets.push(net_report(
+                routing,
+                sizing.sizing[n],
+                declared(n),
+                &problem.nets[n].name,
+                &route,
+                exact,
+            ));
+            routes.push(route);
+        }
+        let search = |end, order: Option<&[usize]>| {
+            routing.max_order_attempts.map(|max_attempts| OrderSearch {
+                max_attempts,
+                attempts,
+                end,
+                order: order.map(|o| o.iter().map(|&n| problem.nets[n].name.clone()).collect()),
+            })
         };
-        board.reserve(&used, &route, n);
-        done.push(problem.nets[n].name.clone());
-        let exact = board.resistance(n, &route);
-        nets.push(net_report(
-            routing,
-            sizing.sizing[n],
-            declared(n),
-            &problem.nets[n].name,
-            &route,
-            exact,
-        ));
-        routes.push(route);
+        let failed_at = match stopped {
+            Some((k, cause)) => {
+                // The search starts only on `no_route`.
+                if attempts == 1
+                    && (after_pairs.is_none() || matches!(cause, Cause::DocumentLimit { .. }))
+                {
+                    return failed(cause);
+                }
+                first_failure.get_or_insert(cause);
+                k
+            }
+            None => {
+                let mut report = finish(nets, pairs.clone(), routes)?;
+                let sound =
+                    matches!(&report.outcome, Outcome::Routed { check, .. } if check.satisfied);
+                // The pass in `nets` order stands whatever the checker says.
+                if attempts == 1 || sound {
+                    report.order_search = search(OrderSearchEnd::Routed, Some(&order));
+                    return Ok(report);
+                }
+                order.len() - 1
+            }
+        };
+        let (Some(limit), Some(start)) = (routing.max_order_attempts, &after_pairs) else {
+            unreachable!("only a search makes a second attempt");
+        };
+        dead.insert(order[..=failed_at].to_vec());
+        let mut promoted = order.clone();
+        promoted[..=failed_at].rotate_right(1);
+        let next = if is_live(&promoted, &dead) {
+            Some(promoted)
+        } else {
+            first_live(&unpaired, &dead)
+        };
+        let end = match next {
+            None => OrderSearchEnd::AllOrdersFailed,
+            Some(_) if attempts >= limit => OrderSearchEnd::AttemptLimit,
+            Some(next) => {
+                order = next;
+                board.restore(start);
+                continue;
+            }
+        };
+        let mut report = report(Outcome::Failed {
+            cause: first_failure.expect("the first attempt failed"),
+        });
+        report.order_search = search(end, None);
+        return Ok(report);
     }
-    finish(nets, pairs, routes)
+}
+
+/// Whether no beginning of `order` is known to fail.
+fn is_live(order: &[usize], dead: &BTreeSet<Vec<usize>>) -> bool {
+    (1..=order.len()).all(|end| !dead.contains(&order[..end]))
+}
+
+/// The first order of `nets`, by their positions there, no beginning of
+/// which is known to fail.
+fn first_live(nets: &[usize], dead: &BTreeSet<Vec<usize>>) -> Option<Vec<usize>> {
+    fn extend(prefix: &mut Vec<usize>, nets: &[usize], dead: &BTreeSet<Vec<usize>>) -> bool {
+        if prefix.len() == nets.len() {
+            return true;
+        }
+        for &n in nets {
+            if prefix.contains(&n) {
+                continue;
+            }
+            prefix.push(n);
+            if !dead.contains(prefix.as_slice()) && extend(prefix, nets, dead) {
+                return true;
+            }
+            prefix.pop();
+        }
+        false
+    }
+    let mut order = Vec::with_capacity(nets.len());
+    extend(&mut order, nets, dead).then_some(order)
 }
 
 /// Gives a no-route failure the nets that were routed before it.
@@ -1196,6 +1345,13 @@ impl Pins {
     }
 }
 
+/// What [`Board::reserve`] changes, as it was at one moment.
+struct Snapshot {
+    real: Vec<i32>,
+    mirrored: Vec<Vec<i32>>,
+    copper: usize,
+}
+
 /// The grid with its obstacle sets, and the search's working memory.
 struct Board<'a> {
     problem: &'a Problem,
@@ -1514,6 +1670,23 @@ impl<'a> Board<'a> {
             let r = via_row(v.x, v.y, self.routing.via.size, v.count);
             self.copper.extend([(net, 0, r), (net, 1, r)]);
         }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            real: self.real.owner.clone(),
+            mirrored: self.mirrored.iter().map(|s| s.owner.clone()).collect(),
+            copper: self.copper.len(),
+        }
+    }
+
+    /// Takes back every reservation made since `at`.
+    fn restore(&mut self, at: &Snapshot) {
+        self.real.owner.copy_from_slice(&at.real);
+        for (set, owner) in self.mirrored.iter_mut().zip(&at.mirrored) {
+            set.owner.copy_from_slice(owner);
+        }
+        self.copper.truncate(at.copper);
     }
 
     /// The exact resistance of a net's route: microhms times its scale.

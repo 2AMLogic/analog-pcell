@@ -1,0 +1,46 @@
+{
+  "schema": "analog-pcell.placement/1",
+  "dbu_nm": 1,
+  "blocks": [
+    {
+      "id": "m1",
+      "x": 1965,
+      "y": 150,
+      "orientation": "none"
+    },
+    {
+      "id": "m2",
+      "x": 1965,
+      "y": 5090,
+      "orientation": "mirror_y"
+    },
+    {
+      "id": "m3",
+      "x": 150,
+      "y": 5890,
+      "orientation": "none"
+    },
+    {
+      "id": "m4",
+      "x": 3930,
+      "y": 5890,
+      "orientation": "mirror_x"
+    },
+    {
+      "id": "m5",
+      "x": 125,
+      "y": 1710,
+      "orientation": "none"
+    }
+  ],
+  "axes": [
+    {
+      "id": "diff",
+      "twice_position": 5240
+    },
+    {
+      "id": "load",
+      "twice_position": 4080
+    }
+  ]
+}
