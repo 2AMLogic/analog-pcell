@@ -5,14 +5,13 @@
 * M2, is the inverting input; VINP, at the gate of M1, is the other one.
 * Every device is drawn with W = 1.0 um and L = 0.6 um.
 *
-* The bodies are stated as drawn. Each block draws four tap pads, but nothing
-* names or routes them, so no body reaches a named net: the three NMOS bodies
-* share the deck's synthesized substrate net VSUBS, and each PMOS block has
-* its own untied n-well, WELL3 for M3 and WELL4 for M4.
-.subckt ota5 VINP VINN VBIAS VDD VSS VOUT N1 TAIL VSUBS
-M1 N1 VINP TAIL VSUBS nfet L=0.6U W=1.0U
-M2 VOUT VINN TAIL VSUBS nfet L=0.6U W=1.0U
-M3 N1 N1 VDD WELL3 pfet L=0.6U W=1.0U
-M4 VOUT N1 VDD WELL4 pfet L=0.6U W=1.0U
-M5 TAIL VBIAS VSS VSUBS nfet L=0.6U W=1.0U
+* The bodies are tied as a real amplifier ties them: the PMOS bodies to VDD
+* and the NMOS bodies to VSS, through the four tap pads of each block, which
+* are routed as pins of those two nets.
+.subckt ota5 VINP VINN VBIAS VDD VSS VOUT N1 TAIL
+M1 N1 VINP TAIL VSS nfet L=0.6U W=1.0U
+M2 VOUT VINN TAIL VSS nfet L=0.6U W=1.0U
+M3 N1 N1 VDD VDD pfet L=0.6U W=1.0U
+M4 VOUT N1 VDD VDD pfet L=0.6U W=1.0U
+M5 TAIL VBIAS VSS VSS nfet L=0.6U W=1.0U
 .ends

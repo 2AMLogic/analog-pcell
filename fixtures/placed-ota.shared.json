@@ -78,6 +78,39 @@
           { "block": "m5", "pin": "TAP_PAD3" }
         ]
       }
+    ],
+    "routed-ota-gf180mcu": [
+      {
+        "net": "VDD",
+        "pins": [
+          { "block": "m3", "pin": "TAP_PAD0" },
+          { "block": "m3", "pin": "TAP_PAD1" },
+          { "block": "m3", "pin": "TAP_PAD2" },
+          { "block": "m3", "pin": "TAP_PAD3" },
+          { "block": "m4", "pin": "TAP_PAD0" },
+          { "block": "m4", "pin": "TAP_PAD1" },
+          { "block": "m4", "pin": "TAP_PAD2" },
+          { "block": "m4", "pin": "TAP_PAD3" }
+        ]
+      },
+      {
+        "net": "VSS",
+        "pins": [
+          { "block": "m5", "pin": "U0_S" },
+          { "block": "m1", "pin": "TAP_PAD0" },
+          { "block": "m1", "pin": "TAP_PAD1" },
+          { "block": "m1", "pin": "TAP_PAD2" },
+          { "block": "m1", "pin": "TAP_PAD3" },
+          { "block": "m2", "pin": "TAP_PAD0" },
+          { "block": "m2", "pin": "TAP_PAD1" },
+          { "block": "m2", "pin": "TAP_PAD2" },
+          { "block": "m2", "pin": "TAP_PAD3" },
+          { "block": "m5", "pin": "TAP_PAD0" },
+          { "block": "m5", "pin": "TAP_PAD1" },
+          { "block": "m5", "pin": "TAP_PAD2" },
+          { "block": "m5", "pin": "TAP_PAD3" }
+        ]
+      }
     ]
   }
 }

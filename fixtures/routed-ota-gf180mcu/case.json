@@ -7,5 +7,9 @@
   "pdk_version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
   "seed": 7,
   "moves": 20000,
+  "lvs_mismatches": [
+    { "name": "m3-body-on-vss", "device": "M3", "body": "VSS" },
+    { "name": "m1-body-on-vdd", "device": "M1", "body": "VDD" }
+  ],
   "drawn_layers": { "Metal1": "34/0", "Metal2": "36/0", "via": "35/0" }
 }

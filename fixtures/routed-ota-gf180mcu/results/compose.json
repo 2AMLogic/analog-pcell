@@ -54,21 +54,6 @@
       "direction_deg": 90,
       "block": "m5",
       "port": "U0_G"
-    },
-    {
-      "name": "VSS",
-      "net": "VSS",
-      "layer": {
-        "datatype": 0,
-        "layer": 34,
-        "name": null
-      },
-      "x_um": -0.77,
-      "y_um": 2.87,
-      "width_um": 1.0,
-      "direction_deg": 180,
-      "block": "m5",
-      "port": "U0_S"
     }
   ],
   "blocks": [
@@ -225,10 +210,42 @@
         {
           "block": "m4",
           "port": "U0_S"
+        },
+        {
+          "block": "m3",
+          "port": "TAP_PAD0"
+        },
+        {
+          "block": "m3",
+          "port": "TAP_PAD1"
+        },
+        {
+          "block": "m3",
+          "port": "TAP_PAD2"
+        },
+        {
+          "block": "m3",
+          "port": "TAP_PAD3"
+        },
+        {
+          "block": "m4",
+          "port": "TAP_PAD0"
+        },
+        {
+          "block": "m4",
+          "port": "TAP_PAD1"
+        },
+        {
+          "block": "m4",
+          "port": "TAP_PAD2"
+        },
+        {
+          "block": "m4",
+          "port": "TAP_PAD3"
         }
       ],
       "routed": true,
-      "route_length_um": 12.32,
+      "route_length_um": 77.9,
       "status": "routed",
       "landed_on_block": true,
       "legs": [
@@ -244,7 +261,143 @@
             }
           ],
           "routed": true,
-          "route_length_um": 12.32,
+          "route_length_um": 20.22,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m3",
+              "port": "TAP_PAD0"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 2.2199999999999998,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m3",
+              "port": "TAP_PAD1"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 3.6399999999999997,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m3",
+              "port": "TAP_PAD2"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 3.8,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m3",
+              "port": "TAP_PAD3"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 5.22,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m4",
+              "port": "TAP_PAD0"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 18.04,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m4",
+              "port": "TAP_PAD1"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 10.659999999999998,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m4",
+              "port": "TAP_PAD2"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 6.339999999999999,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m3",
+              "port": "U0_S"
+            },
+            {
+              "block": "m4",
+              "port": "TAP_PAD3"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 7.759999999999999,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -272,7 +425,7 @@
         }
       ],
       "routed": true,
-      "route_length_um": 69.00000000000001,
+      "route_length_um": 66.5,
       "status": "routed",
       "landed_on_block": true,
       "legs": [
@@ -288,7 +441,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 19.82,
+          "route_length_um": 23.059999999999995,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -305,7 +458,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 21.870000000000005,
+          "route_length_um": 25.11,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -322,7 +475,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 27.310000000000006,
+          "route_length_um": 18.33,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -346,7 +499,7 @@
         }
       ],
       "routed": true,
-      "route_length_um": 14.0,
+      "route_length_um": 15.5,
       "status": "routed",
       "landed_on_block": true,
       "legs": [
@@ -379,7 +532,274 @@
             }
           ],
           "routed": true,
-          "route_length_um": 6.300000000000001,
+          "route_length_um": 7.8,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        }
+      ]
+    },
+    {
+      "net": "VSS",
+      "pins": [
+        {
+          "block": "m5",
+          "port": "U0_S"
+        },
+        {
+          "block": "m1",
+          "port": "TAP_PAD0"
+        },
+        {
+          "block": "m1",
+          "port": "TAP_PAD1"
+        },
+        {
+          "block": "m1",
+          "port": "TAP_PAD2"
+        },
+        {
+          "block": "m1",
+          "port": "TAP_PAD3"
+        },
+        {
+          "block": "m2",
+          "port": "TAP_PAD0"
+        },
+        {
+          "block": "m2",
+          "port": "TAP_PAD1"
+        },
+        {
+          "block": "m2",
+          "port": "TAP_PAD2"
+        },
+        {
+          "block": "m2",
+          "port": "TAP_PAD3"
+        },
+        {
+          "block": "m5",
+          "port": "TAP_PAD0"
+        },
+        {
+          "block": "m5",
+          "port": "TAP_PAD1"
+        },
+        {
+          "block": "m5",
+          "port": "TAP_PAD2"
+        },
+        {
+          "block": "m5",
+          "port": "TAP_PAD3"
+        }
+      ],
+      "routed": true,
+      "route_length_um": 113.66000000000003,
+      "status": "routed",
+      "landed_on_block": true,
+      "legs": [
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m1",
+              "port": "TAP_PAD0"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 7.98,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m1",
+              "port": "TAP_PAD1"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 4.5,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m1",
+              "port": "TAP_PAD2"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 10.880000000000003,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m1",
+              "port": "TAP_PAD3"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 17.580000000000002,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m2",
+              "port": "TAP_PAD0"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 9.399999999999999,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m2",
+              "port": "TAP_PAD1"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 5.26,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m2",
+              "port": "TAP_PAD2"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 23.86,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m2",
+              "port": "TAP_PAD3"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 19.720000000000002,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "TAP_PAD0"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 2.2199999999999998,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "TAP_PAD1"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 4.040000000000001,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "TAP_PAD2"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 3.4000000000000004,
+          "reason": null,
+          "channel_track": 0,
+          "landed_on_block": true
+        },
+        {
+          "pins": [
+            {
+              "block": "m5",
+              "port": "U0_S"
+            },
+            {
+              "block": "m5",
+              "port": "TAP_PAD3"
+            }
+          ],
+          "routed": true,
+          "route_length_um": 4.82,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -404,12 +824,6 @@
       "net": "VBIAS",
       "block": "m5",
       "port": "U0_G",
-      "labelled": true
-    },
-    {
-      "net": "VSS",
-      "block": "m5",
-      "port": "U0_S",
       "labelled": true
     }
   ],

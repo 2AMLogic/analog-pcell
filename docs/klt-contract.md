@@ -640,7 +640,7 @@ requires `check` to name each one. It needs neither the binary, `klt` nor a
 PDK, and runs in CI. The document also names
 [the routed OTA case](#the-routed-ota-case) and
 [its `gf180mcu` counterpart](#the-routed-ota-case-on-gf180mcu), which carry the
-same axes and nets, without tap ties.
+same axes and nets; the `gf180mcu` one adds the same tap ties as this case.
 
 This case also ties its bodies, through tap pads the other processes do not
 draw here. The document's `tap_ties` lists what one case adds to the shared
@@ -1325,25 +1325,25 @@ The circuit of [the solver-placed OTA on `gf180mcu`](#the-solver-placed-ota-on-g
 with the planner's own routes drawn, under
 [`fixtures/routed-ota-gf180mcu/`](../fixtures/routed-ota-gf180mcu/). The
 `klt`, KLayout, PDK and deck pins, the five blocks, the layout plan and the
-shared axes and nets are those of `placed-ota-gf180mcu`, which stays as the
-baseline that `klt` routes itself.
+shared axes, nets and `tap_ties` are those of `placed-ota-gf180mcu`, which
+stays as the baseline that `klt` routes itself.
 
-**This case does not tie its bodies, and the baseline does.** It has no
-`tap_ties`: the tap pads are not named as pins or routed. `VSS` is a label on
-`m5.U0_S`, so there are four labelled pins (`VINP`, `VINN`, `VBIAS`, `VSS`).
-Its [own reference netlist](../fixtures/routed-ota-gf180mcu/ota5.spice) leaves
-the three NMOS bodies on the deck's substrate net `VSUBS` and each PMOS body in
-an untied n-well. Its results are therefore not a like-for-like comparison with
-the baseline's.
+**The bodies are tied, as in the baseline, by the planner's routes.** All four
+tap pads of each block are pins: `M3`'s and `M4`'s on `VDD` with the two PMOS
+sources, and `M1`'s, `M2`'s and `M5`'s on `VSS` with the `M5` source. `VSS` is
+therefore a routed net rather than a label, and the labelled pins are `VINP`,
+`VINN` and `VBIAS`. The [reference netlist](../fixtures/routed-ota-gf180mcu/ota5.spice)
+is the baseline's eight-port circuit.
 
 ### Problem and layer mapping
 
 [`problem.json`](../fixtures/routed-ota-gf180mcu/problem.json) keeps each
-`bbox` and pin position, puts every pin on `Metal1` and makes every block
-obstruct `Metal1`. `min_spacing` (0.7 µm) and the PMOS pair spacing (1.4 µm)
+`bbox` and pin position, the tap pads included, puts every pin on `Metal1` and
+makes every block obstruct `Metal1`. `min_spacing` (0.7 µm) and the PMOS pair spacing (1.4 µm)
 are the baseline's. The outline is (-2, -2) to (20, 26) µm. The grid has pitch
-0.72 µm, origin (0.41, 0.18) µm and `pin_tracks`. There are no `routing.pairs`;
-`route_unpaired` routes all four nets and `max_order_attempts` is 120.
+0.72 µm, origin (0.41, 0.02) µm and `pin_tracks`. There are no `routing.pairs`;
+`route_unpaired` routes all five nets, `max_order_attempts` is 120 and
+[`reserve_pin_pads`](formats.md#routing) is `true`.
 
 | Problem | `klt` role in `compose-setup.json` | Stream layer | Width | Spacing in the problem | Deck width, spacing | Landing pad |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1364,18 +1364,23 @@ because, at 0.28 µm, `klt gen-compose` refused two `N1` legs next to a `VDD`
 pad. The planner was at fault: neither its router nor its check drew the
 square a path fills at a bend, so both accepted routes with that square 0.24 µm
 from the pad on each axis. Both draw it now ([Issue #75](https://github.com/2AMLogic/analog-pcell/issues/75)),
-and the case routes at the deck's spacing. The lattice origin was chosen by
-trying, with `klt` in the loop: on the lattice from y = 0 no order routes it
-under that rule, at 0.28 or 0.34 µm.
+and the case routes at the deck's spacing.
+
+**The tap ties need reserved pads and another lattice origin.** With both, the
+order search routes the five nets. Without `reserve_pin_pads`, all 63 orders it
+attempts or rules out fail; with it, but on the origin (0.41, 0.18) µm this
+case used before the ties, the search ends the same way after 54 attempts. The
+origin was chosen by trying. To reproduce either failure, make that one change
+in a copy of `problem.json` and run `analog-pcell route` on it with the
+placement `place --seed 7 --moves 20000` finds.
 
 ### Results as recorded
 
 Recorded by `scripts/klt-emit.py update --case fixtures/routed-ota-gf180mcu`
 with the pinned build, from the placement `place --seed 7 --moves 20000` finds
-(`moves_used` 2516, area 158 695 200 and wirelength 40 520 database units).
-The arrangement, orientations and area are the baseline's; the outline moves
-the origins, and the wirelength is over the four shared nets only, without the
-tap ties.
+(`moves_used` 2516, area 158 695 200 and wirelength 64 040 database units).
+The arrangement, orientations, area and wirelength are the baseline's; the
+outline moves the origins.
 
 | Block | Origin (µm) | Orientation |
 | --- | --- | --- |
@@ -1386,32 +1391,49 @@ tap ties.
 | `m5` | (-0.98, 2.37) | `none` |
 
 The order search ends `routed` on attempt 4 of at most 120, with the unpaired
-order `VOUT`, `TAIL`, `N1`, `VDD`. The route check is satisfied. Every wire is
-on `Metal2`, and the layer changes are at pins only, so `Metal1` carries pads
-and no wire.
+order `TAIL`, `VOUT`, `N1`, `VDD`, `VSS`. The route check is satisfied and
+`not_routed_count` is 0. Most of the wire is on `Metal2`; `VDD` and `VSS` also
+run on `Metal1`, and each of them changes layer twice away from a pin.
 
-| Net | Planner length (µm) | Model resistance (µΩ) | Request | `klt` legs (µm) |
-| --- | --- | --- | --- | --- |
-| `VOUT` | 4.28 | 10 375 714 | one path | 4.28 |
-| `VDD` | 12.32 | 12 960 000 | one path | 12.32 |
-| `N1` | 27.31 | 26 778 214 | three `legs[]` | 19.82, 21.87, 27.31 |
-| `TAIL` | 10.86 | 16 990 714 | two `legs[]` | 7.7, 6.3 |
+| Net | Pins | Planner length (µm) | Model resistance (µΩ) | Request | Sum of `klt` leg lengths (µm) |
+| --- | --- | --- | --- | --- | --- |
+| `VOUT` | 2 | 4.28 | 10 375 714 | one path | 4.28 |
+| `VDD` | 10 | 30.51 | 63 806 786 | nine `legs[]` | 77.90 |
+| `N1` | 4 | 25.90 | 26 325 000 | three `legs[]` | 66.50 |
+| `TAIL` | 3 | 11.61 | 17 231 786 | two `legs[]` | 15.50 |
+| `VSS` | 13 | 43.00 | 81 321 429 | twelve `legs[]` | 113.66 |
 
 The legs of a tree share its trunk, so their lengths sum to more than the
-planner's length. `klt` draws one pin via per leg, so the stream has 14 cuts
-for 11 layer changes. As on `sky130`, `N1` and `VOUT` are not mirrored.
+planner's length. The stream has 64 cuts and 36 landing pads on each metal for
+36 layer changes, since `klt` also draws one pin via per leg. As on `sky130`,
+`N1` and `VOUT` are not mirrored.
 
 | Stage | Result |
 | --- | --- |
-| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets and all 7 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-2, -2) to (7.48, 14.74) µm, which is the blocks'. |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 5 of 5 nets and all 27 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-2, -2) to (7.48, 14.74) µm, which is the blocks'. |
 | `klt drc` | Exit 0, `status: clean`, 0 violations. 43 of the deck's 128 rules ran, 85 were inapplicable, none unchecked or unknown. The text layers 34/10 and 36/10 have no rule. |
-| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 4 warnings: two `device.body_unverified`, one `topology` and one `topology.top_level_pins_anchored`. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. All 5 devices, 8 nets and 8 pins matched with top-level pins anchored, and `body_verification.status` is `verified`. 2 warnings: one `topology` and one `topology.top_level_pins_anchored`. |
+
+As for the baseline, `case.json` lists two wrong references under
+`lvs_mismatches`, recorded in
+[`results/lvs-mismatches.json`](../fixtures/routed-ota-gf180mcu/results/lvs-mismatches.json):
+
+| Change to the reference | `klt lvs` |
+| --- | --- |
+| `M3` body from `VDD` to `VSS` | `mismatch`, 4 errors |
+| `M1` body from `VSS` to `VDD` | `mismatch`, 5 errors |
+
+**LVS alone does not show that the NMOS taps are wired**, since the substrate
+joins them whether or not `VSS` reaches them. That every tap pad is wired rests
+on the route check, on `klt gen-compose` reporting each leg to it `routed`, and
+on the shape-by-shape comparison of the stream with the routes.
 
 `clean` has the scope [the baseline states](#what-the-case-does-not-show-2):
-a curated subset of the PDK's rules, not signoff. The bodies are tied to
-nothing, so `body_verification.status` is `unverified`. LVS compared `L` and
-`W` only. The pins are labels, not routes to an edge. The drawing is checked
-as [on `sky130`](#what-the-drawing-is-checked-against).
+a curated subset of the PDK's rules, not signoff. `verified` is a statement
+about the compared body nets, not about tap distance or latch-up. LVS compared
+`L` and `W` only. The pins are labels or routed nets inside the cell, not
+routes to an edge. The drawing is checked as
+[on `sky130`](#what-the-drawing-is-checked-against).
 
 ### Regenerating
 
