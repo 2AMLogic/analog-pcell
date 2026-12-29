@@ -89,7 +89,7 @@ and every input `emit` refuses are in
 | `blocks[].ring` | for a ring | `{wall, clearance, openings}`: the frame the block draws around the groups its plan entry `encloses`. An error on a block whose plan entry encloses nothing, and on a block with `variants`: a ring is rigid. |
 | `blocks[].ring.wall` | yes | Thickness of each of the four walls, from 1 to 2^30, leaving a cavity of positive area inside `bbox`. |
 | `blocks[].ring.clearance` | yes | Least gap between a member's bounding box and the inner face of the walls, from 0 to 2^30, leaving room for a member inside the cavity. |
-| `blocks[].ring.openings[]` | no | `{side, start, end}`: a gap through one wall, where a wire may later pass. `side` is `left`, `right`, `bottom` or `top`. `start` and `end` give its extent along that wall in the block's local frame: `y` on the left and right walls, `x` on the bottom and top walls. It lies strictly inside the wall, so that the corners stay solid, with `start < end`, and two openings on one wall do not overlap. At most 32. An opening reserves access only: no check reads it, and no device may occupy the frame or leave the cavity through one. |
+| `blocks[].ring.openings[]` | no | `{side, start, end}`: a gap through one wall, where a wire may later pass. `side` is `left`, `right`, `bottom` or `top`. `start` and `end` give its extent along that wall in the block's local frame: `y` on the left and right walls, `x` on the bottom and top walls. It lies within the span of the wall that faces the cavity, from `wall` inside one end of the `bbox` to `wall` inside the other, so that the corners stay solid, with `start < end`, and two openings on one wall do not overlap. At most 32. An opening reserves access only: no check reads it, and no device may occupy the frame or leave the cavity through one. |
 | `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame, for a rigid block only. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
 | `min_spacing` | no (0) | Required gap between any two blocks. |
 | `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. It applies between a ring and the blocks outside it, and among a ring's members. Between a ring and one of its own members it is an error: the ring's `clearance` governs that gap. |
@@ -142,9 +142,10 @@ itself enclosed, and no group is enclosed twice.
 - **Outer rectangle.** The ring block's `bbox`, oriented about its local
   origin and translated by its entry, like any block. All of it belongs to the
   ring and to its members: no other block may share area with it, whether it
-  touches a wall from inside the cavity or sits wholly within it. Touching it
-  from outside is no intrusion; the spacing rule decides whether the gap is
-  enough.
+  touches a wall from inside the cavity or sits wholly within it. Edge or
+  corner contact from outside is refused too, even where the spacing is 0: a
+  block outside the ring keeps a gap of at least 1, and the spacing rule
+  decides whether that gap is enough.
 - **Cavity.** The outer rectangle less `wall` on every side. The walls are
   the ring's material.
 - **Members' rectangle.** The cavity less `clearance` on every side. Every
@@ -230,7 +231,7 @@ variant-bearing member of a ring is held to the members' rectangle by the shape 
 | `alignment` | Every block's named edge or centre is on the same line as the first block's. Centres are compared doubled. | `edge_position`, `twice_center_position` |
 | `keep_out` | No block shares area with the rectangle. Touching is allowed. A ring is judged by its walls: the area it shares less the area its cavity shares. | `overlap_area` |
 | `outline` | Every block lies inside the rectangle. | `outside_area` |
-| `enclosure` | For each ring, in the plan's order: every block the plan says it encloses lies inside the members' rectangle, cavity less `clearance`; no other block shares area with the outer rectangle, from within the cavity as much as across a wall; and a symmetry axis of its members lies across the cavity. A member that straddles a wall and a member outside the ring altogether are the same defect: the area outside the members' rectangle. | `outside_area` for a member, `overlap_area` for another block, `twice_axis_position` for an axis, `at_least` or `at_most` the cavity's doubled edge |
+| `enclosure` | For each ring, in the plan's order: every block the plan says it encloses lies inside the members' rectangle, cavity less `clearance`; no other block shares area with the outer rectangle, from within the cavity as much as across a wall; and a symmetry axis of its members lies across the cavity. A member that straddles a wall and a member outside the ring altogether are the same defect: the area outside the members' rectangle. | `outside_area` for a member, `overlap_area` for another block that shares area, `gap` (`at_least` 1) for one that only touches, `twice_axis_position` for an axis, `at_least` or `at_most` the cavity's doubled edge |
 
 ## Report (`analog-pcell.check/1`)
 
@@ -344,7 +345,7 @@ A `cause` is `{kind, ...}` with one of these kinds:
 
 | Kind | Proof | Fields |
 | --- | --- | --- |
-| `no_legal_position` | The problem has an outline, and no orientation of any shape of the block fits inside it without covering a keep-out (for a ring: no position of its walls). The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. Or the block is enclosed by a ring and no shape of it fits inside the ring's members' rectangle. | `block` |
+| `no_legal_position` | The problem has an outline, and no orientation of any shape of the block fits inside it without covering a keep-out (for a ring: no position of its walls). A legal position can be slid left and down until a block's edge, or a ring's wall, meets the outline or a keep-out, so those contacts are tried exhaustively. Or the block is enclosed by a ring and no shape of it fits inside the ring's members' rectangle. | `block` |
 | `pair_size` | The two blocks of the pair share no variant of one width and height, so their boxes can never mirror. | `axis`, `a`, `b` |
 | `parity` | No choice of shapes gives the self-symmetric blocks of the axis one parity of extent across it, so no axis position is exact for all of them. | `axis` |
 | `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
@@ -378,7 +379,7 @@ A `cause` is `{kind, ...}` with one of these kinds:
   never touches a wall, and the axis of an island inside it lies within the
   cavity. The ring's gap to another item is the widest gap any of its members
   asks of that item's blocks, less the walls and the clearance behind which the
-  members sit. `area` is the bounding box of the outer rectangles with every
+  members sit, and never less than 1, as nothing may touch a ring. `area` is the bounding box of the outer rectangles with every
   other block; `dead_space` counts the walls as the ring's material and the
   cavity as the members' room, so nothing is counted twice. A keep-out in the
   cavity and the members around it are a cost, as for any block, so a feasible

@@ -562,15 +562,17 @@ fn resolve_rings(
             if opening.start >= opening.end {
                 return doc.fail(at("end"), "needs to be greater than start");
             }
+            // The span of the wall that faces the cavity: a cut beyond it ends
+            // in the solid material of a corner.
             let (low, high) = match opening.side {
-                Wall::Left | Wall::Right => (bbox.y0, bbox.y1),
-                Wall::Bottom | Wall::Top => (bbox.x0, bbox.x1),
+                Wall::Left | Wall::Right => (bbox.y0 + ring.wall, bbox.y1 - ring.wall),
+                Wall::Bottom | Wall::Top => (bbox.x0 + ring.wall, bbox.x1 - ring.wall),
             };
-            if opening.start <= low || opening.end >= high {
+            if opening.start < low || opening.end > high {
                 return doc.fail(
                     at("start"),
                     format!(
-                        "the opening on the {} wall must lie strictly within {} < start and end < {}, so the corners stay solid",
+                        "the opening on the {} wall must face the cavity, {} <= start and end <= {}, so the corners stay solid",
                         opening.side.name(),
                         low,
                         high

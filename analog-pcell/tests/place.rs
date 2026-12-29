@@ -2557,8 +2557,10 @@ fn ring_grid_optimum(problem: &Json, plan: &Json) -> i64 {
         }
     }
     for &(ax, ay, bx, by) in &members {
-        for cx in (-50..=50).step_by(10) {
-            for cy in (-50..=50).step_by(10) {
+        // The grid, and the positions one unit off each side of the ring,
+        // which is as near as a foreign block may come.
+        for cx in (-50..=50).step_by(10).chain([-11, 41]) {
+            for cy in (-50..=50).step_by(10).chain([-11, 31]) {
                 let placement = json!({
                     "schema": "analog-pcell.placement/1", "dbu_nm": 1,
                     "blocks": [
@@ -2600,14 +2602,17 @@ fn a_ring_area_is_no_worse_than_exhaustive_enumeration() {
         ]
     });
     let reference = ring_grid_optimum(&problem, &plan);
-    assert_eq!(reference, 1500, "the foreign block beside the ring");
+    assert_eq!(
+        reference, 1530,
+        "the foreign block beside the ring, one unit off"
+    );
     for seed in 0..4 {
         let report = solve(&problem, &plan, seed, 20_000);
         let (placement, area, wirelength, dead_space) = placed(&report);
         assert_eq!(wirelength, 0);
         assert!(area <= reference, "placer {area}, reference {reference}");
         assert!(judge(&problem, &plan, placement).satisfied);
-        assert_eq!(area, 1500);
+        assert_eq!(area, 1530);
         // The walls are 40 × 30 less the 36 × 26 cavity.
         assert_eq!(area - dead_space, (1200 - 936) + 300);
         let guard = rect_of(&problem, placement, "guard");
@@ -2667,5 +2672,49 @@ fn every_ring_placement_passes_the_checker() {
                 selections_are_consistent(problem, placement);
             }
         }
+    }
+}
+
+#[test]
+fn a_ring_stopped_by_its_far_wall_is_not_proved_infeasible() {
+    // The only legal positions start at x = 1, where the cavity's right edge,
+    // not the ring's left one, meets the keep-out.
+    let plan = json!({"device_groups": [{"id": "guard", "encloses": ["a"]}, {"id": "a"}]});
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [
+            {"id": "guard", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10},
+             "ring": {"wall": 2, "clearance": 0}},
+            block("a", 1, 1)
+        ],
+        "outline": {"x0": 0, "y0": 0, "x1": 14, "y1": 10},
+        "keep_outs": [{"id": "k", "rect": {"x0": 7, "y0": 4, "x1": 9, "y1": 5}}]
+    });
+    let witness = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [{"id": "guard", "x": 1, "y": 0}, {"id": "a", "x": 3, "y": 2}]
+    });
+    let witness = Placement::from_json(&witness.to_string()).unwrap();
+    assert!(judge(&problem, &plan, &witness).satisfied);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        let (placement, _, _, _) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied);
+    }
+}
+
+#[test]
+fn a_placed_foreign_block_never_touches_a_ring() {
+    // No spacing at all: the placer still keeps one unit from the ring.
+    let (mut problem, plan) = ring_case();
+    problem["min_spacing"] = json!(0);
+    problem["spacings"] = json!([]);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, area, _, _) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied);
+        let (outer, _, _) = frame(placement);
+        assert_eq!(gap_between(rect_of(&problem, placement, "cap"), outer), 1);
+        assert_eq!(area, 361 * 200);
     }
 }

@@ -804,7 +804,7 @@ impl<'a> Model<'a> {
         let max_spacing = spacings
             .values()
             .copied()
-            .chain([min_spacing])
+            .chain([min_spacing, i64::from(!rings.is_empty())])
             .max()
             .unwrap_or(0);
         // The widest and the tallest shape of each block, so that the bounds
@@ -896,33 +896,38 @@ impl<'a> Model<'a> {
 
     /// The blocks whose rectangles lie inside the item, each with the least
     /// distance from the item's edge to it: a ring's members are behind its
-    /// walls and clearance.
-    fn constituents(&self, item: Item) -> Vec<(usize, i64)> {
-        match item {
-            Item::Block(b) => vec![(b, 0)],
-            Item::Island(k) => self.islands[k].members.iter().map(|&m| (m, 0)).collect(),
+    /// walls and clearance. Borrowed, not collected: packing asks for every
+    /// pair of items on every move.
+    fn constituents(&self, item: Item) -> impl Iterator<Item = (usize, i64)> + '_ {
+        let (frame, members, inset): (Option<usize>, &[usize], i64) = match item {
+            Item::Block(b) => (Some(b), &[], 0),
+            Item::Island(k) => (None, &self.islands[k].members, 0),
             Item::Ring(k) => {
                 let ring = &self.rings[k];
-                std::iter::once((ring.block, 0))
-                    .chain(ring.members.iter().map(|&m| (m, ring.inset)))
-                    .collect()
+                (Some(ring.block), &ring.members, ring.inset)
             }
-        }
+        };
+        frame
+            .map(|b| (b, 0))
+            .into_iter()
+            .chain(members.iter().map(move |&m| (m, inset)))
     }
 
     /// The gap two items keep, so that every block inside one is at least
-    /// its spacing from every block inside the other.
+    /// its spacing from every block inside the other. Nothing outside a ring
+    /// may touch it, so a ring keeps at least one unit whatever the spacing.
     fn gap_between(&self, a: Item, b: Item) -> i64 {
-        let (mine, yours) = (self.constituents(a), self.constituents(b));
-        mine.iter()
-            .flat_map(|&(c, ci)| {
-                yours
-                    .iter()
-                    .map(move |&(d, di)| self.spacing(c, d) - ci - di)
+        // Almost every pair of a large floorplan: one lookup, no iterators.
+        if let (Item::Block(c), Item::Block(d)) = (a, b) {
+            return self.spacing(c, d).max(0);
+        }
+        let ringed = matches!(a, Item::Ring(_)) || matches!(b, Item::Ring(_));
+        self.constituents(a)
+            .flat_map(|(c, ci)| {
+                self.constituents(b)
+                    .map(move |(d, di)| self.spacing(c, d) - ci - di)
             })
-            .max()
-            .unwrap_or(0)
-            .max(0)
+            .fold(i64::from(ringed), i64::max)
     }
 
     /// Extent of each half-item across the axis, doubled, and along it, for
@@ -1129,9 +1134,10 @@ impl<'a> Model<'a> {
     }
 
     /// Whether some orientation of the shape fits inside the outline without
-    /// covering a keep-out. The left and bottom edges of the legal positions
-    /// are the outline's and the keep-outs', so these are tried exhaustively.
-    /// For a ring, `wall` is its wall's width: its cavity covers nothing.
+    /// covering a keep-out. A legal position can be slid left and down until
+    /// material meets the outline or a keep-out, so those contacts are tried
+    /// exhaustively. For a ring, `wall` is its wall's width: its cavity covers
+    /// nothing, and the far wall, like the near one, may be what stops it.
     fn legal_position(&self, shape: Rect, wall: Option<i64>) -> bool {
         let Some(outline) = self.outline else {
             return true;
@@ -1156,10 +1162,15 @@ impl<'a> Model<'a> {
         };
         ORIENTATIONS.iter().any(|&o| {
             let local = orient(shape, o);
-            let xs = std::iter::once(outline.x0 - local.x0)
-                .chain(self.keep_outs.iter().map(|k| k.x1 - local.x0));
-            let ys = std::iter::once(outline.y0 - local.y0)
-                .chain(self.keep_outs.iter().map(|k| k.y1 - local.y0));
+            // The far wall's near edge is the cavity's far edge.
+            let far_x = wall.map(|wall| local.x1 - wall);
+            let far_y = wall.map(|wall| local.y1 - wall);
+            let xs = std::iter::once(outline.x0 - local.x0).chain(self.keep_outs.iter().flat_map(
+                move |k| std::iter::once(k.x1 - local.x0).chain(far_x.map(|far| k.x1 - far)),
+            ));
+            let ys = std::iter::once(outline.y0 - local.y0).chain(self.keep_outs.iter().flat_map(
+                move |k| std::iter::once(k.y1 - local.y0).chain(far_y.map(|far| k.y1 - far)),
+            ));
             xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
                 .any(|(x, y)| {
                     let r = moved(local, x, y);

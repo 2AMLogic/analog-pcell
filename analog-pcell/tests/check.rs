@@ -820,28 +820,44 @@ fn a_member_is_judged_by_the_inner_rectangle_to_the_unit() {
 }
 
 #[test]
-fn a_foreign_block_may_touch_a_ring_but_never_enter_it() {
+fn a_foreign_block_may_neither_touch_a_ring_nor_enter_it() {
     let (mut problem, plan, mut placement) = ringed();
-    // Corner and edge contact are no intrusion: with no minimum spacing they pass.
+    // Edge and corner contact both reach the ring, with no minimum spacing.
     problem["min_spacing"] = json!(0);
-    for (x, y) in [(5, 200), (365, 0), (5, 70), (200, -60)] {
+    for (x, y) in [(5, 200), (365, 0), (5, 70), (200, -60), (365, 200)] {
         placement["blocks"][4]["x"] = json!(x);
         placement["blocks"][4]["y"] = json!(y);
         let report = judge(&problem, &plan, &placement);
-        assert!(report.satisfied, "{x} {y}: {report:?}");
+        assert_eq!(report.violation_count, 1, "{x} {y}: {report:?}");
+        let found = enclosed(&report, "cap").unwrap();
+        assert_eq!(
+            (
+                found.quantity,
+                found.measured.clone(),
+                found.relation,
+                found.required.clone()
+            ),
+            (
+                Quantity::Gap,
+                Value::Integer(0),
+                Relation::AtLeast,
+                Value::Integer(1)
+            )
+        );
     }
-    // With a minimum spacing, the same contact is a spacing defect only.
+    // One unit away passes.
+    placement["blocks"][4]["x"] = json!(4);
+    placement["blocks"][4]["y"] = json!(200);
+    assert!(judge(&problem, &plan, &placement).satisfied);
+    // With a minimum spacing, the same contact is a spacing defect as well.
     problem["min_spacing"] = json!(5);
     placement["blocks"][4]["x"] = json!(5);
-    placement["blocks"][4]["y"] = json!(200);
     let report = judge(&problem, &plan, &placement);
-    assert_eq!(report.violation_count, 1, "{report:?}");
-    assert_eq!(
-        (
-            report.violations[0].kind,
-            report.violations[0].blocks.clone()
-        ),
-        (Kind::Spacing, vec!["guard".to_owned(), "cap".to_owned()])
+    assert_eq!(report.violation_count, 2, "{report:?}");
+    let kinds: Vec<Kind> = report.violations.iter().map(|v| v.kind).collect();
+    assert!(
+        kinds.contains(&Kind::Spacing) && kinds.contains(&Kind::Enclosure),
+        "{report:?}"
     );
     // One unit into the frame is an intrusion of that strip.
     placement["blocks"][4]["x"] = json!(64);
@@ -1136,8 +1152,8 @@ fn ring_documents_report_their_errors_by_path() {
         (0, "/blocks/0/ring/clearance", json!(1 << 30), "problem: blocks[0].ring.clearance: leaves no room for a member"),
         (0, "/blocks/0/ring/clearance", json!(0), ""),
         (0, "/blocks/0/ring/openings/0/end", json!(80), "problem: blocks[0].ring.openings[0].end: needs to be greater than start"),
-        (0, "/blocks/0/ring/openings/0/start", json!(0), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must lie strictly within 0 < start and end < 200, so the corners stay solid"),
-        (0, "/blocks/0/ring/openings/0/end", json!(200), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must lie strictly within 0 < start and end < 200"),
+        (0, "/blocks/0/ring/openings/0/start", json!(0), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must face the cavity, 10 <= start and end <= 190, so the corners stay solid"),
+        (0, "/blocks/0/ring/openings/0/end", json!(200), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must face the cavity, 10 <= start and end <= 190"),
         (0, "/blocks/0/ring/openings/1", json!({"side": "left", "start": 100, "end": 140}), "problem: blocks[0].ring.openings[1].start: overlaps openings[0] on the left wall"),
         (0, "/blocks/0/ring/openings/0/start", json!((1 << 30) + 1), "problem: blocks[0].ring.openings[0].start: 1073741825 is outside -1073741824..=1073741824"),
         (0, "/blocks/0/ring/openings", openings(33), "problem: blocks[0].ring.openings: at most 32 openings"),

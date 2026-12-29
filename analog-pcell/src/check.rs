@@ -681,6 +681,17 @@ fn enclosure(
                     Relation::Equal,
                     Value::Integer(0),
                 );
+            } else if gap(rects[b], frame.outer) == 0 {
+                // Edge or corner contact reaches the reserved region too.
+                found.add(
+                    Kind::Enclosure,
+                    Some(frame.id),
+                    &[block.id.as_str()],
+                    Quantity::Gap,
+                    Value::Integer(0),
+                    Relation::AtLeast,
+                    Value::Integer(1),
+                );
             }
         }
         for (axis, &twice) in problem.symmetry_axes.iter().zip(&resolved.axes) {
