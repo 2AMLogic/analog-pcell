@@ -11,8 +11,7 @@
   "pins": [
     { "net": "VINP", "block": "m1", "port": "U0_G" },
     { "net": "VINN", "block": "m2", "port": "U0_G" },
-    { "net": "VBIAS", "block": "m5", "port": "U0_G" },
-    { "net": "VSS", "block": "m5", "port": "U0_S" }
+    { "net": "VBIAS", "block": "m5", "port": "U0_G" }
   ],
   "routing": { "layer_role": "metal", "width_um": 0.23 },
   "options": { "cell_name": "ota5_placed", "output": "ota5_placed.gds" }

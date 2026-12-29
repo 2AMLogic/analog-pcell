@@ -9,7 +9,11 @@
       "pins": [
         { "name": "U0_S", "x": 210, "y": 500 },
         { "name": "U0_D", "x": 1390, "y": 500 },
-        { "name": "U0_G", "x": 800, "y": 1960 }
+        { "name": "U0_G", "x": 800, "y": 1960 },
+        { "name": "TAP_PAD0", "x": -650, "y": -860 },
+        { "name": "TAP_PAD1", "x": -650, "y": 3280 },
+        { "name": "TAP_PAD2", "x": 2250, "y": -860 },
+        { "name": "TAP_PAD3", "x": 2250, "y": 3280 }
       ]
     },
     {
@@ -18,7 +22,11 @@
       "pins": [
         { "name": "U0_S", "x": 210, "y": 500 },
         { "name": "U0_D", "x": 1390, "y": 500 },
-        { "name": "U0_G", "x": 800, "y": 1960 }
+        { "name": "U0_G", "x": 800, "y": 1960 },
+        { "name": "TAP_PAD0", "x": -650, "y": -860 },
+        { "name": "TAP_PAD1", "x": -650, "y": 3280 },
+        { "name": "TAP_PAD2", "x": 2250, "y": -860 },
+        { "name": "TAP_PAD3", "x": 2250, "y": 3280 }
       ]
     },
     {
@@ -27,7 +35,11 @@
       "pins": [
         { "name": "U0_S", "x": 210, "y": 500 },
         { "name": "U0_D", "x": 1390, "y": 500 },
-        { "name": "U0_G", "x": 800, "y": 1960 }
+        { "name": "U0_G", "x": 800, "y": 1960 },
+        { "name": "TAP_PAD0", "x": -650, "y": -860 },
+        { "name": "TAP_PAD1", "x": -650, "y": 3280 },
+        { "name": "TAP_PAD2", "x": 2250, "y": -860 },
+        { "name": "TAP_PAD3", "x": 2250, "y": 3280 }
       ]
     },
     {
@@ -36,7 +48,11 @@
       "pins": [
         { "name": "U0_S", "x": 210, "y": 500 },
         { "name": "U0_D", "x": 1390, "y": 500 },
-        { "name": "U0_G", "x": 800, "y": 1960 }
+        { "name": "U0_G", "x": 800, "y": 1960 },
+        { "name": "TAP_PAD0", "x": -650, "y": -860 },
+        { "name": "TAP_PAD1", "x": -650, "y": 3280 },
+        { "name": "TAP_PAD2", "x": 2250, "y": -860 },
+        { "name": "TAP_PAD3", "x": 2250, "y": 3280 }
       ]
     },
     {
@@ -45,7 +61,11 @@
       "pins": [
         { "name": "U0_S", "x": 210, "y": 500 },
         { "name": "U0_D", "x": 1390, "y": 500 },
-        { "name": "U0_G", "x": 800, "y": 1960 }
+        { "name": "U0_G", "x": 800, "y": 1960 },
+        { "name": "TAP_PAD0", "x": -650, "y": -860 },
+        { "name": "TAP_PAD1", "x": -650, "y": 3280 },
+        { "name": "TAP_PAD2", "x": 2250, "y": -860 },
+        { "name": "TAP_PAD3", "x": 2250, "y": 3280 }
       ]
     }
   ],
@@ -56,18 +76,20 @@
     { "id": "load", "axis": "vertical", "pairs": [{ "a": "m3", "b": "m4" }] }
   ],
   "nets": [
-    {
-      "name": "VOUT",
-      "pins": [
-        { "block": "m2", "pin": "U0_D" },
-        { "block": "m4", "pin": "U0_D" }
-      ]
-    },
+    { "name": "VOUT", "pins": [{ "block": "m2", "pin": "U0_D" }, { "block": "m4", "pin": "U0_D" }] },
     {
       "name": "VDD",
       "pins": [
         { "block": "m3", "pin": "U0_S" },
-        { "block": "m4", "pin": "U0_S" }
+        { "block": "m4", "pin": "U0_S" },
+        { "block": "m3", "pin": "TAP_PAD0" },
+        { "block": "m3", "pin": "TAP_PAD1" },
+        { "block": "m3", "pin": "TAP_PAD2" },
+        { "block": "m3", "pin": "TAP_PAD3" },
+        { "block": "m4", "pin": "TAP_PAD0" },
+        { "block": "m4", "pin": "TAP_PAD1" },
+        { "block": "m4", "pin": "TAP_PAD2" },
+        { "block": "m4", "pin": "TAP_PAD3" }
       ]
     },
     {
@@ -81,10 +103,24 @@
     },
     {
       "name": "TAIL",
+      "pins": [{ "block": "m1", "pin": "U0_S" }, { "block": "m2", "pin": "U0_S" }, { "block": "m5", "pin": "U0_D" }]
+    },
+    {
+      "name": "VSS",
       "pins": [
-        { "block": "m1", "pin": "U0_S" },
-        { "block": "m2", "pin": "U0_S" },
-        { "block": "m5", "pin": "U0_D" }
+        { "block": "m5", "pin": "U0_S" },
+        { "block": "m1", "pin": "TAP_PAD0" },
+        { "block": "m1", "pin": "TAP_PAD1" },
+        { "block": "m1", "pin": "TAP_PAD2" },
+        { "block": "m1", "pin": "TAP_PAD3" },
+        { "block": "m2", "pin": "TAP_PAD0" },
+        { "block": "m2", "pin": "TAP_PAD1" },
+        { "block": "m2", "pin": "TAP_PAD2" },
+        { "block": "m2", "pin": "TAP_PAD3" },
+        { "block": "m5", "pin": "TAP_PAD0" },
+        { "block": "m5", "pin": "TAP_PAD1" },
+        { "block": "m5", "pin": "TAP_PAD2" },
+        { "block": "m5", "pin": "TAP_PAD3" }
       ]
     }
   ]
