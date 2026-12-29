@@ -650,3 +650,53 @@ fn a_via_row_without_pads_keeps_every_defect() {
         ]
     );
 }
+
+/// The five-transistor OTA on `sg13g2` as `place --seed 7` leaves it. Every
+/// block obstructs `Metal1`, so each pin is left through a via. The `VDD` pins
+/// and the `N1` pins of a PMOS block are 0.67 um apart, and whichever of the
+/// two nets goes first runs where the other needs its pad.
+fn sg13g2_ota(reserve: bool) -> analog_pcell::RouteReport {
+    let mut problem: Json = serde_json::from_str(include_str!(
+        "../../fixtures/routed-ota-sg13g2/problem.json"
+    ))
+    .unwrap();
+    assert_eq!(problem["routing"]["reserve_pin_pads"], json!(true));
+    if !reserve {
+        problem["routing"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reserve_pin_pads");
+    }
+    let block = |id: &str, x: i64, y: i64, orientation: &str| json!({"id": id, "x": x, "y": y, "orientation": orientation});
+    let placement = json!({"schema": "analog-pcell.placement/1", "dbu_nm": 1, "blocks": [
+        block("m1", 690, -1500, "none"),
+        block("m2", 690, 4540, "mirror_y"),
+        block("m3", -1190, 5950, "none"),
+        block("m4", 3510, 5950, "mirror_x"),
+        block("m5", -1500, 560, "none"),
+    ], "axes": [{"id": "diff", "twice_position": 3040}, {"id": "load", "twice_position": 2320}]});
+    let plan = include_str!("../../fixtures/routed-ota-sg13g2/plan.json");
+    route(
+        &Problem::from_json(&problem.to_string()).unwrap(),
+        &LayoutPlan::from_json(plan).unwrap(),
+        &Placement::from_json(&placement.to_string()).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn reserving_pin_pads_routes_an_ota_that_no_net_order_routes() {
+    let without = serde_json::to_value(sg13g2_ota(false)).unwrap();
+    assert_eq!(without["order_search"]["end"], "all_orders_failed");
+    assert_eq!(without["outcome"]["cause"]["kind"], "no_route");
+
+    let with = sg13g2_ota(true);
+    assert_eq!(with.order_search.as_ref().unwrap().attempts, 1);
+    match &with.outcome {
+        RouteOutcome::Routed { nets, check, .. } => {
+            assert_eq!(nets.len(), 4);
+            assert!(check.satisfied, "{check:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

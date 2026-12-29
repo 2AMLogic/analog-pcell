@@ -20,7 +20,8 @@ The comparison is of covered area, layer by layer, so it does not depend on how
 a tree is cut into paths, on a trunk two paths both draw, or on a via `klt`
 draws once per path at a shared pin. What the routes ask for is each wire at
 its width, the square `klt` fills where a horizontal and a vertical wire of a
-net meet, a landing pad on both layers at each layer change and the cuts.
+net meet, a landing pad on both layers at each layer change and the cuts. Each
+end of a drawn path must also be a pin or a layer change of one net.
 """
 
 import struct
@@ -225,19 +226,24 @@ def differences(problem, placement, routes, drawn, layers):
             for net in sorted(nets) or ["(none)"]:
                 messages.append(f"net {net}: klt gen-compose drew metal outside its route on {layer}")
 
-    positions = {}
+    pins = {}
     routed = {net["name"] for net in routes["nets"]}
     for net in problem["nets"]:
         if net["name"] not in routed:
             continue
         for pin in net["pins"]:
             point, layer = placed_pin(problem, placement, pin["block"], pin["pin"])
-            positions[point] = net["name"]
+            pins[point] = net["name"]
             at = (2 * point[0], 2 * point[1])
             if not any(
                 on == layers[layer] and r[0] <= at[0] <= r[2] and r[1] <= at[1] <= r[3] for on, r in have
             ):
                 messages.append(f"net {net['name']}: nothing drawn on {layer} at pin {pin['block']}.{pin['pin']}")
+    # klt draws one element per layer, so a path may also end where its net changes layer.
+    positions = dict(pins)
+    for net in routes["nets"]:
+        for via in net.get("vias") or []:
+            positions[(via["x"], via["y"])] = net["name"]
     for path in drawn["paths"]:
         ends = [positions.get(tuple(path["points"][index])) for index in (0, -1)]
         if None not in ends and ends[0] == ends[1]:
