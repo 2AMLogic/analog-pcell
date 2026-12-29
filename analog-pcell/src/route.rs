@@ -42,6 +42,10 @@
 //! Every attempt therefore differs and, with attempts enough, every order is
 //! tried or ruled out.
 //!
+//! A guard ring obstructs by the stretches of its walls between its openings,
+//! so wires may use its cavity and pass through an opening where a track
+//! runs through it. The tracks do not move to an opening.
+//!
 //! Nothing here shares code with the route checker, so that it can judge the
 //! result. Every number is an integer and ties are broken by node order, so
 //! the same inputs give the same bytes on every platform.
@@ -54,8 +58,8 @@ use serde::Serialize;
 use crate::error::{Document, InputError};
 use crate::geometry::{orient, orient_point};
 use crate::model::{
-    Axis, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Route, Routes, Routing, Segment,
-    ViaChange, ROUTES_SCHEMA,
+    Axis, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Ring, Route, Routes, Routing,
+    Segment, ViaChange, Wall, ROUTES_SCHEMA,
 };
 use crate::route_check::{self, Report as CheckReport};
 use crate::route_clean::{self, Quad, Shape};
@@ -74,6 +78,8 @@ pub const MAX_SEGMENTS: usize = 4096;
 pub const MAX_VIAS: usize = 4096;
 /// Most unrouted nets the report names; `not_routed_count` counts all of them.
 pub const MAX_NOT_ROUTED: usize = 256;
+/// Most rings a `no_route` names; `ring_count` counts all of them.
+pub const MAX_NO_ROUTE_RINGS: usize = 16;
 /// Most grid nodes per layer the outline may hold.
 pub const MAX_GRID_NODES: usize = 1 << 18;
 /// With pin tracks, most searches repeated for one pin because the path found
@@ -103,12 +109,25 @@ pub enum Cause {
         net: String,
         /// Nets routed before it, in order.
         after: Vec<String>,
+        /// Guard rings the net has to cross, in problem order, at most
+        /// [`MAX_NO_ROUTE_RINGS`]: those that obstruct a routing layer and
+        /// hold some of the net's pins in their cavity but not all. It does
+        /// not say that they are why no route was found.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        rings: Vec<String>,
+        /// How many such rings there are; absent with `rings`.
+        #[serde(skip_serializing_if = "is_zero")]
+        ring_count: usize,
     },
     /// The net's route has more segments or vias than a routes document holds.
     DocumentLimit {
         /// The net.
         net: String,
     },
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Why a pair is not an exact mirror image.
@@ -281,17 +300,14 @@ pub struct Report {
 /// [`OrderSearch`]. When it succeeds the routes are in the successful order,
 /// and when it does not the failure is that of the pass in `nets` order.
 ///
-/// A plan with a ring is an input error before anything is routed: no wire
-/// here knows an opening, and a ring judged by its solid box would shut its
-/// own cavity.
+/// A guard ring obstructs by its walls, not its bounding box, on the layers
+/// its `obstructs` names. A net that cannot get through them on the track grid
+/// is a `no_route` that names the rings it has to cross.
 pub fn route(
     problem: &Problem,
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, InputError> {
-    // A wire may cross a ring's walls only through an opening, which no
-    // route here knows about.
-    validate::refuse_rings(plan, "routing")?;
     let resolved = validate::resolve(problem, plan, placement)?;
     let routing = problem
         .routing
@@ -622,9 +638,16 @@ fn first_live(nets: &[usize], dead: &BTreeSet<Vec<usize>>) -> Option<Vec<usize>>
 /// Gives a no-route failure the nets that were routed before it.
 fn with_after(cause: Cause, done: &[String]) -> Cause {
     match cause {
-        Cause::NoRoute { net, .. } => Cause::NoRoute {
+        Cause::NoRoute {
+            net,
+            rings,
+            ring_count,
+            ..
+        } => Cause::NoRoute {
             net,
             after: done.to_vec(),
+            rings,
+            ring_count,
         },
         other => other,
     }
@@ -858,6 +881,81 @@ fn placed(block: Rect, at: &PlacedBlock) -> Rect {
         x1: r.x1 + at.x,
         y1: r.y1 + at.y,
     }
+}
+
+/// The solid rectangles of a ring in its local frame: the four walls, each
+/// split by the openings on it.
+fn ring_walls(bbox: Rect, ring: &Ring) -> Vec<Rect> {
+    let Rect { x0, y0, x1, y1 } = bbox;
+    let wall = ring.wall;
+    let sides = [
+        (Wall::Left, true, (x0, x0 + wall)),
+        (Wall::Right, true, (x1 - wall, x1)),
+        (Wall::Bottom, false, (y0, y0 + wall)),
+        (Wall::Top, false, (y1 - wall, y1)),
+    ];
+    sides
+        .into_iter()
+        .flat_map(|(side, upright, (near, far))| {
+            let whole = if upright { (y0, y1) } else { (x0, x1) };
+            let cuts = ring.openings.iter().filter(|o| o.side == side);
+            let stretches = cuts.fold(vec![whole], |left, cut| {
+                left.into_iter()
+                    .flat_map(|(a, b)| [(a, b.min(cut.start)), (a.max(cut.end), b)])
+                    .filter(|(a, b)| a < b)
+                    .collect()
+            });
+            stretches.into_iter().map(move |(a, b)| {
+                if upright {
+                    Rect {
+                        x0: near,
+                        y0: a,
+                        x1: far,
+                        y1: b,
+                    }
+                } else {
+                    Rect {
+                        x0: a,
+                        y0: near,
+                        x1: b,
+                        y1: far,
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
+/// The cavity of a placed ring that obstructs a routing layer.
+struct Cavity {
+    /// The ring's id.
+    ring: String,
+    rect: Rect,
+}
+
+fn cavities(problem: &Problem, routing: &Routing, resolved: &Resolved<'_>) -> Vec<Cavity> {
+    problem
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(b, block)| {
+            let ring = block.ring.as_ref()?;
+            let obstructs = block.obstructs.as_ref().expect("validated");
+            if !routing.layers.iter().any(|l| obstructs.contains(&l.id)) {
+                return None;
+            }
+            let outer = placed(*resolved.shapes[b].bbox, resolved.placed[b]);
+            Some(Cavity {
+                ring: block.id.clone(),
+                rect: Rect {
+                    x0: outer.x0 + ring.wall,
+                    y0: outer.y0 + ring.wall,
+                    x1: outer.x1 - ring.wall,
+                    y1: outer.y1 - ring.wall,
+                },
+            })
+        })
+        .collect()
 }
 
 /// A pin's position in the placed frame.
@@ -1383,6 +1481,8 @@ struct Board<'a> {
     mirrored: Vec<Obstacles>,
     /// The axes the mirrored sets are about, by slot.
     axes: Vec<AxisInfo>,
+    /// The rings a failed net may have had to cross.
+    cavities: Vec<Cavity>,
     /// The tree of the net being routed, and the search's memory.
     working: Working,
     /// Under [`drawn_rules`], every net's pins and drawn wires and vias so far, as
@@ -1463,7 +1563,12 @@ impl<'a> Board<'a> {
                 }
                 for (b, block) in problem.blocks.iter().enumerate() {
                     let pad = |layer: usize| 2 * grid.spacing[layer];
-                    let box_d = doubled(placed(*resolved.shapes[b].bbox, resolved.placed[b]));
+                    let (bbox, at) = (*resolved.shapes[b].bbox, resolved.placed[b]);
+                    // A ring is solid only where its walls are.
+                    let solids = match &block.ring {
+                        Some(ring) => ring_walls(bbox, ring),
+                        None => vec![bbox],
+                    };
                     for (layer, routing_layer) in routing.layers.iter().enumerate() {
                         if !block
                             .obstructs
@@ -1473,13 +1578,17 @@ impl<'a> Board<'a> {
                         {
                             continue;
                         }
-                        let around = [
-                            box_d[0] - pad(layer),
-                            box_d[1] - pad(layer),
-                            box_d[2] + pad(layer),
-                            box_d[3] + pad(layer),
-                        ];
-                        mark(layer, around, &pin_nodes(b, layer));
+                        let exempt = pin_nodes(b, layer);
+                        for &solid in &solids {
+                            let box_d = doubled(placed(solid, at));
+                            let around = [
+                                box_d[0] - pad(layer),
+                                box_d[1] - pad(layer),
+                                box_d[2] + pad(layer),
+                                box_d[3] + pad(layer),
+                            ];
+                            mark(layer, around, &exempt);
+                        }
                     }
                 }
             }
@@ -1525,6 +1634,7 @@ impl<'a> Board<'a> {
             real,
             mirrored,
             axes: axes.list.clone(),
+            cavities: cavities(problem, routing, resolved),
             working,
         }
     }
@@ -1589,9 +1699,12 @@ impl<'a> Board<'a> {
         ranges: (Range, Range),
     ) -> Result<(Route, Vec<usize>), Cause> {
         let name = self.problem.nets[net].name.clone();
+        let crossed = self.crossed(net);
         let no_route = || Cause::NoRoute {
             net: name.clone(),
             after: Vec::new(),
+            rings: crossed.iter().take(MAX_NO_ROUTE_RINGS).cloned().collect(),
+            ring_count: crossed.len(),
         };
         self.working.start();
         let mut route = Route {
@@ -1672,6 +1785,27 @@ impl<'a> Board<'a> {
             }
         }
         Ok((route, used))
+    }
+
+    /// The rings with some, but not all, of the net's pins in their cavity,
+    /// its edges included: a member may touch them at zero clearance.
+    fn crossed(&self, net: usize) -> Vec<String> {
+        let pins = &self.pins.nets[net];
+        self.cavities
+            .iter()
+            .filter(|c| {
+                let inside = pins
+                    .iter()
+                    .filter(|&&v| {
+                        let (_, i, j) = self.grid.unflat(v);
+                        let (x, y) = (self.grid.cx(i), self.grid.cy(j));
+                        c.rect.x0 <= x && x <= c.rect.x1 && c.rect.y0 <= y && y <= c.rect.y1
+                    })
+                    .count();
+                0 < inside && inside < pins.len()
+            })
+            .map(|c| c.ring.clone())
+            .collect()
     }
 
     /// Gives the net's nodes to it, in every set: really, and as mirror images.

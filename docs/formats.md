@@ -89,7 +89,7 @@ and every input `emit` refuses are in
 | `blocks[].ring` | for a ring | `{wall, clearance, openings}`: the frame the block draws around the groups its plan entry `encloses`. An error on a block whose plan entry encloses nothing, and on a block with `variants`: a ring is rigid. |
 | `blocks[].ring.wall` | yes | Thickness of each of the four walls, from 1 to 2^30, leaving a cavity of positive area inside `bbox`. |
 | `blocks[].ring.clearance` | yes | Least gap between a member's bounding box and the inner face of the walls, from 0 to 2^30, leaving room for a member inside the cavity. |
-| `blocks[].ring.openings[]` | no | `{side, start, end}`: a gap through one wall, where a wire may later pass. `side` is `left`, `right`, `bottom` or `top`. `start` and `end` give its extent along that wall in the block's local frame: `y` on the left and right walls, `x` on the bottom and top walls. It lies within the span of the wall that faces the cavity, from `wall` inside one end of the `bbox` to `wall` inside the other, so that the corners stay solid, with `start < end`, and two openings on one wall do not overlap. At most 32. An opening reserves access only: no check reads it, and no device may occupy the frame or leave the cavity through one. |
+| `blocks[].ring.openings[]` | no | `{side, start, end}`: a gap through one wall, where a wire may later pass. `side` is `left`, `right`, `bottom` or `top`. `start` and `end` give its extent along that wall in the block's local frame: `y` on the left and right walls, `x` on the bottom and top walls. It lies within the span of the wall that faces the cavity, from `wall` inside one end of the `bbox` to `wall` inside the other, so that the corners stay solid, with `start < end`, and two openings on one wall do not overlap. At most 32. An opening is for wires: `route` and `check_routes` read it ([Guard rings in routing](#guard-rings-in-routing)). It gives a device nothing: none may occupy the frame or leave the cavity through one. |
 | `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame, for a rigid block only. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
 | `min_spacing` | no (0) | Required gap between any two blocks. |
 | `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. It applies between a ring and the blocks outside it, and among a ring's members. Between a ring and one of its own members it is an error: the ring's `clearance` governs that gap. |
@@ -680,13 +680,8 @@ A problem with `routing` is routed by `analog-pcell route` over a two-layer
 grid. The routed nets are those of `routing.pairs` and, with
 `routing.route_unpaired`, every other net of `nets[]`.
 
-A plan with a ring is refused by `route` and by `check_routes`, before any
-route is read, with an input error at the ring's `encloses` (exit status 2):
-`routing does not support enclosure (guard rings): ring "guard" encloses other
-groups`. The router knows a block by its solid bounding box, which for a ring
-would stand for its walls and shut the cavity; the openings are not routes
-yet. Routing through them is the next step. With no pair and the
-flag off there is nothing to route and the report is empty. The
+With no pair and the flag
+off there is nothing to route and the report is empty. The
 outline is the routing region, so it is required: a node exists wherever the
 widest wire any routed net draws fits inside it, and at most 262 144 nodes
 per layer are allowed. Every pin on a net must be a node, and about every axis that has a pair the
@@ -694,6 +689,37 @@ grid must map onto itself, so that node `i` has a mirror image that is a
 node; an axis on a half database unit needs a pitch and origin that allow
 it. Each breach is an input error that names its path. Pin tracks lift both
 demands.
+
+### Guard rings in routing
+
+`route` and `check_routes` take a ring's walls, not its bounding box, as its
+obstacle. The walls are the frame of `ring.wall` inside the placed `bbox`,
+less the openings, turned with the block.
+
+- A wall obstructs the layers in the ring block's `obstructs`, and those
+  only. Wires, vias and landing pads keep the layer's `spacing` from it, the
+  ends of the walls at an opening included. So a straight wire of width `w`
+  passes an opening on an obstructed layer when the opening is at least
+  `w + 2 * spacing` wide, and the wire is centred that far inside it.
+- The cavity is free, apart from whatever lies in it. An opening is a gap on
+  every layer. Two openings that meet make one.
+- As for any block, a via at one of the ring's own pins, on that pin's layer,
+  is exempt from the ring.
+- A mirrored pair is routed against the walls and their mirror images, so it
+  uses an opening only as far as the image of that opening is open too. A
+  pair that cannot is routed apart and reported with `mirrored: false`.
+
+Limitations:
+
+- The grid does not move to an opening. A wire passes only where a track
+  runs through it with the clearance on both sides, and pin tracks add the
+  pins' coordinates, not the openings'. A `no_route` therefore does not show
+  that no route exists: `check_routes` accepts a hand-drawn route through an
+  opening that lies between two tracks.
+- `check_routes` identifies a ring by the `block` of an `obstructed` defect.
+  A `no_route` names in `rings` the rings the net has to cross, not the cause.
+- `compact`, `compact_routes`, the compaction verifier and `emit` still
+  refuse a ringed plan.
 
 **Pin tracks.** With `routing.grid.pin_tracks: true` the tracks are no longer
 evenly spaced. The columns are the lattice's, the x of every pin of every net
@@ -994,7 +1020,7 @@ A `cause` is `{kind, ...}` with one of these kinds:
 
 | Kind | Fields | Meaning |
 | --- | --- | --- |
-| `no_route` | `net`, `after` | No path joined the net's pins when its turn came, after the nets in `after` had taken theirs. Another order might have found one. |
+| `no_route` | `net`, `after`; `rings`, `ring_count` | No path joined the net's pins when its turn came, after the nets in `after` had taken theirs. Another order might have found one. When the net has some, but not all, of its pins inside the cavity of a ring that obstructs a routing layer, `rings` lists such rings in problem order, at most 16, and `ring_count` counts all of them; otherwise both are absent. |
 | `document_limit` | `net` | The net's least-resistance tree has more segments or vias than a routes document holds. |
 
 ## Route check (`analog-pcell.route_check/1`)
@@ -1016,7 +1042,7 @@ apart with a gap of zero.
 | `spacing` | Shapes of two nets on a layer are closer than the layer's `spacing`, without touching. | `nets`, `layer`, `measured` (the least gap), `required` |
 | `open` | The pins of a routed net are not all connected through shapes that touch or overlap. | `net`, `pieces` (groups holding a pin; 1 is connected) |
 | `keep_out` | A wire or via overlaps a keep-out. Touching is allowed. | `net`, `keep_out`, `layer` |
-| `obstructed` | A wire overlaps the bounding box of a block that lists its layer, widened by the layer's `spacing`; or a via does, at a point that is not one of that block's pins on that layer. | `net`, `block`, `layer` |
+| `obstructed` | A wire overlaps the bounding box of a block that lists its layer, or for a ring one of its walls ([Guard rings in routing](#guard-rings-in-routing)), widened by the layer's `spacing`; or a via does, at a point that is not one of that block's pins on that layer. | `net`, `block`, `layer` |
 | `outline` | A wire or via lies partly outside the outline; `area` is the area outside, a via counted once. | `net`, `area` |
 | `width` | A wire on a layer is narrower than the layer's `width`, or than what the net's current needs there, as under Width and vias. | `net`, `layer`, `measured` (the narrowest wire), `required` |
 | `via_count` | A layer change has fewer via squares in parallel than the net's current needs. | `net`, `measured` (the fewest at a change), `required` |
@@ -1209,9 +1235,10 @@ arithmetic is used.
 - **The enclosure is flat.** Nested rings, a ring two rings claim, a ring that
   is itself mirrored or centred on a symmetry axis, and a symmetry axis that a
   ring's wall splits are errors, not unchecked intent. A ring is not rotated by
-  the placer and has no variants. A ring's openings are validated and placed
-  but no wire uses them: `route`, `check_routes`, `compact` and `emit` refuse
-  a ringed document rather than approximate it ([`docs/klt-contract.md`](klt-contract.md)).
+  the placer and has no variants. Wires use a ring's openings
+  ([Guard rings in routing](#guard-rings-in-routing)), but `compact` and
+  `emit` refuse a ringed document rather than approximate it
+  ([`docs/klt-contract.md`](klt-contract.md)).
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.
 - **A pin's shape is a square** of its layer's wire width about its position.
   The shape the device drew is not in the problem document.

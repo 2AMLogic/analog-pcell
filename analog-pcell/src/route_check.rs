@@ -5,7 +5,9 @@
 //! overlap, touch along an edge, or are apart by a gap. A net's shapes must
 //! join its pins; different nets must neither touch nor come closer than the
 //! layer's spacing; and a drawn shape must stay clear of keep-outs, of the
-//! blocks that draw on its layer, and inside the outline. A wire is as wide
+//! blocks that draw on its layer, and inside the outline. A block is its
+//! bounding box, but a guard ring only its walls: the cavity is free and an
+//! opening is a gap in one wall. A wire is as wide
 //! as its net's current needs, and so is every layer change in vias. A layer
 //! change draws its landing pad on each layer, `via_pad` wide when stated.
 
@@ -14,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::error::{Document, InputError};
-use crate::model::{LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Routes};
+use crate::model::{
+    LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Ring, Routes, Wall,
+};
 use crate::validate::{self, Widths};
 
 /// Schema identifier of the report.
@@ -61,7 +65,7 @@ pub enum Defect {
         layer: String,
     },
     /// A wire or via enters the bounding box of a block that draws on its
-    /// layer, kept `spacing` away.
+    /// layer, or for a guard ring one of its walls, kept `spacing` away.
     Obstructed {
         /// The net.
         net: String,
@@ -143,6 +147,47 @@ fn placed(block: &Rect, at: &PlacedBlock) -> Quad {
 
 fn doubled(r: &Rect) -> Quad {
     [2 * r.x0, 2 * r.y0, 2 * r.x1, 2 * r.y1]
+}
+
+/// The solid rectangles of a placed ring: on each wall, what lies before,
+/// between and after its openings. The walls share the corners.
+fn walls(bbox: &Rect, ring: &Ring, at: &PlacedBlock) -> Vec<Quad> {
+    let mut solid = Vec::new();
+    for side in [Wall::Left, Wall::Right, Wall::Bottom, Wall::Top] {
+        let (from, to) = match side {
+            Wall::Left | Wall::Right => (bbox.y0, bbox.y1),
+            Wall::Bottom | Wall::Top => (bbox.x0, bbox.x1),
+        };
+        let mut cuts: Vec<(i64, i64)> = ring
+            .openings
+            .iter()
+            .filter(|o| o.side == side)
+            .map(|o| (o.start, o.end))
+            .collect();
+        cuts.sort_unstable();
+        // The end of the wall closes the last stretch.
+        cuts.push((to, to));
+        let mut low = from;
+        for (start, end) in cuts {
+            // Openings that meet leave nothing between them.
+            if low < start {
+                let mut r = *bbox;
+                match side {
+                    Wall::Left => r.x1 = bbox.x0 + ring.wall,
+                    Wall::Right => r.x0 = bbox.x1 - ring.wall,
+                    Wall::Bottom => r.y1 = bbox.y0 + ring.wall,
+                    Wall::Top => r.y0 = bbox.y1 - ring.wall,
+                }
+                match side {
+                    Wall::Left | Wall::Right => (r.y0, r.y1) = (low, start),
+                    Wall::Bottom | Wall::Top => (r.x0, r.x1) = (low, start),
+                }
+                solid.push(placed(&r, at));
+            }
+            low = end;
+        }
+    }
+    solid
 }
 
 /// A square of the given side about a point, in doubled coordinates.
@@ -249,18 +294,16 @@ impl Found {
 /// `width` says, or its layer's width when absent, and must be at least what
 /// its net's current needs there. A net without a route is not checked for
 /// an open, but its pins still take part in the short and spacing rules.
-/// Returns an error, not a report, when the documents are inconsistent, and
-/// for a plan with a ring, whatever the routes: a ring judged by its solid
-/// box would stand for walls where a cavity is.
+/// A guard ring obstructs by its walls on the layers its `obstructs` names,
+/// so that a route may lie in the cavity or pass through an opening that
+/// holds it and the layer's spacing on both sides.
+/// Returns an error, not a report, when the documents are inconsistent.
 pub fn check_routes(
     problem: &Problem,
     plan: &LayoutPlan,
     placement: &Placement,
     routes: &Routes,
 ) -> Result<Report, InputError> {
-    // Even a route wholly inside a cavity is refused: the solid box the
-    // rules here give a ring would stand for its walls.
-    validate::refuse_rings(plan, "routing")?;
     let resolved = validate::resolve(problem, plan, placement)?;
     let routing = problem
         .routing
@@ -283,11 +326,15 @@ pub fn check_routes(
         .map(|(i, n)| (n.name.as_str(), i))
         .collect();
 
-    let boxes: Vec<Quad> = resolved
-        .shapes
+    // What of each block is solid: validation gives `ring` to rings alone.
+    let solids: Vec<Vec<Quad>> = problem
+        .blocks
         .iter()
-        .zip(&resolved.placed)
-        .map(|(shape, at)| placed(shape.bbox, at))
+        .zip(resolved.shapes.iter().zip(&resolved.placed))
+        .map(|(block, (shape, at))| match &block.ring {
+            Some(ring) => walls(shape.bbox, ring, at),
+            None => vec![placed(shape.bbox, at)],
+        })
         .collect();
     let block_obstructs: Vec<Vec<usize>> = problem
         .blocks
@@ -476,13 +523,11 @@ pub fn check_routes(
                 continue;
             }
             let pad = 2 * spacings[s.layer];
-            let around = [
-                boxes[b][0] - pad,
-                boxes[b][1] - pad,
-                boxes[b][2] + pad,
-                boxes[b][3] + pad,
-            ];
-            if shared(s.r, around) == 0 {
+            let near = |r: &Quad| {
+                let around = [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad];
+                shared(s.r, around) > 0
+            };
+            if !solids[b].iter().any(near) {
                 continue;
             }
             let at_pin = matches!(s.kind, Kind::Via)
