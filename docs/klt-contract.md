@@ -1262,7 +1262,7 @@ requires, layer by layer, that they cover exactly the area `outcome.routes`
 asks for: each wire at its width, the square filled where a horizontal and a
 vertical wire of a net meet, the pads and the cuts. It also requires metal on
 the pin's layer at every pin of a routed net, and both ends of every drawn path
-on pins of one net. Comparing area makes trunk segments drawn by several legs,
+on pins or layer changes of one net. Comparing area makes trunk segments drawn by several legs,
 and repeated pin vias, count once.
 
 `selftest` needs no `klt`. It compares the recorded drawing with a fresh route,
@@ -1416,6 +1416,124 @@ scripts/klt-emit.py update --case fixtures/routed-ota-gf180mcu
 scripts/klt-emit.py selftest --case fixtures/routed-ota-gf180mcu
 scripts/shared-constraints.py check
 ```
+
+## The routed OTA case on `sg13g2`
+
+The circuit of [the solver-placed OTA on `sg13g2`](#the-solver-placed-ota-on-sg13g2)
+with the planner's own routes drawn, under
+[`fixtures/routed-ota-sg13g2/`](../fixtures/routed-ota-sg13g2/). The pins of
+the toolchain and PDK, the five blocks, the layout plan, the reference
+netlist, the four labelled pins and the axes and nets (from
+[`fixtures/placed-ota.shared.json`](../fixtures/placed-ota.shared.json)) are
+those of `placed-ota-sg13g2`, which stays as the baseline that `klt` routes
+itself.
+
+### Problem and layer mapping
+
+[`problem.json`](../fixtures/routed-ota-sg13g2/problem.json) keeps each
+`bbox` and pin position, puts every pin on `Metal1` and makes every block
+obstruct `Metal1`. `min_spacing` stays 1.1 µm and the PMOS pair keeps its
+1.9 µm, which is what holds the two n-wells past the unchecked `NW.b1`
+(1.80 µm). The outline is (-1.5, -1.5) to (12, 14) µm. The grid has pitch
+0.41 µm with its origin at (0, 0) and `pin_tracks`. There are no
+`routing.pairs`; `route_unpaired` routes all four nets,
+`max_order_attempts` is 120 and `reserve_pin_pads` is `true`.
+
+| Problem | `klt` role in `compose-setup.json` | Stream layer | Width | Spacing | Landing pad |
+| --- | --- | --- | --- | --- | --- |
+| `Metal1` | `metal` | 8/0 | 0.20 µm | 0.18 µm | 0.42 µm |
+| `Metal2` | `metal2` | 10/0 | 0.20 µm | 0.21 µm | 0.42 µm |
+| via | `klt`'s own | 19/0 | 0.19 µm cut | | |
+
+The width is `Metal2`'s minimum, which `klt` requires of a `Metal1` path that
+climbs to it; the spacings are each layer's `metalN.space.1`. The sheet
+resistances are 135 and 103 mΩ per square and a via is 20 Ω, the values of
+`RESISTANCE` for `Metal1`, `Metal2` and `Via1` in the pinned PDK's
+`libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef`.
+
+The pad is `klt`'s for this request ([Landing pads](#landing-pads)): in the
+composed stream every layer change has a 0.42 µm square on 8/0 and on 10/0
+about a 0.19 µm cut on 19/0. The `drawn_layers` comparison requires exactly
+that.
+
+### Why the pin pads are reserved
+
+A block obstructs `Metal1`, so every pin is left through a via and has a pad
+on both layers. The `VDD` pin of a PMOS block and its `N1` drain pin are
+0.67 µm apart. Without the reservation the first of `VDD` and `N1` to be
+routed runs a wire where the other then needs its pad: the order search ends
+`all_orders_failed`, and `N1` and `VDD` alone have no route in either order.
+With [`reserve_pin_pads`](formats.md#routing) the first order routes. The
+test `reserving_pin_pads_routes_an_ota_that_no_net_order_routes` in
+[`route_via_pad.rs`](../analog-pcell/tests/route_via_pad.rs) holds both
+results on this problem file. The field is off by default, and no other
+case sets it.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update --case fixtures/routed-ota-sg13g2`
+with the pinned build, from the placement `place --seed 7 --moves 20000`
+finds (`moves_used` 2517, area 51 497 600 and wirelength 26 580 database
+units, as in `placed-ota-sg13g2`; the outline moves its origin).
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (0.69, -1.5) | `none` |
+| `m2` | (0.69, 4.54) | `mirror_y` |
+| `m3` | (-1.19, 5.95) | `none` |
+| `m4` | (3.51, 5.95) | `mirror_x` |
+| `m5` | (-1.5, 0.56) | `none` |
+
+The order search ends `routed` on attempt 1, in the shared order, and the
+route check is satisfied.
+
+| Net | Planner length on `Metal1` / `Metal2` (µm) | Layer changes | Model resistance (µΩ) | Request | `klt` legs (µm) |
+| --- | --- | --- | --- | --- | --- |
+| `VOUT` | 0 / 3.47 | 2 | 41 787 050 | one path | 3.47 |
+| `VDD` | 0 / 5.32 | 2 | 42 739 800 | one path | 5.32 |
+| `N1` | 0 / 23.145 | 4 | 91 919 675 | three `legs[]` | 9.33, 19.695, 16.085 |
+| `TAIL` | 7.56 / 5.36 | 5 | 107 863 400 | two `legs[]` | 10.24, 3.58 |
+
+The legs of a tree share its trunk, so their lengths sum to more than the
+planner's. `klt` draws a pin via per leg, so the stream has 16 cuts at 13
+places. `klt` draws one path per layer between layer changes, so a drawn path
+may end at a layer change of its net as well as at a pin.
+
+`VOUT` and `N1`, the drain nets of the mirrored pairs, are not mirrored, for
+the reason given for [the `sky130` case](#the-routed-ota-case). Their
+resistance mismatch is 91 919 675 - 41 787 050 = **50 132 625 µΩ** in the
+planner's model on its centrelines, not an extraction.
+
+| Stage | Result |
+| --- | --- |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets and all 7 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-1.5, -1.5) to (3.82, 8.18) µm, which is the blocks'. |
+| `klt drc` | Exit 0, `status: clean`, 0 violations. 30 of the deck's 68 rules ran, 38 were inapplicable and 7 rules of the PDK are listed as unchecked. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 3 warnings: two `device.body_unverified` and one `topology.top_level_pins_anchored`. |
+
+### What the case does not show
+
+- **The bodies are tied to nothing**, and the NFET blocks have no `nSD`
+  implant, as in [`placed-ota-sg13g2`](#the-solver-placed-ota-on-sg13g2);
+  `body_verification.status` is `unverified`.
+- **A partial rule set.** The curated deck does not check `NW.b1`, which the
+  1.9 µm PMOS spacing meets by constraint, nor the other unchecked and
+  unmodelled rules listed for the placed case.
+- **Device size only.** LVS compared `L` and `W`.
+- **Pins are labels**, not routes to an edge of the cell.
+- **One build.** `klt` 0.10.10 only.
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/routed-ota-sg13g2
+scripts/klt-emit.py update --case fixtures/routed-ota-sg13g2
+scripts/klt-emit.py selftest --case fixtures/routed-ota-sg13g2
+scripts/shared-constraints.py check
+```
+
+`PDK_ROOT` points at the pinned IHP-Open-PDK, as for
+[the placed case](#the-solver-placed-ota-on-sg13g2).
 
 ## The routed tail case
 

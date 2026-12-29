@@ -33,8 +33,8 @@ licence gate, format, clippy and test jobs run in CI.
    `gf180mcu` and `sg13g2` cases, which take their axes and nets from one
    constraint document, and for a `sky130` case whose mirrored pair is routed
    by the planner, one whose four-pin net is routed with the landing pads
-   `klt` draws, and the `sky130` and `gf180mcu` OTA drawn entirely with the
-   planner's routes. Doing the same for the `sg13g2` OTA case remains open.
+   `klt` draws, and the `sky130`, `gf180mcu` and `sg13g2` OTA drawn entirely
+   with the planner's routes.
 
 ## Not planned
 

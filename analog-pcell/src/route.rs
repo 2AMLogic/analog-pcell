@@ -30,6 +30,10 @@
 //! the mirror images of `a`'s, or when no route exists on the half-plane, both
 //! nets are routed on their own and the pair is reported as not mirrored.
 //!
+//! With `routing.reserve_pin_pads`, the landing pads a net cannot avoid, at
+//! pins that leave their block only through a via, are kept clear of every
+//! other net from the start, so no earlier net can take that room.
+//!
 //! With `routing.route_unpaired`, the nets in no pair are then routed one at a
 //! time, in document order, against the real obstacles and every earlier
 //! route. They come after the pairs, so they cannot disturb a mirrored one.
@@ -1488,6 +1492,10 @@ struct Board<'a> {
     /// Under [`drawn_rules`], every net's pins and drawn wires and vias so far, as
     /// `(net, layer, rectangle)`.
     copper: Vec<(usize, usize, Quad)>,
+    /// With `routing.reserve_pin_pads`, the landing pads that routing has to draw
+    /// ([`certain_pads`]), as `(net, layer, rectangle)`. Other nets keep clear
+    /// of them from the start; their own net is not judged against them.
+    certain: Vec<(usize, usize, Quad)>,
 }
 
 impl<'a> Board<'a> {
@@ -1615,7 +1623,11 @@ impl<'a> Board<'a> {
             .collect();
         let working = Working::new(grid.nodes);
         let mut copper = Vec::new();
+        let mut certain = Vec::new();
         if drawn_rules(routing) {
+            if routing.reserve_pin_pads {
+                certain = certain_pads(problem, routing, resolved, &pins, &grid, gauges);
+            }
             for (net, nodes) in pins.nets.iter().enumerate() {
                 for &v in nodes {
                     let (l, i, j) = grid.unflat(v);
@@ -1626,6 +1638,7 @@ impl<'a> Board<'a> {
         }
         Board {
             copper,
+            certain,
             problem,
             routing,
             pins,
@@ -1640,8 +1653,9 @@ impl<'a> Board<'a> {
     }
 
     /// Under [`drawn_rules`], the net's obstacle bits: the fixed ones, and every
-    /// wire step or via row that would touch another net's copper along an
-    /// edge or come closer than the spacing. Against a mirrored set the
+    /// wire step or via row that would touch another net's copper, or a pad
+    /// another net is certain to draw, along an edge or come closer than the
+    /// spacing. Against a mirrored set the
     /// images of all copper but the partner's count too, and the wire must
     /// stay clear of its own image.
     fn clearance(&self, net: usize, set: Set, footprint: Footprint, fixed: &[u8]) -> Vec<u8> {
@@ -1660,7 +1674,7 @@ impl<'a> Board<'a> {
                     .mark(&mut bits, layer, footprint, grown(0, 1), &[]);
             }
         };
-        for &(owner, layer, r) in &self.copper {
+        for &(owner, layer, r) in self.copper.iter().chain(&self.certain) {
             if owner != net {
                 block(layer, r);
             }
@@ -1880,6 +1894,55 @@ impl<'a> Board<'a> {
             .position(|l| l.id == id)
             .expect("validated")
     }
+}
+
+/// The landing pads the routed nets cannot avoid. A pin that its own block's
+/// obstruction surrounds on its layer is left through a via, so a net that
+/// joins it to another node draws a pad there on both layers. Without these,
+/// an earlier net may run a wire where a later one has to change layers, and
+/// no order of the two need have a route. A ring's pins are not counted.
+fn certain_pads(
+    problem: &Problem,
+    routing: &Routing,
+    resolved: &Resolved<'_>,
+    pins: &Pins,
+    grid: &Grid,
+    gauges: &Gauges,
+) -> Vec<(usize, usize, Quad)> {
+    let paired = |name: &String| routing.pairs.iter().any(|p| p.a == *name || p.b == *name);
+    let mut pads = Vec::new();
+    for (net, nodes) in pins.nets.iter().enumerate() {
+        let routed = routing.route_unpaired || paired(&problem.nets[net].name);
+        // A net whose pins share one node draws nothing.
+        if !routed || nodes.iter().all(|v| *v == nodes[0]) {
+            continue;
+        }
+        for (pin, &v) in problem.nets[net].pins.iter().zip(nodes) {
+            let b = resolved.blocks[pin.block.as_str()];
+            let block = &problem.blocks[b];
+            let (layer, i, j) = grid.unflat(v);
+            let obstructs = block.obstructs.as_ref().expect("validated");
+            if block.ring.is_some() || !obstructs.contains(&routing.layers[layer].id) {
+                continue;
+            }
+            let (x, y) = (grid.cx(i), grid.cy(j));
+            let spacing = grid.spacing[layer];
+            let around = placed(*resolved.shapes[b].bbox, resolved.placed[b]);
+            let surrounded = around.x0 - spacing < x
+                && x < around.x1 + spacing
+                && around.y0 - spacing < y
+                && y < around.y1 + spacing;
+            if !surrounded {
+                continue;
+            }
+            let sizing = &gauges.sizing[net];
+            for (l, pad) in sizing.pad.into_iter().enumerate() {
+                let r = via_row(x, y, routing.via.size, pad, sizing.count);
+                pads.push((net, l, r));
+            }
+        }
+    }
+    pads
 }
 
 /// A square of side `side` about a point, in doubled coordinates.

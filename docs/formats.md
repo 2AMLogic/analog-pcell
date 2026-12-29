@@ -106,6 +106,7 @@ and every input `emit` refuses are in
 | `routing.grid` | yes | `{pitch, x, y, pin_tracks}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`; `pin_tracks`, `false` when absent, adds tracks at the pins (Routing, Pin tracks). Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every routed net for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
 | `routing.max_order_attempts` | no | From 1 to 1024; needs `route_unpaired`. Turns on the search over unpaired net orders and bounds its attempts (Routing, Order search). Absent: no search. |
+| `routing.reserve_pin_pads` | no | `true` keeps every other net clear, from the start, of the landing pads a routed net cannot avoid (Routing, Landing pads). Default `false`. |
 | `routing.route_unpaired` | no | `true` routes every net in no pair too, after the pairs, in `nets[]` order; the problem then has at most 256 nets. Default `false`: only the nets of the pairs are routed. |
 
 ## Placement document (`analog-pcell.placement/1`)
@@ -777,8 +778,21 @@ width or via count. Without the field the pad is the via's square.
   narrower hole than the spacing to the net's own pins, wires or other pads,
   and pads of two different layer changes may not partly overlap.
 
-The router does not set room aside for the pad a net not yet routed will need
-at its pins, so the order of the nets matters more with pads than without.
+By default the router does not set room aside for the pad a net not yet routed
+will need at its pins, so the order of the nets matters more with pads than
+without, and two nets can each leave the other no place for one, in either
+order.
+
+**Reserved pin pads.** With `routing.reserve_pin_pads: true` the router takes
+the pads it cannot avoid as metal from the start. A pin that lies inside its
+own block's box, widened by the layer's `spacing`, on a layer the block
+obstructs, is left through a via. So a routed net with such a pin, and pins on
+more than one node, draws a pad there on both layers, and every other net keeps
+`spacing` from it from the first pass on. A ring block's pins are not counted,
+and neither is a layer change anywhere else, which the router still places net
+by net. The field acts only where moves are judged at their drawn size, with
+`pin_tracks` or a `via_pad`. It is off by default because it changes which
+orders find routes, and so what the order search returns.
 
 **Obstacles.** A wire or via square may not meet a keep-out on any layer.
 A block that lists a layer in `obstructs` keeps wires on that layer
