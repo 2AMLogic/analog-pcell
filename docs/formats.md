@@ -94,6 +94,7 @@ and every input `emit` refuses are in
 | `routing.via` | yes | `{size, resistance, max_current}`: the side of the via's square, at most each wire width; its resistance in milliohms; and `max_current`, optional and at least 1, the most current one via carries. Needed when any net has a `current`. |
 | `routing.grid` | yes | `{pitch, x, y, pin_tracks}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`; `pin_tracks`, `false` when absent, adds tracks at the pins (Routing, Pin tracks). Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every routed net for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
+| `routing.max_order_attempts` | no | From 1 to 1024; needs `route_unpaired`. Turns on the search over unpaired net orders and bounds its attempts (Routing, Order search). Absent: no search. |
 | `routing.route_unpaired` | no | `true` routes every net in no pair too, after the pairs, in `nets[]` order; the problem then has at most 256 nets. Default `false`: only the nets of the pairs are routed. |
 
 ## Placement document (`analog-pcell.placement/1`)
@@ -628,8 +629,45 @@ may still find no room, and then it is routed apart as well.
 routed after all the pairs, one at a time in `nets[]` order, over the whole
 grid, against the real obstacles and every earlier route; on pin tracks the
 rules above between nets and within a net apply to them too. They cannot change
-a pair's route, so a mirrored pair stays mirrored. An earlier net never
-makes way for a later one.
+a pair's route, so a mirrored pair stays mirrored. Within one pass an
+earlier net never makes way for a later one.
+
+**Order search.** `routing.max_order_attempts`, from 1 to 1024, lets `route`
+try other orders of the unpaired nets when the pass in `nets[]` order finds no
+route for one of them. The pairs' routes are kept as they are. A failure among
+the pairs, or a `document_limit` in the first pass, ends the run without a
+search.
+
+An **attempt** is one pass over the unpaired nets in one order, from the board
+as the pairs left it, up to the first net without a route (or with a route
+over a document limit) or to the last net. The pass in `nets[]` order is
+attempt 1, so a limit of 1 tries nothing else. A pass depends only on the nets
+taken so far and their order, so an order that begins like a failed attempt, up
+to and including its failing net, is skipped and not counted. The next order
+is the failed one with the failing net moved to the front, or, when that is
+known to fail, the first order by `nets[]` position that is not. A later
+attempt succeeds only if it routes every net and passes the route check. No
+order is attempted twice; `n` unpaired nets need at most `n!` attempts.
+
+The report then has `order_search` beside `outcome`:
+
+```json
+"order_search": { "max_attempts": 120, "attempts": 2, "end": "routed", "order": ["n1", "vout", "vdd", "tail"] }
+```
+
+| `end` | Meaning |
+| --- | --- |
+| `routed` | `order` succeeded on attempt number `attempts`; `attempts: 1` means no search was needed, and then `check` is reported as without the search. |
+| `attempt_limit` | The search is exhausted: `max_attempts` were made, none succeeded, and untried orders remain. Nothing is known about those. |
+| `all_orders_failed` | Every order was attempted or skipped as above, and none gave this router a route that passes the check. It does not show that no route exists. |
+
+`order_search` is absent without `max_order_attempts`, and when the run ends
+before the first pass over the unpaired nets completes for another reason than
+`no_route`. When the search fails, `cause` is that of attempt 1, with its
+`after`. `order` is present only with `end: "routed"` and lists the unpaired
+nets alone; the routes of `outcome` follow the pairs' in that order. To
+**replay** it, permute the unpaired entries of `nets[]` into `order`, remove
+`max_order_attempts`, and route the same placement: the routes are the same.
 
 **The search.** Each net becomes a tree: its first pin starts it, and every
 other pin is joined by a path of least resistance from the tree so far. A
@@ -640,7 +678,7 @@ vias at it, in parallel; all costs are held exactly as scaled integers.
 Among equal-cost paths the search settles the lower layer, then the lower
 row, then the lower column first. A net that finds no path when its turn
 comes fails the whole run; `after` names the nets routed before it, because
-another order might have succeeded.
+another order might have succeeded (Order search tries them).
 
 **Resistance.** A wire's resistance is its layer's `sheet_resistance` times
 its length over the net's width on it; a layer change adds its via's

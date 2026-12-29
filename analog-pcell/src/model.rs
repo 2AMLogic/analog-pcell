@@ -346,6 +346,12 @@ json_object! {
         /// `nets` order.
         #[serde(default)]
         pub route_unpaired: bool,
+        /// Turns on the search over unpaired net orders when the pass in
+        /// `nets` order finds no route, and bounds its attempts, that pass
+        /// included. Needs `route_unpaired`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub max_order_attempts: Option<usize>,
     }
 }
 

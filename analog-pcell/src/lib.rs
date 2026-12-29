@@ -140,9 +140,10 @@ pub use place::{
     PLACE_SCHEMA,
 };
 pub use route::{
-    route, Asymmetry, Cause as RouteCause, Length, NetReport, Outcome as RouteOutcome, PairReport,
-    Report as RouteReport, Status as RouteStatus, Width, MAX_CLEANUP_RETRIES, MAX_GRID_NODES,
-    MAX_NOT_ROUTED, MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
+    route, Asymmetry, Cause as RouteCause, Length, NetReport, OrderSearch, OrderSearchEnd,
+    Outcome as RouteOutcome, PairReport, Report as RouteReport, Status as RouteStatus, Width,
+    MAX_CLEANUP_RETRIES, MAX_GRID_NODES, MAX_NOT_ROUTED, MAX_ORDER_ATTEMPTS, MAX_ROUTE_NETS,
+    MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
 };
 pub use route_check::{
     check_routes, Defect, Report as RouteCheckReport, MAX_DEFECTS, ROUTE_CHECK_SCHEMA,

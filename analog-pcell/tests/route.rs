@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use analog_pcell::{
-    check_routes, route, Asymmetry, Defect, InputError, LayoutPlan, NetReport, PairReport, Problem,
-    Route, RouteCause, RouteCheckReport, RouteOutcome, RouteReport, RouteStatus, Routes, Segment,
-    ViaChange, MAX_COORDINATE, MAX_SEGMENTS, MAX_VIAS, ROUTES_SCHEMA, ROUTE_CHECK_SCHEMA,
-    ROUTE_SCHEMA,
+    check_routes, route, Asymmetry, Defect, InputError, LayoutPlan, NetReport, OrderSearchEnd,
+    PairReport, Problem, Route, RouteCause, RouteCheckReport, RouteOutcome, RouteReport,
+    RouteStatus, Routes, Segment, ViaChange, MAX_COORDINATE, MAX_SEGMENTS, MAX_VIAS, ROUTES_SCHEMA,
+    ROUTE_CHECK_SCHEMA, ROUTE_SCHEMA,
 };
 use serde_json::{json, Value as Json};
 
@@ -2378,4 +2378,339 @@ fn routing_unpaired_nets_bounds_the_number_of_nets() {
             .to_string(),
         "problem: nets: at most 256 nets with routing.route_unpaired"
     );
+}
+
+/// The derived OTA of `fixtures/placed-ota`: its `seed 7` placement, on `li1`
+/// with pin tracks, every net unpaired.
+fn ota_case(max_attempts: Option<usize>) -> (Json, Json, Json) {
+    let (mut problem, plan) = case("ota");
+    if let Some(limit) = max_attempts {
+        problem["routing"]["max_order_attempts"] = json!(limit);
+    }
+    (problem, plan, json_of("ota/placement.json"))
+}
+
+/// The problem with the unpaired entries of `nets[]` permuted into `order`.
+fn reordered(problem: &Json, order: &[String]) -> Json {
+    let mut replay = problem.clone();
+    let by_name = |name: &String| {
+        let nets = problem["nets"].as_array().unwrap();
+        nets.iter().find(|n| n["name"] == **name).unwrap().clone()
+    };
+    let mut next = order.iter();
+    for net in replay["nets"].as_array_mut().unwrap() {
+        if order.iter().any(|name| net["name"] == **name) {
+            *net = by_name(next.next().unwrap());
+        }
+    }
+    replay["routing"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_order_attempts");
+    replay
+}
+
+fn clean(report: &RouteReport) -> bool {
+    matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied)
+}
+
+/// Replays the order a search reports, with the search off.
+fn assert_replays(problem: &Json, plan: &Json, placement: &Json, report: &RouteReport) {
+    let order = report.order_search.as_ref().unwrap().order.clone().unwrap();
+    let replay = solve_with(&reordered(problem, &order), plan, placement);
+    assert_eq!(replay.order_search, None);
+    assert_eq!(replay.outcome, report.outcome);
+}
+
+/// Without `max_order_attempts`, the bytes are those of the router before the
+/// search existed, captured from it.
+#[test]
+fn without_the_search_reports_and_exit_codes_are_as_before() {
+    let dir = fixtures().join("ota");
+    let placement = dir.join("placement.json");
+    let run_on = |problem: &std::path::Path| {
+        route_command(problem.to_str().unwrap(), placement.to_str().unwrap(), &[])
+    };
+    let failed = run_on(&dir.join("problem.json"));
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(failed.stdout).unwrap(),
+        read("ota/baseline-no-route.json")
+    );
+
+    let (problem, _, _) = ota_case(None);
+    let order = ["VOUT", "TAIL", "N1", "VDD"].map(String::from);
+    let scratch = std::env::temp_dir().join(format!("analog-pcell-order-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::copy(dir.join("plan.json"), scratch.join("plan.json")).unwrap();
+    std::fs::write(
+        scratch.join("problem.json"),
+        reordered(&problem, &order).to_string(),
+    )
+    .unwrap();
+    let routed = run_on(&scratch.join("problem.json"));
+    assert_eq!(routed.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(routed.stdout).unwrap(),
+        read("ota/baseline-routed.json")
+    );
+
+    // With the search, the exit code follows the outcome.
+    for (limit, code) in [(120, 0), (1, 1)] {
+        let (problem, _, _) = ota_case(Some(limit));
+        std::fs::write(scratch.join("problem.json"), problem.to_string()).unwrap();
+        let output = run_on(&scratch.join("problem.json"));
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(output.stdout, run_on(&scratch.join("problem.json")).stdout);
+    }
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn the_order_search_routes_the_ota_in_its_committed_order() {
+    let (problem, plan, placement) = ota_case(Some(120));
+    let report = solve_with(&problem, &plan, &placement);
+    assert_eq!(complete(&report).len(), 4);
+    let search = report.order_search.as_ref().unwrap();
+    assert_eq!(search.end, OrderSearchEnd::Routed);
+    assert_eq!(search.max_attempts, 120);
+    assert!((2..=24).contains(&search.attempts), "{search:?}");
+    assert_eq!(
+        search.order.as_deref(),
+        Some(
+            &complete(&report)
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()[..]
+        )
+    );
+    assert_replays(&problem, &plan, &placement, &report);
+    assert_eq!(report, solve_with(&problem, &plan, &placement));
+}
+
+#[test]
+fn an_exhausted_order_search_counts_its_attempts_and_keeps_the_first_cause() {
+    let (problem, plan, placement) = ota_case(Some(1));
+    let report = solve_with(&problem, &plan, &placement);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["order_search"],
+        json!({"max_attempts": 1, "attempts": 1, "end": "attempt_limit"})
+    );
+    let (problem_off, _, _) = ota_case(None);
+    assert_eq!(
+        report.outcome,
+        solve_with(&problem_off, &plan, &placement).outcome
+    );
+    let bytes = |r: &RouteReport| serde_json::to_string(r).unwrap();
+    assert_eq!(
+        bytes(&report),
+        bytes(&solve_with(&problem, &plan, &placement))
+    );
+}
+
+#[test]
+fn an_order_search_that_fails_every_order_says_so() {
+    let (mut problem, plan, placement) = unpaired_case();
+    problem["routing"]["max_order_attempts"] = json!(120);
+    // Over the second pin of `z`: no order can reach it.
+    problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 240, "y0": 160, "x1": 260, "y1": 180}}]);
+    let report = solve_with(&problem, &plan, &placement);
+    let search = report.order_search.as_ref().unwrap();
+    assert_eq!(search.end, OrderSearchEnd::AllOrdersFailed);
+    assert!(search.attempts <= 6, "{search:?}");
+    assert_eq!(search.order, None);
+    assert_eq!(report.outcome.status(), RouteStatus::Failed);
+}
+
+#[test]
+fn the_order_search_limit_is_validated() {
+    let (problem, plan, placement) = ota_case(None);
+    let error = |edit: &dyn Fn(&mut Json)| {
+        let mut problem = problem.clone();
+        edit(&mut problem["routing"]);
+        Problem::from_json(&problem.to_string())
+            .and_then(|p| {
+                let plan = LayoutPlan::from_json(&plan.to_string())?;
+                route(&p, &plan, &typed_placement(&placement))
+            })
+            .unwrap_err()
+            .to_string()
+    };
+    for bad in [0, 1025] {
+        assert_eq!(
+            error(&|r| r["max_order_attempts"] = json!(bad)),
+            "problem: routing.max_order_attempts: must be from 1 to 1024"
+        );
+    }
+    assert!(error(&|r| r["max_order_attempts"] = Json::Null).contains("max_order_attempts"));
+    assert_eq!(
+        error(&|r| {
+            r["max_order_attempts"] = json!(2);
+            r["route_unpaired"] = json!(false);
+        }),
+        "problem: routing.max_order_attempts: needs routing.route_unpaired"
+    );
+}
+
+/// A congested strip, 10 columns by 4 rows of nodes, from a fixed generator:
+/// five unpaired two-pin nets, two keep-outs and, when `paired`, a pair that
+/// mirrors about the middle. Odd seeds route on pin tracks.
+fn congested_case(seed: u64, paired: bool) -> (Json, Json, Json) {
+    let mut state = seed;
+    let mut below = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let mut taken: Vec<(u64, u64)> = Vec::new();
+    let mut free = |columns: u64| loop {
+        let node = (below(columns), below(4));
+        if !taken.contains(&node) {
+            taken.push(node);
+            // The mirror image is spoken for too.
+            taken.push((9 - node.0, node.1));
+            break node;
+        }
+    };
+    let mut pins = Vec::new();
+    let mut nets = Vec::new();
+    let mut add = |name: &str, ends: [(u64, u64); 2]| {
+        let ends: Vec<Json> = ends
+            .iter()
+            .map(|(i, j)| {
+                let pin = format!("p{}", pins.len());
+                pins.push(json!({
+                    "name": pin, "x": 10 + 20 * i, "y": 10 + 20 * j, "layer": "m1"
+                }));
+                json!({"block": "a", "pin": pin})
+            })
+            .collect();
+        nets.push(json!({"name": name, "pins": ends}));
+    };
+    let mut pairs = Vec::new();
+    if paired {
+        let [s, t] = [free(5), free(5)];
+        add("l", [s, t]);
+        add("r", [(9 - s.0, s.1), (9 - t.0, t.1)]);
+        pairs.push(json!({"a": "l", "b": "r", "axis": "diff"}));
+    }
+    for name in ["u0", "u1", "u2", "u3", "u4"] {
+        add(name, [free(10), free(10)]);
+    }
+    let keep_outs: Vec<Json> = (0..2)
+        .map(|k| {
+            let (i, j) = free(10);
+            let (x, y) = (20 * i, 20 * j);
+            json!({"id": format!("k{k}"), "rect": {"x0": x, "y0": y, "x1": x + 20, "y1": y + 20}})
+        })
+        .collect();
+    let mut routing = CANVAS_ROUTING(&pairs);
+    routing["route_unpaired"] = json!(true);
+    routing["grid"]["pin_tracks"] = json!(seed % 2 == 1);
+    let (problem, plan) = small(
+        vec![json!({
+            "id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 200, "y1": 80},
+            "obstructs": [], "pins": pins
+        })],
+        json!({
+            "symmetry_axes": [{"id": "diff", "axis": "vertical", "self_symmetric": ["a"]}],
+            "outline": {"x0": 0, "y0": 0, "x1": 200, "y1": 80},
+            "keep_outs": keep_outs, "nets": nets, "routing": routing
+        }),
+    );
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [{"id": "a", "x": 0, "y": 0}],
+        "axes": [{"id": "diff", "twice_position": 200}]
+    });
+    (problem, plan, placement)
+}
+
+fn permutations(names: &[String]) -> Vec<Vec<String>> {
+    if names.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut all = Vec::new();
+    for (k, first) in names.iter().enumerate() {
+        let mut rest = names.to_vec();
+        rest.remove(k);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, first.clone());
+            all.push(tail);
+        }
+    }
+    all
+}
+
+/// Five unpaired nets: the search against the router without it on all 120
+/// orders.
+#[test]
+fn the_order_search_finds_a_route_whenever_some_order_has_one() {
+    let names = ["u0", "u1", "u2", "u3", "u4"].map(String::from);
+    let orders = permutations(&names);
+    assert_eq!(orders.len(), 120);
+    let (mut retried, mut hopeless) = (0, 0);
+    for seed in 0..60 {
+        let (mut problem, plan, placement) = congested_case(seed, false);
+        let possible = orders
+            .iter()
+            .any(|order| clean(&solve_with(&reordered(&problem, order), &plan, &placement)));
+        problem["routing"]["max_order_attempts"] = json!(120);
+        let report = solve_with(&problem, &plan, &placement);
+        let search = report.order_search.clone().unwrap();
+        assert_eq!(clean(&report), possible, "seed {seed}: {search:?}");
+        assert!((1..=120).contains(&search.attempts), "seed {seed}");
+        if !possible {
+            hopeless += 1;
+            assert_eq!(search.end, OrderSearchEnd::AllOrdersFailed, "seed {seed}");
+        } else {
+            assert_replays(&problem, &plan, &placement, &report);
+            retried += usize::from(search.attempts > 1);
+        }
+        // One attempt fewer than it took is reported as the limit.
+        if search.attempts > 1 {
+            let limit = search.attempts - 1;
+            problem["routing"]["max_order_attempts"] = json!(limit);
+            let short = solve_with(&problem, &plan, &placement);
+            let cut = short.order_search.clone().unwrap();
+            assert_eq!(cut.end, OrderSearchEnd::AttemptLimit, "seed {seed}");
+            assert_eq!((cut.attempts, cut.max_attempts), (limit, limit));
+            assert_eq!(short, solve_with(&problem, &plan, &placement));
+        }
+    }
+    // The cases are hard enough to test both ends.
+    assert!(retried >= 5 && hopeless >= 1, "{retried} {hopeless}");
+}
+
+#[test]
+fn a_retry_leaves_the_mirrored_pair_as_it_was() {
+    let mut mixed = 0;
+    for seed in 0..60 {
+        let (mut problem, plan, placement) = congested_case(seed, true);
+        problem["routing"]["max_order_attempts"] = json!(120);
+        let report = solve_with(&problem, &plan, &placement);
+        let Some(search) = report.order_search.clone() else {
+            continue;
+        };
+        if search.attempts == 1 || !clean(&report) {
+            continue;
+        }
+        let (routes, _, pairs) = routed(&report);
+        if !pairs[0].mirrored {
+            continue;
+        }
+        mixed += 1;
+        assert_eq!(pairs[0].resistance_mismatch_uohm, 0);
+        assert_replays(&problem, &plan, &placement, &report);
+        // The pair routed with nothing after it.
+        let routing = problem["routing"].as_object_mut().unwrap();
+        routing.remove("max_order_attempts");
+        routing["route_unpaired"] = json!(false);
+        let alone = solve_with(&problem, &plan, &placement);
+        let (first, _, _) = routed(&alone);
+        assert_eq!(routes.nets[..2], first.nets[..]);
+    }
+    assert!(mixed >= 1);
 }

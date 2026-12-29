@@ -7,7 +7,7 @@ use crate::model::{
     Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Routing, Shape,
     MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
-use crate::route::{MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
+use crate::route::{MAX_ORDER_ATTEMPTS, MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
 /// The validated inputs, re-indexed by the problem's block and axis order.
 pub(crate) struct Resolved<'a> {
@@ -505,6 +505,21 @@ fn resolve_routing(
 
     if routing.pairs.len() > MAX_ROUTE_PAIRS {
         return doc.fail("routing.pairs", format!("at most {MAX_ROUTE_PAIRS} pairs"));
+    }
+    if let Some(limit) = routing.max_order_attempts {
+        let fail = |message| {
+            Err(InputError::new(
+                Document::Problem,
+                "routing.max_order_attempts",
+                message,
+            ))
+        };
+        if !routing.route_unpaired {
+            return fail("needs routing.route_unpaired".to_owned());
+        }
+        if !(1..=MAX_ORDER_ATTEMPTS).contains(&limit) {
+            return fail(format!("must be from 1 to {MAX_ORDER_ATTEMPTS}"));
+        }
     }
     if routing.route_unpaired && problem.nets.len() > MAX_ROUTE_NETS {
         return doc.fail(
