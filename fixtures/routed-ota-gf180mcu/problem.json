@@ -97,10 +97,10 @@
   "routing": {
     "layers": [
       { "id": "Metal1", "width": 280, "spacing": 230, "sheet_resistance": 90, "via_pad": 420 },
-      { "id": "Metal2", "width": 280, "spacing": 340, "sheet_resistance": 90, "via_pad": 420 }
+      { "id": "Metal2", "width": 280, "spacing": 280, "sheet_resistance": 90, "via_pad": 420 }
     ],
     "via": { "size": 260, "resistance": 4500 },
-    "grid": { "pitch": 720, "x": 410, "y": 0, "pin_tracks": true },
+    "grid": { "pitch": 720, "x": 410, "y": 180, "pin_tracks": true },
     "pairs": [],
     "route_unpaired": true,
     "max_order_attempts": 120

@@ -1262,8 +1262,11 @@ requires, layer by layer, that they cover exactly the area `outcome.routes`
 asks for: each wire at its width, the square filled where a horizontal and a
 vertical wire of a net meet, the pads and the cuts. It also requires metal on
 the pin's layer at every pin of a routed net, and both ends of every drawn path
-on pins of one net. Comparing area makes trunk segments drawn by several legs,
-and repeated pin vias, count once.
+on terminals of one net: its pins, or the layer changes where a route that
+changes layer away from a pin is drawn as one path per layer
+([`klt-drawn.py`](../scripts/klt-drawn.py) `selftest` covers that split without
+`klt`). Comparing area makes trunk segments drawn by several legs, and
+repeated pin vias, count once.
 
 `selftest` needs no `klt`. It compares the recorded drawing with a fresh route,
 then moves one path of each net in turn by (10, 10) database units, which
@@ -1339,13 +1342,13 @@ the baseline's.
 `bbox` and pin position, puts every pin on `Metal1` and makes every block
 obstruct `Metal1`. `min_spacing` (0.7 µm) and the PMOS pair spacing (1.4 µm)
 are the baseline's. The outline is (-2, -2) to (20, 26) µm. The grid has pitch
-0.72 µm, origin (0.41, 0) µm and `pin_tracks`. There are no `routing.pairs`;
+0.72 µm, origin (0.41, 0.18) µm and `pin_tracks`. There are no `routing.pairs`;
 `route_unpaired` routes all four nets and `max_order_attempts` is 120.
 
 | Problem | `klt` role in `compose-setup.json` | Stream layer | Width | Spacing in the problem | Deck width, spacing | Landing pad |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Metal1` | `metal` | 34/0 | 0.28 µm | 0.23 µm | 0.23, 0.23 µm | 0.42 µm |
-| `Metal2` | `metal2` | 36/0 | 0.28 µm | 0.34 µm | 0.28, 0.28 µm | 0.42 µm |
+| `Metal2` | `metal2` | 36/0 | 0.28 µm | 0.28 µm | 0.28, 0.28 µm | 0.42 µm |
 | via | `klt`'s own | 35/0 | 0.26 µm cut | | 0.26 µm cut | |
 
 The stream layers are in `case.json` as `drawn_layers`. `Metal1` is wider than
@@ -1356,11 +1359,14 @@ This is a measurement for this request and build ([Landing pads](#landing-pads))
 The sheet resistance of 90 mΩ per square and the via resistance of 4.5 Ω are
 illustrative inputs to the router's resistance report, not PDK values.
 
-**`Metal2` spacing is 0.34 µm, not the deck's 0.28 µm.** At 0.28 µm the router
-and its check accept routes of which `klt gen-compose` refuses two `N1` legs
-next to a `VDD` pad, and redraws them on higher metals. The wider figure keeps
-this case's routes clear of that. [Issue #75](https://github.com/2AMLogic/analog-pcell/issues/75)
-has the reproduction. The grid was chosen by trying, with `klt` in the loop.
+**`Metal2` spacing is the deck's 0.28 µm.** An earlier record kept 0.34 µm
+because, at 0.28 µm, `klt gen-compose` refused two `N1` legs next to a `VDD`
+pad. The planner was at fault: neither its router nor its check drew the
+square a path fills at a bend, so both accepted routes with that square 0.24 µm
+from the pad on each axis. Both draw it now ([Issue #75](https://github.com/2AMLogic/analog-pcell/issues/75)),
+and the case routes at the deck's spacing. The lattice origin was chosen by
+trying, with `klt` in the loop: on the lattice from y = 0 no order routes it
+under that rule, at 0.28 or 0.34 µm.
 
 ### Results as recorded
 
@@ -1380,15 +1386,15 @@ tap ties.
 | `m5` | (-0.98, 2.37) | `none` |
 
 The order search ends `routed` on attempt 4 of at most 120, with the unpaired
-order `TAIL`, `VOUT`, `N1`, `VDD`. The route check is satisfied. Every wire is
+order `VOUT`, `TAIL`, `N1`, `VDD`. The route check is satisfied. Every wire is
 on `Metal2`, and the layer changes are at pins only, so `Metal1` carries pads
 and no wire.
 
 | Net | Planner length (µm) | Model resistance (µΩ) | Request | `klt` legs (µm) |
 | --- | --- | --- | --- | --- |
 | `VOUT` | 4.28 | 10 375 714 | one path | 4.28 |
-| `VDD` | 14.84 | 13 770 000 | one path | 14.84 |
-| `N1` | 27.67 | 26 893 929 | three `legs[]` | 20.18, 22.23, 27.67 |
+| `VDD` | 12.32 | 12 960 000 | one path | 12.32 |
+| `N1` | 27.31 | 26 778 214 | three `legs[]` | 19.82, 21.87, 27.31 |
 | `TAIL` | 10.86 | 16 990 714 | two `legs[]` | 7.7, 6.3 |
 
 The legs of a tree share its trunk, so their lengths sum to more than the
@@ -1399,7 +1405,7 @@ for 11 layer changes. As on `sky130`, `N1` and `VOUT` are not mirrored.
 | --- | --- |
 | `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets and all 7 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-2, -2) to (7.48, 14.74) µm, which is the blocks'. |
 | `klt drc` | Exit 0, `status: clean`, 0 violations. 43 of the deck's 128 rules ran, 85 were inapplicable, none unchecked or unknown. The text layers 34/10 and 36/10 have no rule. |
-| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 4 warnings: two `device.body_unverified`, two `topology`. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 4 warnings: two `device.body_unverified`, one `topology` and one `topology.top_level_pins_anchored`. |
 
 `clean` has the scope [the baseline states](#what-the-case-does-not-show-2):
 a curated subset of the PDK's rules, not signoff. The bodies are tied to

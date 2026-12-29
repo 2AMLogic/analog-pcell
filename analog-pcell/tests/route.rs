@@ -957,6 +957,212 @@ fn corner_contact_is_open_within_a_net_and_zero_gap_between_nets() {
     );
 }
 
+/// A canvas for a bend: `n` comes from the west to (40, 40) and turns north,
+/// and `other` is a 20-long wire from its pin `r` at `pin` to `s`, both drawn
+/// by `turn` into one of the four bends about (60, 60). The arms end flush at
+/// (40, 40); the square a drawn path fills there reaches 5 past it south-east.
+fn bend(turn: Turn, pin: (i64, i64), other: bool) -> (Json, Json, Json, Json) {
+    let (sx, sy) = turn(pin.0 + 20, pin.1);
+    let (px, py) = turn(pin.0, pin.1);
+    let (mut problem, plan) = canvas(
+        &[("block", (1, 1), "")],
+        json!({
+            "nets": [{"name": "n", "pins": [{"block": "block", "pin": "p"}, {"block": "block", "pin": "q"}]}],
+            "routing": CANVAS_ROUTING(&[])
+        }),
+    );
+    problem["blocks"][0]["obstructs"] = json!([]);
+    let mut routes = json!({"schema": ROUTES_SCHEMA, "dbu_nm": 1, "nets": [
+        {"name": "n", "segments": [
+            {"layer": "m1", "x0": 10, "y0": 40, "x1": 40, "y1": 40},
+            {"layer": "m1", "x0": 40, "y0": 40, "x1": 40, "y1": 70}
+        ]}
+    ]});
+    if other {
+        problem["blocks"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"name": "r", "x": px, "y": py, "layer": "m1"}),
+                json!({"name": "s", "x": sx, "y": sy, "layer": "m1"}),
+            ]);
+        problem["nets"].as_array_mut().unwrap().push(json!({
+            "name": "other", "pins": [{"block": "block", "pin": "r"}, {"block": "block", "pin": "s"}]
+        }));
+        let (x0, x1) = (px.min(sx), px.max(sx));
+        let (y0, y1) = (py.min(sy), py.max(sy));
+        routes["nets"].as_array_mut().unwrap().push(json!({
+            "name": "other", "segments": [{"layer": "m1", "x0": x0, "y0": y0, "x1": x1, "y1": y1}]
+        }));
+    }
+    let (q0x, q0y) = turn(10, 40);
+    let (q1x, q1y) = turn(40, 40);
+    let (q2x, q2y) = turn(40, 70);
+    let segment = |(x0, y0): (i64, i64), (x1, y1): (i64, i64)| json!({"layer": "m1", "x0": x0.min(x1), "y0": y0.min(y1), "x1": x0.max(x1), "y1": y0.max(y1)});
+    routes["nets"][0]["segments"] = json!([
+        segment((q0x, q0y), (q1x, q1y)),
+        segment((q1x, q1y), (q2x, q2y))
+    ]);
+    for (name, x, y) in [("p", q0x, q0y), ("q", q2x, q2y)] {
+        problem["blocks"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": name, "x": x, "y": y, "layer": "m1"}));
+    }
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [{"id": "block", "x": 0, "y": 0, "orientation": "none"}]
+    });
+    (problem, plan, placement, routes)
+}
+
+type Turn = fn(i64, i64) -> (i64, i64);
+
+const TURNS: [Turn; 4] = [
+    |x, y| (x, y),
+    |x, y| (120 - x, y),
+    |x, y| (x, 120 - y),
+    |x, y| (120 - x, 120 - y),
+];
+
+#[test]
+fn the_square_a_bend_fills_is_judged_as_wire_metal() {
+    for turn in TURNS {
+        let judge = |pin: (i64, i64), other: bool| {
+            let (problem, plan, placement, routes) = bend(turn, pin, other);
+            judge_with(&problem, &plan, &placement, &routes).unwrap()
+        };
+        // `other`'s pin is 6 from the bend's square on both axes, and 11 from
+        // each arm on one: the arms alone leave it clear.
+        assert_eq!(
+            judge((56, 24), true).defects,
+            [Defect::Spacing {
+                nets: vec!["n".into(), "other".into()],
+                layer: "m1".into(),
+                measured: 6,
+                required: 10,
+            }]
+        );
+        assert!(judge((61, 24), true).satisfied);
+        // Overlapping the square alone is a short, and the 1 left to an arm a spacing.
+        assert_eq!(
+            judge((47, 34), true).defects,
+            [
+                Defect::Short {
+                    nets: vec!["n".into(), "other".into()],
+                    layer: "m1".into(),
+                },
+                Defect::Spacing {
+                    nets: vec!["n".into(), "other".into()],
+                    layer: "m1".into(),
+                    measured: 1,
+                    required: 10,
+                },
+            ]
+        );
+        // A keep-out and an obstructing block that reach the quadrant alone.
+        let (mut problem, mut plan, mut placement, routes) = bend(turn, (61, 24), false);
+        let (kx0, ky0) = turn(41, 36);
+        let (kx1, ky1) = turn(44, 39);
+        problem["keep_outs"] = json!([{"id": "k", "rect": {
+            "x0": kx0.min(kx1), "y0": ky0.min(ky1), "x1": kx0.max(kx1), "y1": ky0.max(ky1)
+        }}]);
+        assert_eq!(
+            judge_with(&problem, &plan, &placement, &routes)
+                .unwrap()
+                .defects,
+            [Defect::KeepOut {
+                net: "n".into(),
+                keep_out: "k".into(),
+                layer: "m1".into(),
+            }]
+        );
+        problem["keep_outs"] = json!([]);
+        let (bx0, by0) = turn(50, 20);
+        let (bx1, by1) = turn(60, 29);
+        problem["blocks"].as_array_mut().unwrap().push(json!({
+            "id": "ob", "obstructs": ["m1"], "pins": [],
+            "bbox": {"x0": bx0.min(bx1), "y0": by0.min(by1), "x1": bx0.max(bx1), "y1": by0.max(by1)}
+        }));
+        plan["device_groups"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "ob"}));
+        placement["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "ob", "x": 0, "y": 0, "orientation": "none"}));
+        let report = judge_with(&problem, &plan, &placement, &routes).unwrap();
+        assert_eq!(
+            report.defects,
+            [Defect::Obstructed {
+                net: "n".into(),
+                block: "ob".into(),
+                layer: "m1".into(),
+            }]
+        );
+        // The square lies within the bounding box of the two arms, so an
+        // outline that holds the arms holds the square: it adds no area outside.
+        problem["blocks"].as_array_mut().unwrap().pop();
+        plan["device_groups"].as_array_mut().unwrap().pop();
+        placement["blocks"].as_array_mut().unwrap().pop();
+        let (ox0, oy0) = turn(10, 35);
+        let (ox1, oy1) = turn(45, 70);
+        problem["outline"] =
+            json!({"x0": ox0.min(ox1), "y0": oy0.min(oy1), "x1": ox0.max(ox1), "y1": oy0.max(oy1)});
+        assert!(
+            judge_with(&problem, &plan, &placement, &routes)
+                .unwrap()
+                .satisfied
+        );
+    }
+}
+
+/// The routed OTA of `gf180mcuD` as committed: its problem, the plan it names,
+/// and the placement `place --seed 7 --moves 20000` finds.
+fn routed_ota_gf180mcu() -> (Json, Json, Json) {
+    let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/routed-ota-gf180mcu");
+    let read = |name: &str| {
+        serde_json::from_str(&std::fs::read_to_string(case.join(name)).unwrap()).unwrap()
+    };
+    let problem: Json = read("problem.json");
+    let plan = read(problem["layout_plan"].as_str().unwrap());
+    let placed = |id: &str, x: i64, y: i64, orientation: &str| json!({"id": id, "x": x, "y": y, "orientation": orientation});
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+        "blocks": [
+            placed("m1", 3360, -770, "none"), placed("m2", 3360, 7930, "mirror_y"),
+            placed("m3", -780, 11090, "none"), placed("m4", 6260, 11090, "mirror_x"),
+            placed("m5", -980, 2370, "none")
+        ],
+        "axes": [{"id": "diff", "twice_position": 7160}, {"id": "load", "twice_position": 5480}]
+    });
+    (problem, plan, placement)
+}
+
+#[test]
+fn the_router_keeps_every_bend_square_clear_in_the_routed_ota() {
+    let (problem, plan, placement) = routed_ota_gf180mcu();
+    let report = solve_with(&problem, &plan, &placement);
+    assert!(
+        matches!(&report.outcome, RouteOutcome::Routed { check, .. } if check.satisfied),
+        "{:?}",
+        report.outcome
+    );
+    // At 0.34 µm on the lattice from y = 0, the planner once drew two bend
+    // squares within 0.28 and 0.30 of a pad. No order routes it now; none
+    // returns such a route for the checker to refuse.
+    let mut tight = problem.clone();
+    tight["routing"]["layers"][1]["spacing"] = json!(340);
+    tight["routing"]["grid"]["y"] = json!(0);
+    let report = solve_with(&tight, &plan, &placement);
+    assert!(
+        !matches!(&report.outcome, RouteOutcome::Routed { check, .. } if !check.satisfied),
+        "{:?}",
+        report.outcome
+    );
+}
+
 #[test]
 fn the_route_checker_also_reports_obstacles_and_an_unrouted_pin() {
     let (mut problem, plan) = case(".");

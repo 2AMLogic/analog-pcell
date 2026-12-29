@@ -4,8 +4,8 @@
 //! independently of both the router and the route checker.
 
 use analog_pcell::{
-    route, InputError, LayoutPlan, Placement, Problem, Route, RouteCause, RouteCheckReport,
-    RouteOutcome, RouteReport, Routes,
+    check_routes, route, Defect, InputError, LayoutPlan, Placement, Problem, Route, RouteCause,
+    RouteCheckReport, RouteOutcome, RouteReport, Routes, Segment, ROUTES_SCHEMA,
 };
 use serde_json::{json, Value as Json};
 
@@ -886,4 +886,81 @@ fn a_later_unpaired_net_keeps_clear_of_an_earlier_one() {
     let routes = routed(&report).0;
     assert!(runs_straight(net(routes, "u"), 60));
     assert!(!runs_straight(net(routes, "v"), 85));
+}
+
+/// The route `c` of seed 4 as the router once drew it: a jog at (77, 378) on
+/// the way from its pin (22, 373) to (81, 368), where the square its bend
+/// fills touches the pin of `a` at (69, 368) along an edge.
+fn jogged_c() -> Route {
+    let wire = |x0: i64, y0: i64, x1: i64, y1: i64| Segment {
+        layer: "m1".to_owned(),
+        x0,
+        y0,
+        x1,
+        y1,
+        width: None,
+    };
+    Route {
+        name: "c".to_owned(),
+        segments: [
+            wire(22, 373, 54, 373),
+            wire(54, 373, 54, 405),
+            wire(54, 405, 77, 405),
+            wire(77, 378, 77, 405),
+            wire(77, 378, 81, 378),
+            wire(81, 368, 81, 378),
+            wire(81, 368, 173, 368),
+            wire(173, 351, 173, 368),
+            wire(173, 351, 189, 351),
+            wire(189, 16, 189, 351),
+            wire(170, 16, 189, 16),
+            wire(54, 225, 54, 373),
+            wire(54, 225, 116, 225),
+        ]
+        .into_iter()
+        .collect(),
+        vias: Vec::new(),
+    }
+}
+
+fn length(route: &Route) -> i64 {
+    route
+        .segments
+        .iter()
+        .map(|s| (s.x1 - s.x0).abs() + (s.y1 - s.y0).abs())
+        .sum()
+}
+
+#[test]
+fn a_bend_keeps_its_square_clear_of_another_net() {
+    let case = random_case(4);
+    let (problem, plan, placement) = inputs(&case);
+    let report = route(&problem, &plan, &placement).unwrap();
+    assert_clean(&case, &report);
+    let (routes, _) = routed(&report);
+    let c = net(routes, "c");
+    let alone = |route: Route| {
+        check_routes(
+            &problem,
+            &plan,
+            &placement,
+            &Routes {
+                schema: ROUTES_SCHEMA.to_owned(),
+                dbu_nm: 1,
+                nets: vec![route],
+            },
+        )
+        .unwrap()
+    };
+    // The jog is as short as the route taken instead, so the least-resistance
+    // search still prefers it by node order; its bend is a short.
+    assert_eq!(length(c), length(&jogged_c()));
+    assert_eq!(
+        alone(jogged_c()).defects,
+        [Defect::Short {
+            nets: vec!["a".to_owned(), "c".to_owned()],
+            layer: "m1".to_owned(),
+        }]
+    );
+    assert!(alone(c.clone()).satisfied, "{c:?}");
 }
