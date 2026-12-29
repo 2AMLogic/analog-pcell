@@ -16,7 +16,7 @@ use crate::model::{
     Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, MAX_COORDINATE,
 };
 use crate::pattern::Fraction;
-use crate::validate::{resolve, Resolved};
+use crate::validate::{self, resolve, Resolved};
 use routes::Geometry;
 
 type Outcome<T> = Result<T, String>;
@@ -602,6 +602,7 @@ pub fn verify_compaction(
     input: &Placement,
     report: &Report,
 ) -> Result<(), String> {
+    refuse_rings(plan)?;
     require(
         !matches!(report.routes, Some(RouteCompaction::Compacted { .. })),
         || "the report has routes, so it needs the input routes".to_owned(),
@@ -622,6 +623,8 @@ pub fn verify_compaction_routes(
     routes: &Routes,
     report: &Report,
 ) -> Result<(), String> {
+    // Before the route check, which accepts a ring.
+    refuse_rings(plan)?;
     let shapes: usize = routes
         .nets
         .iter()
@@ -647,6 +650,11 @@ pub fn verify_compaction_routes(
             verify(problem, plan, input, Some(routes), report)
         }
     }
+}
+
+/// A certificate has no term for a ring's walls or its members' room.
+fn refuse_rings(plan: &LayoutPlan) -> Result<(), String> {
+    validate::refuse_rings(plan, "compaction").map_err(|e| e.to_string())
 }
 
 fn verify(

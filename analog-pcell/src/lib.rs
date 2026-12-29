@@ -7,8 +7,8 @@
 //! certifies what holds its size, with the verifier of that certificate, a generator of unit-cell patterns for ratioed devices
 //! with the measurements that rank them, and the writer of a `klt gen-compose`
 //! request from a checked placement. A guard ring around the groups a plan
-//! says it `encloses` is checked and placed; the router, the compactor and
-//! the emitter refuse it until they can keep its walls. The documents and every measurement are
+//! says it `encloses` is checked, placed and routed through its openings; the
+//! compactor and the emitter refuse it, as they cannot keep its walls. The documents and every measurement are
 //! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.
 //!
 //! ```
@@ -144,8 +144,8 @@ pub use place::{
 pub use route::{
     route, Asymmetry, Cause as RouteCause, Length, NetReport, OrderSearch, OrderSearchEnd,
     Outcome as RouteOutcome, PairReport, Report as RouteReport, Status as RouteStatus, Width,
-    MAX_CLEANUP_RETRIES, MAX_GRID_NODES, MAX_NOT_ROUTED, MAX_ORDER_ATTEMPTS, MAX_ROUTE_NETS,
-    MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
+    MAX_CLEANUP_RETRIES, MAX_GRID_NODES, MAX_NOT_ROUTED, MAX_NO_ROUTE_RINGS, MAX_ORDER_ATTEMPTS,
+    MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS, ROUTE_SCHEMA,
 };
 pub use route_check::{
     check_routes, Defect, Report as RouteCheckReport, MAX_DEFECTS, ROUTE_CHECK_SCHEMA,

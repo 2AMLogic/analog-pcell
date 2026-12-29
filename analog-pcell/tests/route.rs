@@ -392,7 +392,9 @@ fn an_unroutable_net_fails_with_its_name() {
         RouteOutcome::Failed {
             cause: RouteCause::NoRoute {
                 net: "dl".into(),
-                after: vec![]
+                after: vec![],
+                rings: vec![],
+                ring_count: 0,
             }
         }
     );
@@ -411,7 +413,9 @@ fn a_later_net_reports_what_was_routed_before_it() {
         RouteOutcome::Failed {
             cause: RouteCause::NoRoute {
                 net: "sr".into(),
-                after: vec!["dl".into(), "dr".into(), "sl".into()]
+                after: vec!["dl".into(), "dr".into(), "sl".into()],
+                rings: vec![],
+                ring_count: 0,
             }
         }
     );
@@ -2282,7 +2286,9 @@ fn an_unpaired_net_without_a_path_names_every_net_before_it() {
         RouteOutcome::Failed {
             cause: RouteCause::NoRoute {
                 net: "z".into(),
-                after: ["n", "n2", "x", "y"].map(String::from).to_vec()
+                after: ["n", "n2", "x", "y"].map(String::from).to_vec(),
+                rings: vec![],
+                ring_count: 0,
             }
         }
     );
@@ -2713,92 +2719,4 @@ fn a_retry_leaves_the_mirrored_pair_as_it_was() {
         assert_eq!(routes.nets[..2], first.nets[..]);
     }
     assert!(mixed >= 1);
-}
-
-/// The ring fixture with the router's setup on it: every block obstructs the
-/// lower layer, the pair's gates are on a net, and the grid is the fixture's.
-fn ringed_routing() -> (Json, Json, Json) {
-    let ring = fixtures().parent().unwrap().join("ring");
-    let read = |name: &str| {
-        serde_json::from_str::<Json>(&std::fs::read_to_string(ring.join(name)).unwrap()).unwrap()
-    };
-    let mut problem = read("problem.json");
-    problem["routing"] = json_of("problem.json")["routing"].clone();
-    problem["nets"] = json!([{"name": "gates", "pins": [
-        {"block": "left", "pin": "G"}, {"block": "right", "pin": "G"}
-    ]}]);
-    for block in problem["blocks"].as_array_mut().unwrap() {
-        block["obstructs"] = json!(["m1"]);
-        if let Some(pins) = block.get_mut("pins").and_then(Json::as_array_mut) {
-            for pin in pins {
-                pin["layer"] = json!("m1");
-            }
-        }
-    }
-    (problem, read("plan.json"), read("pass.json"))
-}
-
-#[test]
-fn a_ringed_document_is_refused_by_routing_however_its_routes_run() {
-    let (problem, plan, placement) = ringed_routing();
-    let (typed_problem, typed_plan) = typed(&problem, &plan);
-    let placed = typed_placement(&placement);
-    let message = "layout plan: device_groups[0].encloses: routing does not support enclosure (guard rings): ring \"guard\" encloses other groups";
-
-    // `route` refuses before it reads the nets: no wire knows the openings.
-    let error = route(&typed_problem, &typed_plan, &placed).unwrap_err();
-    assert_eq!(
-        (error.document, error.path.as_str(), error.message.as_str()),
-        (
-            analog_pcell::Document::LayoutPlan,
-            "device_groups[0].encloses",
-            message.trim_start_matches("layout plan: device_groups[0].encloses: ")
-        )
-    );
-    assert_eq!(error.to_string(), message);
-
-    // `check_routes` refuses a route wholly inside the cavity, where the
-    // solid box its rules would give the ring is not in the way at all.
-    let inside = json!({"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": [
-        {"name": "gates", "segments": [{"layer": "m1", "x0": 90, "y0": 40, "x1": 280, "y1": 40}]}
-    ]});
-    let error = judge_with(&problem, &plan, &placement, &inside).unwrap_err();
-    assert_eq!(error, message);
-    // And one that crosses a wall, and an empty routes document, alike.
-    let through = json!({"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": [
-        {"name": "gates", "segments": [{"layer": "m1", "x0": 0, "y0": 40, "x1": 280, "y1": 40}]}
-    ]});
-    assert_eq!(
-        judge_with(&problem, &plan, &placement, &through).unwrap_err(),
-        message
-    );
-    let empty = json!({"schema": "analog-pcell.routes/1", "dbu_nm": 1, "nets": []});
-    assert_eq!(
-        judge_with(&problem, &plan, &placement, &empty).unwrap_err(),
-        message
-    );
-
-    // The command exits 2 with the diagnostic on standard error.
-    let directory =
-        std::env::temp_dir().join(format!("analog-pcell-route-ring-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::copy(
-        fixtures().parent().unwrap().join("ring/plan.json"),
-        directory.join("plan.json"),
-    )
-    .unwrap();
-    let problem_path = directory.join("problem.json");
-    std::fs::write(&problem_path, problem.to_string()).unwrap();
-    let placement_path = directory.join("placement.json");
-    std::fs::write(&placement_path, placement.to_string()).unwrap();
-    let output = route_command(
-        problem_path.to_str().unwrap(),
-        placement_path.to_str().unwrap(),
-        &[],
-    );
-    std::fs::remove_dir_all(&directory).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.ends_with(&format!("{message}\n")), "{stderr}");
-    assert!(output.stdout.is_empty());
 }
