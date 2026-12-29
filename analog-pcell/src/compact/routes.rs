@@ -506,14 +506,15 @@ impl Wires {
         2 * base + end.offset
     }
 
-    /// By how much `a` and `b` overlap on axis `k` in the input.
+    /// The least distance on axis `k` in the input from the low edge of one
+    /// box of `a` and `b` to the high edge of the other. Where one holds the
+    /// other this is more than their intersection, and what an inset is taken
+    /// from: the inset box may still reach across.
     fn overlap(&self, boxes: &[Boxed], a: usize, b: usize, k: usize) -> i64 {
         let (a, b) = (&self.shapes[a], &self.shapes[b]);
-        self.input(boxes, a.high[k], k)
-            .min(self.input(boxes, b.high[k], k))
-            - self
-                .input(boxes, a.low[k], k)
-                .max(self.input(boxes, b.low[k], k))
+        let across =
+            |a: &Shape, b: &Shape| self.input(boxes, a.high[k], k) - self.input(boxes, b.low[k], k);
+        across(a, b).min(across(b, a))
     }
 
     /// Holds `a` and `b` `need` apart, on the axis with more to spare.

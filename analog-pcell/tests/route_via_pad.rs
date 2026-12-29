@@ -574,3 +574,79 @@ fn compaction_keeps_the_pad_clear() {
         }
     }
 }
+
+/// `u` runs on m1 with a via just below its wire: the m1 pad overlaps the wire
+/// by 6 and the far larger m2 pad holds the wire's whole width. Contact is the
+/// m1 pad's to keep, and the m2 pad's box says nothing about it.
+#[test]
+fn compaction_keeps_a_contact_of_the_smaller_pad_inside_the_larger() {
+    let mut case = simple(
+        &[("u", &[(10, 145, "m1"), (150, 145, "m1")])],
+        routing([None, Some(40)], false, 20),
+    );
+    case.problem["blocks"].as_array_mut().unwrap().push(json!({
+        "id": "block", "bbox": {"x0": -100, "y0": -100, "x1": 100, "y1": 100},
+        "obstructs": [], "pins": []
+    }));
+    case.placement["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(at("block", 0, 0));
+    let (problem, plan, placement) = inputs(&case);
+    let input = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{
+            "name": "u",
+            "segments": [{"layer": "m1", "x0": 10, "y0": 145, "x1": 150, "y1": 145}],
+            "vias": [{"x": 140, "y": 141}]
+        }]
+    });
+    assert!(judge(&case, &input).satisfied);
+    let routes = Routes::from_json(&input.to_string()).unwrap();
+
+    let report = compact_routes(&problem, &plan, &placement, &routes).unwrap();
+    let Some(RouteCompaction::Compacted { routes: moved, .. }) = &report.routes else {
+        panic!("not compacted: {:?}", report.routes);
+    };
+    let verify = |report| verify_compaction_routes(&problem, &plan, &placement, &routes, report);
+    assert_eq!(verify(&report), Ok(()));
+    let (wire, via) = (&moved.nets[0].segments[0], &moved.nets[0].vias[0]);
+    // Half the wire and half the m1 pad.
+    assert!((wire.y0 - via.y).abs() <= 10, "apart: {wire:?} {via:?}");
+
+    // The verifier refuses the same via moved off the wire.
+    let y = wire.y0 - 20;
+    let mut broken = report.clone();
+    let Some(RouteCompaction::Compacted { routes: moved, .. }) = &mut broken.routes else {
+        unreachable!()
+    };
+    moved.nets[0].vias[0].y = y;
+    let refused = verify(&broken).unwrap_err();
+    assert!(refused.contains("contact"), "{refused}");
+}
+
+/// Without `via_pad` a row of vias is judged square by square: a pin across
+/// its western square and short of its eastern one is both defects.
+#[test]
+fn a_via_row_without_pads_keeps_every_defect() {
+    let case = simple(
+        &[
+            ("u", &[(100, 100, "m1"), (200, 100, "m2")]),
+            ("v", &[(-9, 0, "m1"), (-9, 200, "m1")]),
+        ],
+        routing([None, None], false, 20),
+    );
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "u", "segments": [], "vias": [{"x": 0, "y": 0, "count": 2}]}]
+    });
+    assert_eq!(
+        defects(&judge(&case, &routes)),
+        [
+            json!({"kind": "short", "nets": ["u", "v"], "layer": "m1"}),
+            json!({"kind": "spacing", "nets": ["u", "v"], "layer": "m1",
+                   "measured": 4, "required": 10}),
+            json!({"kind": "open", "net": "u", "pieces": 2}),
+        ]
+    );
+}

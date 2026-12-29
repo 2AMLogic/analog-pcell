@@ -617,8 +617,11 @@ impl<'a> Geometry<'a> {
             .filter(|&l| a.layers[l] && b.layers[l])
             .map(|l| a.inset[l] + b.inset[l])
             .min()?;
+        // From the low edge of each box to the high edge of the other, not
+        // the intersection of the boxes, which where one holds the other says
+        // nothing of where the inset edges are.
         let over = [0, 1].map(|k| {
-            a.high[k].input.min(b.high[k].input) - a.low[k].input.max(b.low[k].input) - inset
+            (a.high[k].input - b.low[k].input).min(b.high[k].input - a.low[k].input) - inset
         });
         (a.net.is_some() && a.net == b.net && over[0] >= 0 && over[1] >= 0 && over != [0, 0])
             .then(|| over.map(|o| o.min(1) + inset))

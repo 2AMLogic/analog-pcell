@@ -337,6 +337,10 @@ pub fn check_routes(
         }
     }
     let mut routed: Vec<usize> = Vec::new();
+    // A stated pad makes a layer change one rectangle per layer. Without any,
+    // each via is judged as a square of its own, so that one row can report
+    // both a short and a spacing.
+    let padded = routing.layers.iter().any(|l| l.via_pad.is_some());
     let pads: Vec<i64> = routing
         .layers
         .iter()
@@ -373,17 +377,29 @@ pub fn check_routes(
         }
         for v in &route.vias {
             fewest[net] = fewest[net].min(v.count);
-            let first = shapes.len();
-            for (layer, &pad) in pads.iter().enumerate() {
-                shapes.push(Shape {
-                    net,
-                    layer,
-                    r: row(v.x, v.y, routing.via.size, pad, v.count),
-                    kind: Kind::Via,
-                    at: Some((v.x, v.y)),
-                });
+            let squares = if padded { 1 } else { v.count };
+            for k in 0..squares {
+                let first = shapes.len();
+                for (layer, &pad) in pads.iter().enumerate() {
+                    let size = routing.via.size;
+                    let r = if padded {
+                        row(v.x, v.y, size, pad, v.count)
+                    } else {
+                        // The `k`-th square of the row, from the west.
+                        let east = (2 * k as i64 + 1 - v.count as i64) * size;
+                        let [x0, y0, x1, y1] = square(v.x, v.y, size);
+                        [x0 + east, y0, x1 + east, y1]
+                    };
+                    shapes.push(Shape {
+                        net,
+                        layer,
+                        r,
+                        kind: Kind::Via,
+                        at: Some((v.x, v.y)),
+                    });
+                }
+                via_pairs.push((first, first + 1));
             }
-            via_pairs.push((first, first + 1));
         }
     }
 
