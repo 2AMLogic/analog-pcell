@@ -22,13 +22,15 @@
       "36/0",
       "38/0",
       "40/0",
+      "41/0",
       "42/0",
-      "46/0"
+      "46/0",
+      "81/0"
     ],
     "layers_in_stream_without_rules": [
       "34/10",
       "36/10",
-      "42/10"
+      "81/10"
     ],
     "rules_checked": [
       "comp.coverage.1",
@@ -57,9 +59,14 @@
       "metal3.space.1",
       "metal3.width.1",
       "metal4.enclosing.via3.1",
+      "metal4.enclosing.via4.1",
       "metal4.ongrid.1",
       "metal4.space.1",
       "metal4.width.1",
+      "metal5.enclosing.via4.1",
+      "metal5.ongrid.1",
+      "metal5.space.1",
+      "metal5.width.1",
       "nplus.enclosing.comp.1",
       "nplus.enclosing.poly2.1",
       "nplus.ongrid.1",
@@ -89,7 +96,10 @@
       "via2.width.1",
       "via3.ongrid.1",
       "via3.space.1",
-      "via3.width.1"
+      "via3.width.1",
+      "via4.ongrid.1",
+      "via4.space.1",
+      "via4.width.1"
     ],
     "voltage_domain_warnings": [],
     "unchecked_rules": [],
@@ -123,9 +133,14 @@
       "metal3.space.1",
       "metal3.width.1",
       "metal4.enclosing.via3.1",
+      "metal4.enclosing.via4.1",
       "metal4.ongrid.1",
       "metal4.space.1",
       "metal4.width.1",
+      "metal5.enclosing.via4.1",
+      "metal5.ongrid.1",
+      "metal5.space.1",
+      "metal5.width.1",
       "nplus.enclosing.comp.1",
       "nplus.enclosing.poly2.1",
       "nplus.ongrid.1",
@@ -155,7 +170,10 @@
       "via2.width.1",
       "via3.ongrid.1",
       "via3.space.1",
-      "via3.width.1"
+      "via3.width.1",
+      "via4.ongrid.1",
+      "via4.space.1",
+      "via4.width.1"
     ],
     "skipped": [],
     "inapplicable": [
@@ -276,31 +294,11 @@
         "reason": "no_applicable_geometry"
       },
       {
-        "id": "metal4.enclosing.via4.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
         "id": "metal4.separation.guard_ring_mk.1",
         "reason": "no_applicable_geometry"
       },
       {
-        "id": "metal5.enclosing.via4.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "metal5.ongrid.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
         "id": "metal5.separation.guard_ring_mk.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "metal5.space.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "metal5.width.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -422,18 +420,6 @@
       {
         "id": "sab.width.1",
         "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "via4.ongrid.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "via4.space.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "via4.width.1",
-        "reason": "no_applicable_geometry"
       }
     ],
     "unknown": [],
@@ -474,7 +460,7 @@
       "released": true
     },
     "input": {
-      "content_hash": "sha256:f533e4aac34e0c00d9814fcac9d032efe3ac1fb14a419433af2a73749bcd195c",
+      "content_hash": "sha256:f79a0e4261694bfb6f7b36cfa54fe85af52ad7edcd129b3141abfbd4985b3e6a",
       "role": "layout"
     },
     "pdk": {

@@ -637,11 +637,18 @@ document, field by field and in document order: `check` names each difference
 by its JSON path, `update` rewrites a copy that differs, and `selftest`
 changes a pair, an axis, a net and the net order in a copy of one case and
 requires `check` to name each one. It needs neither the binary, `klt` nor a
-PDK, and runs in CI for both cases. The document also names
+PDK, and runs in CI. The document also names
 [the routed OTA case](#the-routed-ota-case), which carries the same axes and
 nets.
 
-What the process changes: the `bbox` and `pins` of every block,
+This case also ties its bodies, through tap pads the other processes do not
+draw here. The document's `tap_ties` lists what one case adds to the shared
+nets: `m3`'s and `m4`'s four pads after the source pins of `VDD`, and a last
+net `VSS` of `m5.U0_S` and the pads of `m1`, `m2` and `m5`. `check` requires
+the case's `nets` to be the shared ones with exactly these additions, and the
+other cases to be the shared ones alone.
+
+What the process changes besides: the `bbox` and `pins` of every block,
 `min_spacing`, `spacings`, the device sizes in `blocks.json`, the `pdk` of
 `plan.json` and `compose-setup.json`, the routing width, the decks of the two
 `klt` requests, and the device sizes of the reference netlist.
@@ -659,34 +666,34 @@ and twice the 3.3 V minimum (`PL.2_LV`, 0.28 µm). Drawn without the
 `Dualgate` marker, the devices are 3.3 V ones. `TAP_PAD0` to `TAP_PAD3` are
 the substrate or well tap pads `mos_array` draws on `gf180mcu` at the
 corners of the footprint, `net: null`; `sky130A` draws none. The problem
-names only the three device pins, so the pads are neither routed nor
-labelled.
+names all four pads of each block beside the three device pins, so that they
+are routed: on `VDD` for the PMOS blocks, on `VSS` for the NMOS ones.
 
 ### Problem
 
 [`problem.json`](../fixtures/placed-ota-gf180mcu/problem.json) takes each
 `bbox` from `bbox_um` and each `pins` from `ports[]`, in database units. The
-axes and the nets are the shared ones. `min_spacing` is 0.7 µm and the PMOS
-pair has 1.4 µm between them. Both were chosen by trying, and neither is a
-spacing the deck confirms:
+axes are the shared ones, and the nets are the shared ones with the tap ties.
+`min_spacing` is 0.7 µm and the PMOS pair has 1.4 µm between them. Both were
+chosen by trying, and neither is a spacing the deck requires:
 
-- 1.4 µm is the PDK's spacing between wells at different potentials
-  (`NW.2b_LV`). Each PMOS block draws its own well and its tap is unlabelled,
-  so nothing connects the two wells. They lie inside the blocks' boxes, so
-  the box spacing keeps them 1.4 µm apart or more. The deck's only
-  well-spacing rule is the equipotential one, `nwell.space.1` at 0.6 µm,
-  which this placement cannot break.
-- 0.7 µm is the smallest tenth of a micrometre that routes every net. At
-  0.5 µm, the `sky130` value, and at 0.6 µm, `klt gen-compose` leaves `N1`
-  partial and `klt lvs` then reports a mismatch. 0.7 µm and 0.8 µm route
-  every net no higher than `Metal4`; at 0.9 µm and 1.0 µm every net routes,
-  but a route climbs to `Metal5`.
+- Both n-wells are tied to `VDD`, so the deck's equipotential rule,
+  `nwell.space.1` at 0.6 µm, is the one that applies between them. 1.4 µm is
+  the PDK's spacing between wells at different potentials (`NW.2b_LV`), more
+  than these wells need. It is kept, with `min_spacing`, so that the placement
+  is the one the case had before its bodies were tied.
+- With the other spacings unchanged, every tenth of a micrometre from 0.5 µm
+  to 1.0 µm as `min_spacing` routes every net with clean DRC and matching
+  LVS. From 0.1 µm to 0.4 µm `klt gen-compose` leaves `TAIL`, `VSS` or both
+  partial. At 0.3 µm and 0.4 µm `klt lvs` still reports `match` with `VSS`
+  partial, since the substrate joins the NMOS taps by itself, so the script
+  also fails a case on any net `klt` does not report as routed.
 
 ### Results as recorded
 
 Recorded by `scripts/klt-emit.py update --case fixtures/placed-ota-gf180mcu`
 with the pinned build, from the placement `place --seed 7 --moves 20000` finds
-(`moves_used` 2516, area 158 695 200 and wirelength 40 520 database units).
+(`moves_used` 2516, area 158 695 200 and wirelength 64 040 database units).
 The same placement is found for every seed tried. It is the arrangement the
 `sky130` case gives: the input pair about `diff` with the tail inside it, and
 the mirror pair above it about `load`.
@@ -702,45 +709,63 @@ the mirror pair above it about `load`.
 | Stage | Result |
 | --- | --- |
 | `klt gen` | Five blocks, no `warnings` and no `drc_hints.notes`. |
-| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets routed on `metal` at 0.23 µm: `VOUT` 4.28 µm, `VDD` 6.62 µm, `N1` 39.31 µm, `TAIL` 14.02 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (0, 0) to (9.48, 16.74) µm. Every `blocks[].bbox_um` equals the placement's placed box, in database units. |
-| `klt drc` | Exit 0. `status: clean`, 0 violations. 59 of the deck's 128 rules ran on this layout, 69 were inapplicable, none unchecked or unknown. |
-| `klt lvs` | Exit 0, `status: match`, 0 errors. All 5 devices, 11 nets and 9 pins matched. 4 warnings: two `device.body_unverified`, one `topology` for the unused `bjt` class and one `topology.top_level_pins_anchored`. |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 5 of 5 nets routed on `metal` at 0.23 µm: `VOUT` 4.28 µm, `VDD` 29.00 µm, `N1` 25.46 µm, `TAIL` 14.56 µm, `VSS` 41.10 µm. `unrouted_nets: []`, `warnings: []`. Cell bbox (0, 0) to (9.48, 16.74) µm. Every `blocks[].bbox_um` equals the placement's placed box, in database units. |
+| `klt drc` | Exit 0. `status: clean`, 0 violations. 67 of the deck's 128 rules ran on this layout, 61 were inapplicable, none unchecked or unknown. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. All 5 devices, 8 nets and 8 pins matched, and `body_verification.status` is `verified`. 2 warnings: one `topology` for the unused `bjt` class and one `topology.top_level_pins_anchored`. |
 
 LVS compares the composed cell `ota5_placed` with the `ota5` subcircuit of
 [the reference](../fixtures/placed-ota-gf180mcu/ota5.spice), with
-`options.anchor_top_level_pins` set so each of the nine pins must match by
-name. The reference states the bodies as drawn: the three NMOS bodies on the
-deck's substrate net `VSUBS`, and each PMOS on its own well net, `WELL3` or
-`WELL4`. Exchanging the `M1` and `M2` gate nets in a copy of the reference
-produces two `device.unmatched` errors and exit 3, as on `sky130`.
+`options.anchor_top_level_pins` set so each of the eight pins must match by
+name. The reference ties the bodies as a real amplifier does: the three NMOS
+bodies on `VSS` and both PMOS bodies on `VDD`. Exchanging the `M1` and `M2`
+gate nets in a copy of the reference produces two `device.unmatched` errors
+and exit 3, as on `sky130`.
+
+### A body on the wrong net
+
+`case.json` lists wrong references under `lvs_mismatches`. For each one,
+`check` and `update` move the body of that one device in a copy of the
+reference, run `klt lvs` on it, and fail unless the status is `mismatch`:
+
+| Change to the reference | `klt lvs` |
+| --- | --- |
+| `M3` body from `VDD` to `VSS` | `mismatch`, 4 errors: one `device.unmatched`, three `hints.rejected` |
+| `M1` body from `VSS` to `VDD` | `mismatch`, 5 errors: one `device.unmatched`, four `hints.rejected` |
+
+The answers are recorded in
+[`results/lvs-mismatches.json`](../fixtures/placed-ota-gf180mcu/results/lvs-mismatches.json),
+and this reproduces them:
+
+```sh
+scripts/klt-emit.py check --case fixtures/placed-ota-gf180mcu
+```
+
+`--work-dir <dir>` keeps each wrong reference and its request, as
+`lvs-<name>.spice` and `lvs-<name>-request.json`.
 
 ### What the case does not show
 
-- **The bodies are tied to nothing.** Unlike on `sky130A`, the blocks draw
-  tap pads, which is why the deck's tap-distance rules
-  `comp.tap_distance.nwell.lv.1` and `comp.tap_distance.psub.lv.1` ran. But
-  no net names or routes them, so no body resolves to a named net: LVS
-  compared the three NMOS bodies against the deck's synthesized substrate net
-  `vsubs` and the two PMOS bodies against anonymous well nets, and
-  `body_verification.status` is `unverified`. A schematic that ties the PMOS
-  bodies to `VDD` does not match this layout.
+- **LVS alone does not show that the NMOS taps are wired.** The substrate
+  joins them whether or not `VSS` reaches them, as the partly routed spacings
+  above show. That they are wired rests on `klt gen-compose` reporting `VSS`
+  as routed. `body_verification.status: verified` is a statement about the
+  compared body nets, not about tap distance or latch-up.
 - **Device size only.** LVS compared `L` and `W`. `AS`, `AD`, `PS` and `PD`
   are secondary and listed under `device_parameter_coverage` as not compared.
-- **Pins are labels.** `VINP`, `VINN`, `VBIAS` and `VSS` are text at the
-  port, not routes to an edge of the cell.
+- **Pins are labels.** `VINP`, `VINN` and `VBIAS` are text at the port, not
+  routes to an edge of the cell.
 - **The routes are `klt`'s, not the planner's.** Each leg is an exit stub,
   one corner and an entry stub, and climbs to a higher plane when refused.
-  Here they reach `Metal4`, and `N1` is 39 µm long. The placement is not
-  chosen for routability, as on `sky130`: at a tighter `min_spacing` the
-  router leaves a net unrouted.
+  Here they reach `Metal5`. The placement is not chosen for routability, as on
+  `sky130`: at a tighter `min_spacing` the router leaves a net unrouted.
 - **A partial rule set.** `klt drc` ran `klayout-tools`' curated `gf180mcu`
   deck, 128 rules that are a subset of the PDK's own `gf180mcu.drc`
   ([drc.md, Coverage][drc-coverage]). For this layout:
-  - `coverage.layers_checked` names the 13 layers the rules ran on: the
+  - `coverage.layers_checked` names the 15 layers the rules ran on: the
     blocks' `Nwell`, `Comp`, `Poly2`, `Pplus`, `Nplus` and `Contact`, and
-    `Metal1` to `Metal4` with `Via1` to `Via3`, which is as far as the routes
-    got. The three label layers in the stream, `34/10`, `36/10` and `42/10`,
-    have no rule in the deck.
+    `Metal1` to `Metal5` with `Via1` to `Via4`, which is as far as the routes
+    got. The three label layers in the stream, `34/10`, `36/10` and
+    `81/10`, have no rule in the deck.
   - `coverage.unmodeled_rules`, which the record strips, lists 210 PDK rule
     ids the deck knowingly leaves out. For the layers this layout draws on
     they are the wide-metal spacings `M1.2b` to `M5.2b`, the contact and via
@@ -757,7 +782,7 @@ produces two `device.unmatched` errors and exit 3, as on `sky130`.
     `PL.4_LV`, `PL.5a_LV`, `PL.5b_LV` and `CO.7` from the rule text alone,
     without a signoff deck to confirm it
     ([gen.md, PDK-family support][gen-families]). So `clean` is a statement
-    about 59 rules, not signoff. A single `mos_array` block with a 0.2 µm
+    about 67 rules, not signoff. A single `mos_array` block with a 0.2 µm
     gate, below `PL.2_LV`, passes `klt drc --deck gf180mcu` clean; at 0.1 µm
     the deck reports `poly2.width.1`.
   - The deck approximates the two tap-distance rules it does model: it
@@ -877,9 +902,9 @@ and the mirror pair above it about `load`.
 LVS compares the composed cell `ota5_placed` with the `ota5` subcircuit of
 [the reference](../fixtures/placed-ota-sg13g2/ota5.spice), with
 `options.anchor_top_level_pins` set so each of the nine pins must match by
-name. The reference states the bodies as drawn, as on `gf180mcu`: the three
-NMOS bodies on the deck's substrate net `VSUBS`, and each PMOS on its own well
-net, `WELL3` or `WELL4`. Exchanging the `M1` and `M2` gate nets in a copy of
+name. The reference states the bodies as drawn: the three NMOS bodies on the
+deck's substrate net `VSUBS`, and each PMOS on its own well net, `WELL3` or
+`WELL4`. Exchanging the `M1` and `M2` gate nets in a copy of
 the reference produces two `device.unmatched` errors and exit 3.
 
 ### What the case does not show
@@ -960,16 +985,17 @@ equal the committed reports.
 | Routing width (µm) | 0.17 | 0.23 | 0.2 |
 | `moves_used` | 2516 | 2516 | 2517 |
 | Area (µm²) | 33.29 | 158.70 | 51.50 |
-| Wirelength (µm) | 20.165 | 40.520 | 26.580 |
+| Wirelength (µm) | 20.165 | 64.040 | 26.580 |
 | Cell bbox (µm) | 4.08 × 8.16 | 9.48 × 16.74 | 5.32 × 9.68 |
-| `VOUT`, `VDD`, `N1`, `TAIL` (µm) | 2.005, 3.36, 19.145, 6.28 | 4.28, 6.62, 39.31, 14.02 | 3.47, 4.28, 24.435, 8.08 |
-| Highest plane a route reaches | `met5` | `Metal4` | `Metal4` |
-| `gen-compose`, `drc`, `lvs` | 4 of 4, clean, match | 4 of 4, clean, match | 4 of 4, clean, match |
-| Deck rules, checked, inapplicable | 154, 98, 56 | 128, 59, 69 | 68, 42, 26 |
+| `VOUT`, `VDD`, `N1`, `TAIL` (µm) | 2.005, 3.36, 19.145, 6.28 | 4.28, 29.00, 25.46, 14.56 | 3.47, 4.28, 24.435, 8.08 |
+| `VSS`, routed to the tap pads (µm) | label only | 41.10 | label only |
+| Highest plane a route reaches | `met5` | `Metal5` | `Metal4` |
+| `gen-compose`, `drc`, `lvs` | 4 of 4, clean, match | 5 of 5, clean, match | 4 of 4, clean, match |
+| Deck rules, checked, inapplicable | 154, 98, 56 | 128, 67, 61 | 68, 42, 26 |
 | PDK rules the deck lists as unchecked | 0 | 0 | 7 |
 | Unmodeled PDK rule ids | 348 | 210 | 230 |
-| LVS devices, nets, pins; warnings | 5, 11, 9; 4 | 5, 11, 9; 4 | 5, 11, 9; 3 |
-| `body_verification.status` | `unverified` | `unverified` | `unverified` |
+| LVS devices, nets, pins; warnings | 5, 11, 9; 4 | 5, 8, 8; 2 | 5, 11, 9; 3 |
+| `body_verification.status` | `unverified` | `verified` | `unverified` |
 
 What `clean` does not cover, per deck:
 
@@ -984,8 +1010,8 @@ What `clean` does not cover, per deck:
   rule ids.
 
 The areas are not comparable as a figure of merit: each is the smallest the
-placer found for that process's footprints and the spacings that route every
-net, and the spacings were chosen by trying. The route lengths are `klt`'s
+placer found for that process's footprints and its spacings, which route
+every net and were chosen by trying. The route lengths are `klt`'s
 and follow the spacing: on `sg13g2`, `N1` grows from 24 µm to 30 µm as
 `min_spacing` goes from 1.1 µm to 2.0 µm.
 

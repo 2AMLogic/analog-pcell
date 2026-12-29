@@ -19,6 +19,12 @@ planner documents, and the answers this repository relies on:
     results/compose.json       the recorded gen-compose answer
     results/drc.json           the recorded drc answer
     results/lvs.json           the recorded lvs answer
+    results/lvs-mismatches.json
+                               for a case whose `case.json` has
+                               `lvs_mismatches` (`name`, `device`, `body`),
+                               the lvs answer on a copy of the reference with
+                               that one device's body moved to that net; each
+                               must be a mismatch
     results/route.json         the recorded route report, for a case whose
                                problem routes; its `outcome.routes` is the
                                routes document `emit --routes` hands to `klt`
@@ -251,6 +257,47 @@ def stage_problems(results, misplaced, route_report=None, drawing=None):
     return problems + case.verification_problems(results["drc"], results["lvs"]) + misplaced
 
 
+def moved_body(netlist, device, body):
+    """The reference netlist with the body of one MOS device moved to another net."""
+    lines = netlist.splitlines()
+    found = [index for index, line in enumerate(lines) if line.split()[:1] == [device]]
+    if len(found) != 1:
+        raise CaseError(f"lvs_mismatches: the reference has {len(found)} device line(s) for {device!r}, not one")
+    # name, drain, gate, source, body, model, parameters
+    fields = lines[found[0]].split()
+    if len(fields) < 6 or fields[4] == body:
+        raise CaseError(f"lvs_mismatches: the body of {device} cannot be moved to {body!r}")
+    fields[4] = body
+    lines[found[0]] = " ".join(fields)
+    return "\n".join(lines) + "\n"
+
+
+def run_mismatches(klt, pins, work, say):
+    """LVS against each wrong reference the case lists, reduced to what is recorded."""
+    records = []
+    request = case.load_json(work / "lvs-request.json")
+    netlist = (work / request["reference"]["netlist"]).read_text(encoding="utf-8")
+    for wrong in pins.get("lvs_mismatches", []):
+        name = f"lvs-{wrong['name']}"
+        (work / f"{name}.spice").write_text(moved_body(netlist, wrong["device"], wrong["body"]), encoding="utf-8")
+        reference = dict(request["reference"], netlist=f"{name}.spice")
+        case.write_json(work / f"{name}-request.json", dict(request, reference=reference))
+        report = case.run_klt(klt, ["lvs", f"{name}-request.json", "--format", "json"], work)
+        case.check_build(report, pins, f"klt lvs ({wrong['name']})", pdk_expected=False)
+        record = dict(wrong, **case.pick(report, ("status", "error_count", "category_error_counts")))
+        say(f"klt lvs with the body of {wrong['device']} on {wrong['body']}: {record.get('status')}, {record.get('error_count')} error(s)")
+        records.append(record)
+    return records
+
+
+def mismatch_problems(records):
+    return [
+        f"klt lvs does not reject the body of {record['device']} on {record['body']}: status {record.get('status')!r}"
+        for record in records
+        if record.get("status") != "mismatch"
+    ]
+
+
 def regenerate(klt, binary, case_dir, work, say):
     pins = case.load_json(case_dir / "case.json")
     if not klt:
@@ -305,7 +352,8 @@ def regenerate(klt, binary, case_dir, work, say):
         except geometry.DrawnError as error:
             raise CaseError(f"composed stream: {error}") from error
         drawing = (problem, placement, drawn, pins["drawn_layers"])
-    return problem, placement, fresh, route_report, drawing
+    mismatches = run_mismatches(klt, pins, work, say)
+    return problem, placement, fresh, route_report, drawing, mismatches
 
 
 def record_results(fresh, work, route_report, drawing):
@@ -338,12 +386,15 @@ def command_check(args, update):
     try:
         say = print
         say(f"analog-pcell: {binary}")
-        problem, placement, fresh, route_report, drawing = regenerate(args.klt, binary, case_dir, work, say)
+        problem, placement, fresh, route_report, drawing, mismatches = regenerate(args.klt, binary, case_dir, work, say)
         for line in case.stage_summary(fresh, show_net_lengths=True):
             say(line)
         misplaced = placement_differences(problem, placement, fresh["compose"])
         problems = stage_problems(fresh, misplaced, route_report, drawing)
+        problems.extend(mismatch_problems(mismatches))
         results = record_results(fresh, work, route_report, drawing)
+        if mismatches:
+            results["lvs-mismatches"] = mismatches
         if update:
             for stage, result in results.items():
                 case.write_json(case_dir / "results" / f"{stage}.json", result)
@@ -413,6 +464,7 @@ def command_selftest(args):
             placement = place(binary, Path(scratch), pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), quiet)
             fresh_route = route(binary, Path(scratch), quiet) if recorded_route is not None else None
             replayed = replay(binary, Path(scratch), problem, fresh_route, quiet)
+        mismatch_records = case.load_json(case_dir / "results" / "lvs-mismatches.json") if pins.get("lvs_mismatches") else []
         drawn = case.load_json(case_dir / "results" / "drawn.json") if recorded_route is not None and "drawn_layers" in pins else None
     except (CaseError, OSError, ValueError, KeyError) as error:
         print(f"klt-emit: error: {error}", file=sys.stderr)
@@ -454,6 +506,21 @@ def command_selftest(args):
         and lvs.get("status") == "match",
         "the LVS request anchors top-level pins and the recorded layout matches with anchoring enabled",
     )
+    if pins.get("lvs_mismatches"):
+        status = (lvs.get("body_verification") or {}).get("status")
+        report(status == "verified", "the recorded LVS match verifies the bodies", f"body_verification.status {status!r}")
+        listed = [{key: record.get(key) for key in ("name", "device", "body")} for record in mismatch_records]
+        report(listed == pins["lvs_mismatches"], "a result is recorded for each wrong reference the case lists", json.dumps(listed))
+        found = mismatch_problems(mismatch_records)
+        report(not found, "every recorded wrong reference fails LVS", "\n        ".join(found))
+        netlist = (case_dir / lvs_request["reference"]["netlist"]).read_text(encoding="utf-8")
+        for wrong in pins["lvs_mismatches"]:
+            changed = [line for line in moved_body(netlist, wrong["device"], wrong["body"]).splitlines() if line not in netlist.splitlines()]
+            report(
+                len(changed) == 1 and changed[0].split()[0] == wrong["device"] and changed[0].split()[4] == wrong["body"],
+                f"{wrong['name']} changes the body of {wrong['device']} and no other line",
+                "\n        ".join(changed),
+            )
     finer = placement_differences(problem, placement, dict(committed, dbu_um=committed["dbu_um"] / 2))
     report(not finer, "the same composed boxes compare equal on a finer grid", "\n        ".join(finer))
     for block in placement["blocks"]:

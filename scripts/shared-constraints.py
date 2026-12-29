@@ -5,12 +5,18 @@ The same circuit can be solved on another process only if its cases differ
 in what the process changes: the footprints, the pins, the spacings, the
 device sizes and the `klt` setup. The symmetry axes and the nets, in the
 order `klt gen-compose` routes them, are one constraint problem, so they are
-written once:
+written once. A process whose blocks draw tap pads also has to tie them, and
+those pins exist on no other process, so they are listed per case:
 
     fixtures/placed-ota.shared.json   `cases`: the case directories that carry
                                       the shared part, relative to the file
                                       `symmetry_axes`, `nets`: the shared
                                       part, as the problem document spells it
+                                      `tap_ties`: optional, per case, a list
+                                      of `net` and `pins` the case adds: the
+                                      pins go after those of the shared net
+                                      of that name, and a name no shared net
+                                      has is a new net after the shared ones
 
 Each case's `problem.json` still holds a copy, because `analog-pcell place`
 and `emit` read one file. This script keeps every copy equal to the shared
@@ -20,8 +26,8 @@ Commands
     check     compare every case's `problem.json` with the shared document
     update    rewrite the shared part of each `problem.json` that differs
     selftest  check the committed cases, then change a pair, an axis, a net
-              and the net order in a copy of one case and require `check` to
-              name each one; needs neither the analog-pcell binary, `klt` nor
+              and the net order in a copy of one case, and remove a tap tie
+              from each tied case, and require `check` to name each one; needs neither the analog-pcell binary, `klt` nor
               a PDK, so it runs in CI
 
 Exit codes
@@ -110,24 +116,49 @@ def load_shared(path):
         if schema_of(problem) != PROBLEM_SCHEMA:
             raise CaseError(f"{directory / 'problem.json'}: schema {schema_of(problem)!r}, not {PROBLEM_SCHEMA}")
         problems.append((name, directory, problem))
+    check_ties(path, shared)
     return shared, problems
 
 
-def case_differences(shared, problem):
-    """How one problem's shared part differs from the shared document, in document order."""
+def check_ties(path, shared):
+    ties = shared.get("tap_ties", {})
+    if not isinstance(ties, dict):
+        raise CaseError(f"{path}: tap_ties must map a case to its list of ties")
+    for name, entries in ties.items():
+        if name not in shared["cases"]:
+            raise CaseError(f"{path}: tap_ties names {name!r}, which is not in cases")
+        well_formed = isinstance(entries, list) and all(
+            isinstance(entry, dict) and set(entry) == {"net", "pins"} and isinstance(entry["pins"], list)
+            for entry in entries
+        )
+        if not well_formed:
+            raise CaseError(f"{path}: tap_ties.{name} must be a list of objects with `net` and `pins`")
+
+
+def expected_for(shared, name):
+    """What one case's problem must carry: the shared part plus the case's tap ties."""
+    expected = {field: copy.deepcopy(shared[field]) for field in SHARED_FIELDS}
+    for tie in shared.get("tap_ties", {}).get(name, []):
+        net = next((net for net in expected["nets"] if net["name"] == tie["net"]), None)
+        if net is None:
+            net = {"name": tie["net"], "pins": []}
+            expected["nets"].append(net)
+        net["pins"].extend(copy.deepcopy(tie["pins"]))
+    return expected
+
+
+def case_differences(expected, problem):
+    """How one problem's shared part differs from what it must carry, in document order."""
     return [
         message
         for field in SHARED_FIELDS
-        for message in case.differences(shared[field], problem.get(field), field, "shared", "case")
+        for message in case.differences(expected[field], problem.get(field), field, "shared", "case")
     ]
 
 
-def shared_into(shared, problem):
-    """The problem with its shared part replaced by the shared document's."""
-    merged = dict(problem)
-    for field in SHARED_FIELDS:
-        merged[field] = copy.deepcopy(shared[field])
-    return merged
+def shared_into(expected, problem):
+    """The problem with its shared part replaced by the expected one."""
+    return dict(problem, **copy.deepcopy(expected))
 
 
 def report(found):
@@ -151,10 +182,11 @@ def command_check(args, update):
         return EXIT_USAGE
     found = []
     for name, directory, problem in problems:
-        messages = case_differences(shared, problem)
+        expected = expected_for(shared, name)
+        messages = case_differences(expected, problem)
         if update and messages:
             path = directory / "problem.json"
-            path.write_text(render(shared_into(shared, problem)) + "\n", encoding="utf-8")
+            path.write_text(render(shared_into(expected, problem)) + "\n", encoding="utf-8")
             print(f"wrote {path}")
             messages = []
         found.append((name, messages))
@@ -253,6 +285,28 @@ def command_selftest(args):
             written = path.read_bytes()
             status, output = run("update", copy_shared)
             report(status == EXIT_OK and path.read_bytes() == written, f"a second update leaves {first} as it is", output)
+
+        for name, _, problem in problems:
+            if name not in shared.get("tap_ties", {}):
+                continue
+            path = scratch / name / "problem.json"
+            removed = copy.deepcopy(problem)
+            last = len(removed["nets"]) - 1
+            removed["nets"][last]["pins"].pop()
+            path.write_text(json.dumps(removed, indent=2) + "\n", encoding="utf-8")
+            status, output = run("check", copy_shared)
+            needle = f"nets[{last}].pins[{len(removed['nets'][last]['pins'])}]"
+            report(
+                status == EXIT_DRIFT and f"{name}: FAIL" in output.splitlines() and needle in output,
+                f"check names a tap tie removed from {name}",
+                output,
+            )
+            status, output = run("update", copy_shared)
+            report(status == EXIT_OK and json.loads(path.read_text()) == problem, f"update restores the tap ties of {name}", output)
+
+        copy_shared.write_text(json.dumps(dict(shared, tap_ties={"absent": []}), indent=2) + "\n", encoding="utf-8")
+        status, output = run("check", copy_shared)
+        report(status == EXIT_USAGE and "absent" in output, "tap ties for a case that is not listed are refused", output)
 
         copy_shared.write_text(json.dumps(dict(shared, schema="analog-pcell.shared_constraints/2"), indent=2) + "\n", encoding="utf-8")
         status, output = run("check", copy_shared)
