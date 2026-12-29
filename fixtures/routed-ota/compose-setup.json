@@ -1,0 +1,19 @@
+{
+  "schema": "analog-pcell.compose_setup/1",
+  "pdk": { "variant": "sky130A" },
+  "blocks": [
+    { "id": "m1", "generator_report": "gen/m1.json" },
+    { "id": "m2", "generator_report": "gen/m2.json" },
+    { "id": "m3", "generator_report": "gen/m3.json" },
+    { "id": "m4", "generator_report": "gen/m4.json" },
+    { "id": "m5", "generator_report": "gen/m5.json" }
+  ],
+  "pins": [
+    { "net": "VINP", "block": "m1", "port": "U0_G" },
+    { "net": "VINN", "block": "m2", "port": "U0_G" },
+    { "net": "VBIAS", "block": "m5", "port": "U0_G" },
+    { "net": "VSS", "block": "m5", "port": "U0_S" }
+  ],
+  "routing": { "layers": [ { "layer": "li1", "layer_role": "metal" }, { "layer": "met1", "layer_role": "metal2" } ] },
+  "options": { "cell_name": "ota5_routed", "output": "ota5_routed.gds" }
+}

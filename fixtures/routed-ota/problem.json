@@ -1,0 +1,92 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "m1",
+      "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1970 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500, "layer": "li1" },
+        { "name": "U0_D", "x": 880, "y": 500, "layer": "li1" },
+        { "name": "U0_G", "x": 545, "y": 1760, "layer": "li1" }
+      ],
+      "obstructs": ["li1"]
+    },
+    {
+      "id": "m2",
+      "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1970 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500, "layer": "li1" },
+        { "name": "U0_D", "x": 880, "y": 500, "layer": "li1" },
+        { "name": "U0_G", "x": 545, "y": 1760, "layer": "li1" }
+      ],
+      "obstructs": ["li1"]
+    },
+    {
+      "id": "m3",
+      "bbox": { "x0": -150, "y0": -150, "x1": 1240, "y1": 2270 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500, "layer": "li1" },
+        { "name": "U0_D", "x": 880, "y": 500, "layer": "li1" },
+        { "name": "U0_G", "x": 545, "y": 1760, "layer": "li1" }
+      ],
+      "obstructs": ["li1"]
+    },
+    {
+      "id": "m4",
+      "bbox": { "x0": -150, "y0": -150, "x1": 1240, "y1": 2270 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500, "layer": "li1" },
+        { "name": "U0_D", "x": 880, "y": 500, "layer": "li1" },
+        { "name": "U0_G", "x": 545, "y": 1760, "layer": "li1" }
+      ],
+      "obstructs": ["li1"]
+    },
+    {
+      "id": "m5",
+      "bbox": { "x0": -125, "y0": -150, "x1": 1215, "y1": 1970 },
+      "pins": [
+        { "name": "U0_S", "x": 210, "y": 500, "layer": "li1" },
+        { "name": "U0_D", "x": 880, "y": 500, "layer": "li1" },
+        { "name": "U0_G", "x": 545, "y": 1760, "layer": "li1" }
+      ],
+      "obstructs": ["li1"]
+    }
+  ],
+  "min_spacing": 1000,
+  "spacings": [{ "a": "m3", "b": "m4", "min": 1300 }],
+  "symmetry_axes": [
+    { "id": "diff", "axis": "horizontal", "pairs": [{ "a": "m1", "b": "m2" }], "self_symmetric": ["m5"] },
+    { "id": "load", "axis": "vertical", "pairs": [{ "a": "m3", "b": "m4" }] }
+  ],
+  "outline": { "x0": -1500, "y0": -1500, "x1": 12000, "y1": 14000 },
+  "nets": [
+    { "name": "VOUT", "pins": [{ "block": "m2", "pin": "U0_D" }, { "block": "m4", "pin": "U0_D" }] },
+    { "name": "VDD", "pins": [{ "block": "m3", "pin": "U0_S" }, { "block": "m4", "pin": "U0_S" }] },
+    {
+      "name": "N1",
+      "pins": [
+        { "block": "m1", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_D" },
+        { "block": "m3", "pin": "U0_G" },
+        { "block": "m4", "pin": "U0_G" }
+      ]
+    },
+    {
+      "name": "TAIL",
+      "pins": [{ "block": "m1", "pin": "U0_S" }, { "block": "m2", "pin": "U0_S" }, { "block": "m5", "pin": "U0_D" }]
+    }
+  ],
+  "routing": {
+    "layers": [
+      { "id": "li1", "width": 170, "spacing": 170, "sheet_resistance": 125, "via_pad": 420 },
+      { "id": "met1", "width": 170, "spacing": 140, "sheet_resistance": 125, "via_pad": 420 }
+    ],
+    "via": { "size": 170, "resistance": 9500 },
+    "grid": { "pitch": 340, "x": 40, "y": 40, "pin_tracks": true },
+    "pairs": [],
+    "route_unpaired": true,
+    "max_order_attempts": 120
+  }
+}

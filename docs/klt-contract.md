@@ -627,7 +627,9 @@ document, field by field and in document order: `check` names each difference
 by its JSON path, `update` rewrites a copy that differs, and `selftest`
 changes a pair, an axis, a net and the net order in a copy of one case and
 requires `check` to name each one. It needs neither the binary, `klt` nor a
-PDK, and runs in CI for both cases.
+PDK, and runs in CI for both cases. The document also names
+[the routed OTA case](#the-routed-ota-case), which carries the same axes and
+nets.
 
 What the process changes: the `bbox` and `pins` of every block,
 `min_spacing`, `spacings`, the device sizes in `blocks.json`, the `pdk` of
@@ -1125,6 +1127,122 @@ routes again without `klt`, requires the fresh route report to equal the
 committed one and at least one pair to be mirrored, and checks that the
 length comparison tells a leg not drawn and a pair of unequal length apart.
 
+## The routed OTA case
+
+The circuit of [the solver-placed OTA](#the-solver-placed-five-transistor-ota-case),
+with the planner's own routes drawn, under
+[`fixtures/routed-ota/`](../fixtures/routed-ota/). The pins of the toolchain
+and PDK, the five blocks, the layout plan, the reference netlist, the four
+labelled pins and the axes and nets (from
+[`fixtures/placed-ota.shared.json`](../fixtures/placed-ota.shared.json)) are
+those of `placed-ota`, which stays as the baseline that `klt` routes itself.
+
+### Problem and layer mapping
+
+[`problem.json`](../fixtures/routed-ota/problem.json) keeps each `bbox` and
+pin position of the generated blocks, puts every pin on `li1` and makes every
+block obstruct `li1`. `min_spacing` is 1.0 µm (0.5 µm in `placed-ota`), the
+PMOS pair keeps its 1.3 µm, and the outline is (-1.5, -1.5) to (12, 14) µm.
+The grid has pitch 0.34 µm with its origin at (0.04, 0.04) µm and
+`pin_tracks`. There are no `routing.pairs`; `route_unpaired` routes all four
+nets and `max_order_attempts` is 120.
+
+| Problem | `klt` role in `compose-setup.json` | Stream layer | Width | Spacing | Landing pad |
+| --- | --- | --- | --- | --- | --- |
+| `li1` | `metal` | 67/20 | 0.17 µm | 0.17 µm | 0.42 µm |
+| `met1` | `metal2` | 68/20 | 0.17 µm | 0.14 µm | 0.42 µm |
+| via | `klt`'s own | 67/44 | 0.17 µm cut | | |
+
+The sheet resistance is 125 mΩ per square on both layers and a via is 9.5 Ω.
+The stream layers are in `case.json` as `drawn_layers`. In the composed stream
+every layer change has a 0.42 µm square on 67/20 and on 68/20 about a 0.17 µm
+cut on 67/44, every path is 0.17 µm wide, and the check below requires exactly
+that. The pad is `klt`'s for this request ([Landing pads](#landing-pads)).
+The spacings are what the router and `klt drc` hold the routes to; they are
+not fields of the `klt` request.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update --case fixtures/routed-ota` with the
+pinned build, from the placement `place --seed 7 --moves 20000` finds
+(`moves_used` 2516, area 39 412 800 and wirelength 23 755 database units).
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (0.965, -1.35) | `none` |
+| `m2` | (0.965, 4.59) | `mirror_y` |
+| `m3` | (-1.35, 5.89) | `none` |
+| `m4` | (2.43, 5.89) | `mirror_x` |
+| `m5` | (-1.375, 0.71) | `none` |
+
+The order search ends `routed` on attempt 5 of at most 120, with the unpaired
+order `TAIL`, `VOUT`, `N1`, `VDD`. The shared order (`VOUT`, `VDD`, `N1`,
+`TAIL`) stays in the problem and the request. `selftest` replays the found
+order as [`formats.md`](formats.md#routing) says and requires the same routes.
+The route check is satisfied, and every route runs on `met1`, with a layer
+change at pins and nowhere else.
+
+| Net | Planner length (µm) | Model resistance (µΩ) | Request | `klt` legs (µm) |
+| --- | --- | --- | --- | --- |
+| `VOUT` | 2.595 | 20 908 088 | one path | 2.595 |
+| `VDD` | 7.74 | 24 691 176 | one path | 7.74 |
+| `N1` | 15.8 | 49 617 647 | three `legs[]` | 11.515, 13.11, 15.8 |
+| `TAIL` | 6.61 | 33 360 294 | two `legs[]` | 4.94, 3.73 |
+
+The legs of a tree share its trunk, so their lengths sum to more than the
+planner's length. `klt` draws one pin via per leg, so the stream has 14 cuts
+for the 11 layer changes: the extra three coincide at the shared first pins of
+`N1` and `TAIL`.
+
+**N1 and VOUT are not mirrored.** They are the drain nets of the two mirrored
+pairs, but `N1` also joins both mirror gates, so its four pins cannot reflect
+onto `VOUT`'s two. The router mirrors only whole net pairs, so the case
+declares none and each net is routed on its own. The resistance mismatch is
+49 617 647 - 20 908 088 = **28 709 559 µΩ**. Each term is the router's value,
+rounded half up to a whole µΩ; the difference of the unrounded values,
+28 709 558.8, rounds to the same number. These are the planner's resistance
+model on its centrelines, not an extraction of the layout.
+
+| Stage | Result |
+| --- | --- |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets and all 7 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-1.5, -1.5) to (2.58, 8.16) µm, which is the blocks'; the `VDD` wire runs above it, to y = 8.285 µm. |
+| `klt drc` | Exit 0, `status: clean`, 0 violations. 46 rules checked, 108 inapplicable, none unchecked or unknown. The text layers 67/5 and 68/5 have no rule. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 4 warnings: two `device.body_unverified`, two `topology`. |
+
+`klt drc` ran the curated `sky130` deck, a subset of the PDK's rules. The
+layout has no substrate tap or well tie, so `body_verification.status` is
+`unverified`. LVS compared `L` and `W`, not `AS`, `AD`, `PS` or `PD`. The pins
+are labels, not routes to an edge.
+
+### What the drawing is checked against
+
+`klt` reports whether a leg was drawn and how long it is, not where it runs.
+With `drawn_layers` in `case.json`, `scripts/klt-emit.py` also reads the
+composed top cell's own GDSII paths and boundaries
+([`klt-drawn.py`](../scripts/klt-drawn.py)), records them as
+[`results/drawn.json`](../fixtures/routed-ota/results/drawn.json), and
+requires, layer by layer, that they cover exactly the area `outcome.routes`
+asks for: each wire at its width, the square filled where a horizontal and a
+vertical wire of a net meet, the pads and the cuts. It also requires metal on
+the pin's layer at every pin of a routed net, and both ends of every drawn path
+on pins of one net. Comparing area makes trunk segments drawn by several legs,
+and repeated pin vias, count once.
+
+`selftest` needs no `klt`. It compares the recorded drawing with a fresh route,
+then moves one path of each net in turn by (10, 10) database units, which
+changes no length and no `routed` flag, and requires every message to name
+that net.
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/routed-ota
+scripts/klt-emit.py update --case fixtures/routed-ota
+scripts/klt-emit.py selftest --case fixtures/routed-ota
+scripts/shared-constraints.py check
+```
+
 [gen-families]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#pdk-family-support-phase-2-generators
 
 [gen-request]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/gen.md#request
@@ -1192,7 +1310,8 @@ closer to `VSS` and reports it clean, and `klt gen-compose` leaves two legs of
 'VSS'".
 
 The net order was chosen by hand: with `TAIL` first, `VSS` has no route. The
-OTA's routes also depend on that order, which this case does not address. The
+OTA's routes also depend on the order, which
+[the routed OTA case](#the-routed-ota-case) leaves to the order search. The
 limits on rule coverage, bodies and pins are those of the routed input pair
 case.
 

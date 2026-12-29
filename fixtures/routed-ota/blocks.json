@@ -1,0 +1,42 @@
+[
+  {
+    "schema": "klt.gen.request/1",
+    "id": "m1",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "flavor": "nfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "m1", "output": "m1.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "m2",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "flavor": "nfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "m2", "output": "m2.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "m3",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "flavor": "pfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "m3", "output": "m3.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "m4",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "flavor": "pfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "m4", "output": "m4.gds" }
+  },
+  {
+    "schema": "klt.gen.request/1",
+    "id": "m5",
+    "generator": "mos_array",
+    "pdk": { "variant": "sky130A", "root": null },
+    "params": { "rows": 1, "cols": 1, "dummy": 0, "flavor": "nfet", "gate_contact": true, "w_um": 1.0, "l_um": 0.15 },
+    "options": { "cell_name": "m5", "output": "m5.gds" }
+  }
+]

@@ -22,6 +22,9 @@ planner documents, and the answers this repository relies on:
     results/route.json         the recorded route report, for a case whose
                                problem routes; its `outcome.routes` is the
                                routes document `emit --routes` hands to `klt`
+    results/drawn.json         for a routed case whose `case.json` has
+                               `drawn_layers`, the wires, pads and cuts read
+                               from the composed stream (`klt-drawn.py`)
 
 `fixtures/placed-ota` runs on `sky130A`, `fixtures/placed-ota-gf180mcu`
 on `gf180mcuD` and `fixtures/placed-ota-sg13g2` on `ihp-sg13g2`; `--case`
@@ -36,8 +39,13 @@ routes to `klt gen-compose` as the paths it draws, and the script judges the
 drawn result: every leg `klt` reports for a named path is `routed`, and the
 two nets of a pair the router reports as `mirrored` have the same
 `route_length_um` to within one database unit. `fixtures/routed-pair` is
-such a case, and so is `fixtures/routed-tail`, which has no pair. A path there runs from pin centre to pin centre and klt adds
-no stub length to it, so the lengths agree to floating-point roundoff.
+such a case, and so are `fixtures/routed-tail` and `fixtures/routed-ota`,
+which have no pair. A path there runs from pin centre to pin centre and klt adds
+no stub length to it, so the lengths agree to floating-point roundoff. A case
+with `drawn_layers` in `case.json`, such as `fixtures/routed-ota`, also has
+what `klt` drew compared with the routes shape by shape, since a path can move
+and keep its length. `fixtures/routed-ota` is the circuit of
+`fixtures/placed-ota` and shares its axes and nets.
 
 Commands
     check     place, emit, generate, compose and run DRC and LVS in a temporary
@@ -75,15 +83,16 @@ DEFAULT_MOVES = 20000
 GEN_REQUEST_SCHEMA = "klt.gen.request/1"
 
 
-def load_case_module():
-    """The helpers of `klt-case.py`, which a hyphen keeps from a plain import."""
-    spec = importlib.util.spec_from_file_location("klt_case", Path(__file__).with_name("klt-case.py"))
+def load_module(filename):
+    """A sibling script, which a hyphen keeps from a plain import."""
+    spec = importlib.util.spec_from_file_location(filename[:-3].replace("-", "_"), Path(__file__).with_name(filename))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-case = load_case_module()
+case = load_module("klt-case.py")
+geometry = load_module("klt-drawn.py")
 CaseError = case.CaseError
 EXIT_OK, EXIT_DRIFT, EXIT_USAGE, EXIT_FAILED = case.EXIT_OK, case.EXIT_DRIFT, case.EXIT_USAGE, case.EXIT_FAILED
 COPIED = ("plan.json", "problem.json", "compose-setup.json", "drc-request.json", "lvs-request.json")
@@ -113,9 +122,16 @@ def route(binary, work, say):
     return report
 
 
-def route_problems(route_report, compose):
-    """What `klt` drew against what the planner asked for, for a routed case."""
+def route_problems(route_report, compose, drawing=None):
+    """What `klt` drew against what the planner asked for, for a routed case.
+
+    `drawing`, for a case with `drawn_layers`, is (problem, placement, drawn
+    record, layers), and adds the shape-by-shape comparison.
+    """
     problems = []
+    if drawing is not None:
+        problem, placement, drawn, layers = drawing
+        problems.extend(geometry.differences(problem, placement, route_report["outcome"]["routes"], drawn, layers))
     nets = {net["net"]: net for net in compose.get("nets") or []}
     for net in nets.values():
         for leg in net.get("legs") or []:
@@ -219,7 +235,7 @@ def placement_differences(problem, placement, compose):
     return messages
 
 
-def stage_problems(results, misplaced, route_report=None):
+def stage_problems(results, misplaced, route_report=None, drawing=None):
     compose = results["compose"]
     problems = []
     unrouted = compose.get("unrouted_nets") or []
@@ -231,7 +247,7 @@ def stage_problems(results, misplaced, route_report=None):
                     if not leg.get("routed") and leg.get("reason"):
                         problems.append(f"  {net['net']}: {leg['reason'].split('; plane climb')[0]}")
     if route_report is not None:
-        problems.extend(route_problems(route_report, compose))
+        problems.extend(route_problems(route_report, compose, drawing))
     return problems + case.verification_problems(results["drc"], results["lvs"]) + misplaced
 
 
@@ -280,13 +296,24 @@ def regenerate(klt, binary, case_dir, work, say):
         arguments += ["--routes", "routes.json"]
     run_planner(binary, arguments, work, json_output=False)
     say("analog-pcell emit: wrote compose-request.json")
-    return problem, placement, case.run_stages(klt, pins, work), route_report
+    fresh = case.run_stages(klt, pins, work)
+    drawing = None
+    if route_report is not None and "drawn_layers" in pins:
+        stream = (work / setup["options"]["output"]).read_bytes()
+        try:
+            drawn = geometry.read_drawn(stream, setup["options"]["cell_name"], problem["dbu_nm"])
+        except geometry.DrawnError as error:
+            raise CaseError(f"composed stream: {error}") from error
+        drawing = (problem, placement, drawn, pins["drawn_layers"])
+    return problem, placement, fresh, route_report, drawing
 
 
-def record_results(fresh, work, route_report):
+def record_results(fresh, work, route_report, drawing):
     results = {stage: case.recorded(stage, report) for stage, report in fresh.items()}
     if route_report is not None:
         results["route"] = route_report
+    if drawing is not None:
+        results["drawn"] = drawing[2]
     # Compose echoes absolute stream paths. Keep the recording independent of the work directory.
     results["compose"]["blocks"] = [
         dict(block, source_path=os.path.relpath(block["source_path"], work))
@@ -311,12 +338,12 @@ def command_check(args, update):
     try:
         say = print
         say(f"analog-pcell: {binary}")
-        problem, placement, fresh, route_report = regenerate(args.klt, binary, case_dir, work, say)
+        problem, placement, fresh, route_report, drawing = regenerate(args.klt, binary, case_dir, work, say)
         for line in case.stage_summary(fresh, show_net_lengths=True):
             say(line)
         misplaced = placement_differences(problem, placement, fresh["compose"])
-        problems = stage_problems(fresh, misplaced, route_report)
-        results = record_results(fresh, work, route_report)
+        problems = stage_problems(fresh, misplaced, route_report, drawing)
+        results = record_results(fresh, work, route_report, drawing)
         if update:
             for stage, result in results.items():
                 case.write_json(case_dir / "results" / f"{stage}.json", result)
@@ -331,6 +358,30 @@ def command_check(args, update):
     finally:
         if temporary:
             shutil.rmtree(temporary, ignore_errors=True)
+
+
+def replay(binary, work, problem, route_report, say):
+    """Route again in the order the order search ended on, without the search; None without one."""
+    search = (route_report or {}).get("order_search")
+    if search is None:
+        return None
+    routing = {key: value for key, value in problem["routing"].items() if key != "max_order_attempts"}
+    nets = {net["name"]: net for net in problem["nets"]}
+    paired = {name for pair in routing.get("pairs") or [] for name in (pair["a"], pair["b"])}
+    order = iter(search["order"])
+    permuted = [net if net["name"] in paired else nets[next(order)] for net in problem["nets"]]
+    case.write_json(work / "problem.json", dict(problem, nets=permuted, routing=routing))
+    return route(binary, work, say)["outcome"]["routes"]
+
+
+def shift_path(problem, placement, drawn, name):
+    """The drawn record with the first path of one net moved ten database units in x and y."""
+    net = next(net for net in problem["nets"] if net["name"] == name)
+    pins = {geometry.placed_pin(problem, placement, p["block"], p["pin"])[0] for p in net["pins"]}
+    paths = list(drawn["paths"])
+    index = next(i for i, path in enumerate(paths) if tuple(path["points"][0]) in pins)
+    paths[index] = dict(paths[index], points=[[x + 10, y + 10] for x, y in paths[index]["points"]])
+    return dict(drawn, paths=paths)
 
 
 def command_selftest(args):
@@ -361,6 +412,8 @@ def command_selftest(args):
             quiet = lambda line: None
             placement = place(binary, Path(scratch), pins.get("seed", DEFAULT_SEED), pins.get("moves", DEFAULT_MOVES), quiet)
             fresh_route = route(binary, Path(scratch), quiet) if recorded_route is not None else None
+            replayed = replay(binary, Path(scratch), problem, fresh_route, quiet)
+        drawn = case.load_json(case_dir / "results" / "drawn.json") if recorded_route is not None and "drawn_layers" in pins else None
     except (CaseError, OSError, ValueError, KeyError) as error:
         print(f"klt-emit: error: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -371,6 +424,22 @@ def command_selftest(args):
         differences = case.differences(recorded_route, fresh_route, "", "committed", "fresh")
         report(not differences, "a fresh route report equals the committed one", "\n        ".join(differences))
         pairs = fresh_route["outcome"]["pairs"]
+        if replayed is not None:
+            report(replayed == fresh_route["outcome"]["routes"], "replaying the unpaired order the search found, without the search, gives the same routes")
+        drawing = None
+        if drawn is not None:
+            drawing = (problem, placement, drawn, pins["drawn_layers"])
+            found = route_problems(fresh_route, committed, drawing)
+            report(not found, "the recorded drawing covers what the fresh routes ask for and no more", "\n        ".join(found))
+            for net in fresh_route["outcome"]["routes"]["nets"]:
+                name = net["name"]
+                shifted = shift_path(problem, placement, drawn, name)
+                found = route_problems(fresh_route, committed, (problem, placement, shifted, pins["drawn_layers"]))
+                report(
+                    bool(found) and all(message.startswith(f"net {name}:") for message in found),
+                    f"route_problems names {name} when one of its paths is shifted, its length and legs unchanged",
+                    "\n        ".join(found),
+                )
         changes = [("a leg klt did not draw", lambda: case.replaced(committed, "nets.0.legs.0.routed", False))]
         # A case of unpaired nets only has no mirror to judge.
         if (problem.get("routing") or {}).get("pairs"):
