@@ -808,3 +808,82 @@ fn random_close_tracks_never_break_a_geometric_rule() {
     // The property must not hold for want of routes.
     assert!(clean > 200 && mirrored > 100, "{clean} {mirrored}");
 }
+
+#[test]
+fn an_unpaired_net_of_another_width_is_drawn_and_kept_clear() {
+    // `u` and `v` are pairs of their own with far partners; `w` is unpaired,
+    // 30 wide, and routed after them, 25 above `u`.
+    let mut case = unequal(100, [10, 10], 10);
+    let problem = &mut case.problem;
+    for (id, x) in [("i", 0), ("j", 180)] {
+        problem["blocks"].as_array_mut().unwrap().push(block(
+            id,
+            [-1, -1, 1, 1],
+            &[],
+            &[("p", 0, 0)],
+        ));
+        case.placement["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(at(id, x, 85, "none"));
+    }
+    problem["nets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "w", "current": 30, "pins": pins(&[("i", "p"), ("j", "p")])}));
+    for layer in problem["routing"]["layers"].as_array_mut().unwrap() {
+        layer["max_current_per_width"] = json!(1);
+    }
+    problem["routing"]["via"]["max_current"] = json!(30);
+    problem["routing"]["route_unpaired"] = json!(true);
+    // A lattice row at y = 100 gives `w` somewhere to step to.
+    problem["routing"]["grid"]["pitch"] = json!(50);
+    // m2 is taken everywhere between the pins, so nothing crosses over.
+    problem["blocks"].as_array_mut().unwrap().push(block(
+        "lid",
+        [-55, -55, 255, 195],
+        &["m2"],
+        &[],
+    ));
+    case.placement["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(at("lid", 0, 0, "none"));
+
+    let report = solve(&case);
+    assert_clean(&case, &report);
+    let routes = routed(&report).0;
+    assert!(runs_straight(net(routes, "u"), 60));
+    let w = net(routes, "w");
+    assert!(w.segments.iter().all(|s| s.width == Some(30)), "{w:?}");
+    // The straight run is 5 short of `u`'s spacing, so `w` steps away from it.
+    assert!(w.vias.is_empty() && !runs_straight(w, 85), "{w:?}");
+    assert!(w.segments.iter().all(|s| s.y0 >= 85), "{w:?}");
+
+    // Keep-outs close the detour on both sides, and `w` is boxed in.
+    case.problem["keep_outs"] = json!([
+        {"id": "below", "rect": {"x0": 20, "y0": -60, "x1": 160, "y1": 45}},
+        {"id": "above", "rect": {"x0": 20, "y0": 101, "x1": 160, "y1": 120}},
+    ]);
+    let report = solve(&case);
+    assert!(
+        matches!(report.outcome, RouteOutcome::Failed {
+            cause: RouteCause::NoRoute { ref net, .. }
+        } if net == "w"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_later_unpaired_net_keeps_clear_of_an_earlier_one() {
+    // No pairs: `u`, then `v`, 25 apart where their widths need 30.
+    let mut case = parallel(25, [30, 10], 10);
+    case.problem["routing"]["pairs"] = json!([]);
+    case.problem["routing"]["route_unpaired"] = json!(true);
+    let case = anchored(case);
+    let report = solve(&case);
+    assert_clean(&case, &report);
+    let routes = routed(&report).0;
+    assert!(runs_straight(net(routes, "u"), 60));
+    assert!(!runs_straight(net(routes, "v"), 85));
+}

@@ -30,6 +30,10 @@
 //! the mirror images of `a`'s, or when no route exists on the half-plane, both
 //! nets are routed on their own and the pair is reported as not mirrored.
 //!
+//! With `routing.route_unpaired`, the nets in no pair are then routed one at a
+//! time, in document order, against the real obstacles and every earlier
+//! route. They come after the pairs, so they cannot disturb a mirrored one.
+//!
 //! Nothing here shares code with the route checker, so that it can judge the
 //! result. Every number is an integer and ties are broken by node order, so
 //! the same inputs give the same bytes on every platform.
@@ -53,7 +57,8 @@ use crate::validate::{self, Resolved, Widths};
 pub const ROUTE_SCHEMA: &str = "analog-pcell.route/1";
 /// Most pairs one problem may declare.
 pub const MAX_ROUTE_PAIRS: usize = 128;
-/// Maximum number of paired nets, two per pair allowed by [`MAX_ROUTE_PAIRS`].
+/// Most nets a run routes: two per pair allowed by [`MAX_ROUTE_PAIRS`], and
+/// with `routing.route_unpaired` the most nets the problem may have.
 pub const MAX_ROUTE_NETS: usize = 2 * MAX_ROUTE_PAIRS;
 /// Most segments one net's route may have.
 pub const MAX_SEGMENTS: usize = 4096;
@@ -71,7 +76,7 @@ pub const MAX_CLEANUP_RETRIES: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
-    /// Every pair was routed and checked.
+    /// Every net asked for was routed and checked.
     Routed,
     /// A net had no route when its turn came, or a route exceeded a document limit.
     Failed,
@@ -171,9 +176,10 @@ pub struct PairReport {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
-    /// Every pair was routed; the checker's verdict on the routes is `check`.
+    /// Every net asked for was routed; the checker's verdict on the routes is
+    /// `check`.
     Routed {
-        /// The routes, one per net of every pair, in routing order.
+        /// The routes, one per routed net, in routing order.
         routes: Routes,
         /// The same nets' lengths and resistances.
         nets: Vec<NetReport>,
@@ -181,9 +187,10 @@ pub enum Outcome {
         pairs: Vec<PairReport>,
         /// The route checker's verdict on `routes`.
         check: CheckReport,
-        /// Nets of the problem in no pair, at most `MAX_NOT_ROUTED` of them.
+        /// Nets of the problem left unrouted, at most `MAX_NOT_ROUTED` of
+        /// them: those in no pair, none with `routing.route_unpaired`.
         not_routed: Vec<String>,
-        /// How many nets are in no pair.
+        /// How many nets are left unrouted.
         not_routed_count: usize,
     },
     /// Nothing is routed.
@@ -214,13 +221,15 @@ pub struct Report {
     pub outcome: Outcome,
 }
 
-/// Routes every pair of the problem about its axis and checks the result.
+/// Routes every pair of the problem about its axis, then, with
+/// `routing.route_unpaired`, every other net, and checks the result.
 ///
 /// Pins and wires meet only on grid nodes, so every pin on a net must be a
 /// node of the routing grid, and the grid must mirror onto itself about every
 /// axis that has a pair; both are input errors. `routing.grid.pin_tracks`
 /// adds the tracks that make both hold for every pin inside the outline. The
-/// outline is the routing region. Nets are routed in `routing.pairs` order, `a` before `b`; a net
+/// outline is the routing region. Nets are routed in `routing.pairs` order,
+/// `a` before `b`, and the unpaired ones after them in `problem.nets` order; a net
 /// that finds no route when its turn comes fails the whole run, and the
 /// failure names the nets routed before it rather than claiming the problem
 /// is impossible.
@@ -244,12 +253,17 @@ pub fn route(
         .iter()
         .flat_map(|p| [net_of(problem, &p.a), net_of(problem, &p.b)])
         .collect();
+    // The nets routed on their own after the pairs, in document order.
+    let unpaired: Vec<usize> = (0..problem.nets.len())
+        .filter(|n| routing.route_unpaired && !paired.contains(n))
+        .collect();
+    let routed: Vec<usize> = paired.iter().chain(&unpaired).copied().collect();
     let declared = |net: usize| {
         problem.nets[net].current.is_some()
             || validate::partner_of(problem, net).is_some_and(|p| problem.nets[p].current.is_some())
     };
     // Every net is sized, so the pair's partner and the report agree; only
-    // the nets of the pairs are drawn, so only their footprints get obstacles.
+    // the routed nets are drawn, so only their footprints get obstacles.
     let sizing: Vec<Sizing> = (0..problem.nets.len())
         .map(|n| {
             Sizing::new(
@@ -258,7 +272,7 @@ pub fn route(
             )
         })
         .collect();
-    let mut drawn: Vec<Footprint> = paired
+    let mut drawn: Vec<Footprint> = routed
         .iter()
         .map(|&n| sizing[n].footprint(routing))
         .collect();
@@ -270,7 +284,7 @@ pub fn route(
             .nets
             .iter()
             .enumerate()
-            .filter(|(i, _)| !paired.contains(i))
+            .filter(|(i, _)| !routed.contains(i))
             .map(|(_, n)| n.name.clone())
             .collect();
         let not_routed_count = not_routed.len();
@@ -290,13 +304,13 @@ pub fn route(
     };
     let failed = |cause| Ok(report(Outcome::Failed { cause }));
 
-    if routing.pairs.is_empty() {
+    if routed.is_empty() && !routing.route_unpaired {
         return finish(Vec::new(), Vec::new(), Vec::new());
     }
     let outline = *problem.outline.as_ref().ok_or_else(|| {
         InputError::new(Document::Problem, "outline", "needed as the routing region")
     })?;
-    let widest = paired.iter().fold(
+    let widest = routed.iter().fold(
         routing.layers[0].width.max(routing.layers[1].width),
         |w, &n| {
             w.max(sizing.sizing[n].width[0])
@@ -427,6 +441,24 @@ pub fn route(
                 resistance_mismatch_uohm: round(ea.abs_diff(eb), sizing.sizing[ia].scale),
             });
         }
+    }
+    for &n in &unpaired {
+        let (route, used) = match board.route_net(n, Set::Real, (Range::all(), Range::all())) {
+            Ok(found) => found,
+            Err(cause) => return failed(with_after(cause, &done)),
+        };
+        board.reserve(&used, &route, n);
+        done.push(problem.nets[n].name.clone());
+        let exact = board.resistance(n, &route);
+        nets.push(net_report(
+            routing,
+            sizing.sizing[n],
+            declared(n),
+            &problem.nets[n].name,
+            &route,
+            exact,
+        ));
+        routes.push(route);
     }
     finish(nets, pairs, routes)
 }

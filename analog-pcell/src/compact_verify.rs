@@ -3,15 +3,21 @@
 //! inequality is rebuilt here from the documents, and the combinations are
 //! summed in integers over a common denominator.
 
+mod routes;
+
 use std::collections::BTreeMap;
 
 use crate::check::check;
 use crate::compact::{
-    Case, CaseSplit, Certificate, Proves, Report, Sense, Side, Term, TermKind, Variable,
+    Case, CaseSplit, Certificate, Proves, RedrawReason, Report, RouteCompaction, Sense, Side, Term,
+    TermKind, Variable, MAX_COMPACT_ROUTE_SHAPES,
 };
-use crate::model::{Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, MAX_COORDINATE};
+use crate::model::{
+    Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, MAX_COORDINATE,
+};
 use crate::pattern::Fraction;
 use crate::validate::{resolve, Resolved};
+use routes::Geometry;
 
 type Outcome<T> = Result<T, String>;
 
@@ -69,20 +75,113 @@ fn footprint(resolved: &Resolved<'_>, placement: &Placement, problem: &Problem, 
     }
 }
 
+/// The input side on which the first rectangle must stay relative to the second.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RectSide {
+    Left,
+    Right,
+    Below,
+    Above,
+}
+
+impl RectSide {
+    fn low_on(axis: usize) -> Self {
+        [Self::Left, Self::Below][axis]
+    }
+
+    fn gap(self, a: Rect, b: Rect) -> i64 {
+        match self {
+            Self::Left => b.x0 - a.x1,
+            Self::Right => a.x0 - b.x1,
+            Self::Below => b.y0 - a.y1,
+            Self::Above => a.y0 - b.y1,
+        }
+    }
+
+    fn between(a: Rect, b: Rect) -> Self {
+        // The required clearance is the same on both axes. Pick the largest
+        // gap, ordering x last because max_by_key takes the last equal maximum.
+        [Self::Below, Self::Above, Self::Left, Self::Right]
+            .into_iter()
+            .max_by_key(|side| side.gap(a, b))
+            .expect("four sides")
+    }
+}
+
+/// Pair-specific spacings override the default in either block order.
+struct Spacings<'a> {
+    default: i64,
+    overrides: BTreeMap<(&'a str, &'a str), i64>,
+}
+
+impl<'a> Spacings<'a> {
+    fn new(problem: &'a Problem) -> Self {
+        let overrides = problem
+            .spacings
+            .iter()
+            .map(|s| {
+                let (a, b) = (s.a.as_str(), s.b.as_str());
+                ((a.min(b), a.max(b)), s.min)
+            })
+            .collect();
+        Self {
+            default: problem.min_spacing,
+            overrides,
+        }
+    }
+
+    fn between(&self, a: &str, b: &str) -> i64 {
+        *self
+            .overrides
+            .get(&(a.min(b), a.max(b)))
+            .unwrap_or(&self.default)
+    }
+}
+
+/// Check every chosen side, including those unused by either certificate.
+fn check_block_sides(
+    problem: &Problem,
+    spacings: &Spacings<'_>,
+    input: &[Rect],
+    out: &[Rect],
+) -> Outcome<()> {
+    for (i, &a) in input.iter().enumerate() {
+        let id = &problem.blocks[i].id;
+        for (j, &b) in input.iter().enumerate().skip(i + 1) {
+            let other = &problem.blocks[j].id;
+            let gap = spacings.between(id, other);
+            let side = RectSide::between(a, b);
+            require(side.gap(out[i], out[j]) >= gap, || {
+                format!("blocks {id} and {other} lost their clearance of {gap} on the chosen side")
+            })?;
+        }
+        for k in &problem.keep_outs {
+            let side = RectSide::between(a, k.rect);
+            require(side.gap(out[i], k.rect) >= 0, || {
+                format!("block {id} changed sides of keep-out {}", k.id)
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// What one axis's inequalities are rebuilt from.
 struct View<'a> {
     problem: &'a Problem,
     resolved: Resolved<'a>,
+    spacings: &'a Spacings<'a>,
     /// Boxes of the input placement.
     boxes: Vec<Rect>,
     /// 0 for x, 1 for y.
     axis: usize,
+    /// The input routes, when they were compacted.
+    wires: Option<&'a Geometry<'a>>,
 }
 
 /// `sum(coefficient * variable) >= minimum`.
 struct Inequality {
     coefficients: Vec<(Variable, i64)>,
-    minimum: i64,
+    minimum: i128,
 }
 
 impl View<'_> {
@@ -103,33 +202,27 @@ impl View<'_> {
             .ok_or_else(|| format!("unknown block \"{id}\""))
     }
 
-    fn spacing(&self, i: usize, j: usize) -> i64 {
-        let id = |i: usize| self.problem.blocks[i].id.as_str();
-        self.problem
-            .spacings
-            .iter()
-            .find(|s| (s.a == id(i) && s.b == id(j)) || (s.a == id(j) && s.b == id(i)))
-            .map_or(self.problem.min_spacing, |s| s.min)
+    /// Whether the input holds `a` below `b` on this axis.
+    fn held(&self, a: Rect, b: Rect) -> bool {
+        RectSide::between(a, b) == RectSide::low_on(self.axis)
     }
 
-    /// Whether the documented rule holds `a` below `b` on this axis: of the
-    /// axes that separate two boxes, the one with more to spare, x on a tie.
-    fn held(&self, a: Rect, b: Rect, gap: i64) -> bool {
-        let dx = (b.x0 - a.x1).max(a.x0 - b.x1) - gap;
-        let dy = (b.y0 - a.y1).max(a.y0 - b.y1) - gap;
-        let axis = usize::from(dy > dx);
-        let above = [b.x0 - a.x1, b.y0 - a.y1][self.axis] - gap;
-        axis == self.axis && above >= 0
-    }
-
-    /// Whether nothing fixes positions in the plane, so `L` may be held.
-    fn free(&self) -> bool {
-        let lows = self.boxes.iter().map(|&r| self.low(r));
-        let low = lows.clone().min().unwrap_or(0);
+    /// The input's box on this axis, of the blocks and any wires and vias.
+    fn hull(&self) -> (i64, i64) {
+        let low = self.boxes.iter().map(|&r| self.low(r)).min().unwrap_or(0);
         let high = (0..self.boxes.len())
             .map(|i| self.low(self.boxes[i]) + self.size(i))
             .max()
             .unwrap_or(0);
+        match self.wires.and_then(|w| w.hull(self.axis)) {
+            Some(w) => (low.min(w.0), high.max(w.1)),
+            None => (low, high),
+        }
+    }
+
+    /// Whether nothing fixes positions in the plane, so `L` may be held.
+    fn free(&self) -> bool {
+        let (low, high) = self.hull();
         let range = |v: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&v);
         self.problem.keep_outs.is_empty()
             && self.problem.outline.is_none()
@@ -157,18 +250,18 @@ impl View<'_> {
         let sense = |sum: Vec<(Variable, i64)>, value: i64| match t.sense {
             Some(Sense::AtLeast) => Ok(Inequality {
                 coefficients: sum,
-                minimum: value,
+                minimum: i128::from(value),
             }),
             Some(Sense::AtMost) => Ok(Inequality {
                 coefficients: sum.into_iter().map(|(v, c)| (v, -c)).collect(),
-                minimum: -value,
+                minimum: -i128::from(value),
             }),
             None => Err(what()),
         };
         let plain = |coefficients: Vec<(Variable, i64)>, minimum: i64| {
             Ok(Inequality {
                 coefficients,
-                minimum,
+                minimum: minimum.into(),
             })
         };
         match (t.kind, names.as_slice()) {
@@ -182,9 +275,9 @@ impl View<'_> {
             }
             (K::Clearance, [a, b]) => {
                 let (i, j) = (self.block(a)?, self.block(b)?);
-                let gap = self.spacing(i, j);
+                let gap = self.spacings.between(a, b);
                 require(
-                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j], gap),
+                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j]),
                     what,
                 )?;
                 plain(vec![(at(b), 1), (at(a), -1)], self.size(i) + gap)
@@ -200,11 +293,11 @@ impl View<'_> {
                 let (block, rect) = (self.boxes[i], keep_out.rect);
                 match t.side.ok_or_else(what)? {
                     Side::High => {
-                        require(self.held(block, rect, 0), what)?;
+                        require(self.held(block, rect), what)?;
                         plain(vec![(at(a), -1)], self.size(i) - self.low(rect))
                     }
                     Side::Low => {
-                        require(self.held(rect, block, 0), what)?;
+                        require(self.held(rect, block), what)?;
                         let high = [rect.x1, rect.y1][self.axis];
                         plain(vec![(at(a), 1)], high)
                     }
@@ -305,10 +398,22 @@ impl View<'_> {
                     -(self.size(i) + group.max_gap),
                 )
             }
+            (
+                K::RouteSpanLow
+                | K::RouteSpanHigh
+                | K::RouteClearance
+                | K::RouteContact
+                | K::RouteOrder
+                | K::RouteOutline
+                | K::RouteAttach
+                | K::RouteMirror
+                | K::RouteExempt
+                | K::RouteRange,
+                _,
+            ) => self.wires.ok_or_else(what)?.rebuild(self.axis, t),
             (K::Anchor, []) => {
                 require(self.free(), what)?;
-                let low = self.boxes.iter().map(|&r| self.low(r)).min().unwrap_or(0);
-                sense(vec![(Variable::Low, 1)], low)
+                sense(vec![(Variable::Low, 1)], self.hull().0)
             }
             _ => Err(what()),
         }
@@ -331,7 +436,7 @@ impl View<'_> {
         let mut parts: Vec<(Fraction, Inequality)> = Vec::new();
         for t in &case.terms {
             let inequality = self.rebuild(t)?;
-            require(inequality.minimum == t.minimum, || {
+            require(inequality.minimum == i128::from(t.minimum), || {
                 format!("term {t:?} should have minimum {}", inequality.minimum)
             })?;
             require(t.coefficient.numerator > 0, || {
@@ -347,12 +452,13 @@ impl View<'_> {
             require(split.coefficient.numerator >= 0, || {
                 "a split's coefficient must not be negative".to_owned()
             })?;
-            // Every case split is on an integer: `p - L` or `t - 2L`.
+            // A split bounds a block or route coordinate relative to L, or
+            // the doubled axis position relative to 2L.
             let weight = match split.variable {
-                Variable::Block(_) => 1,
+                Variable::Block(_) | Variable::Route(_) => 1,
                 Variable::Axis(_) => 2,
                 Variable::Low | Variable::High => {
-                    return Err("a case splits on a block or an axis".to_owned())
+                    return Err("a case must split on a block, route coordinate or axis".to_owned())
                 }
             };
             parts.push((
@@ -362,7 +468,7 @@ impl View<'_> {
                         (split.variable.clone(), sign),
                         (Variable::Low, -sign * weight),
                     ],
-                    minimum: sign * split.value,
+                    minimum: i128::from(sign) * i128::from(split.value),
                 },
             ));
         }
@@ -391,15 +497,17 @@ impl View<'_> {
                 entry.1 = entry.1.checked_add(amount).ok_or_else(overflow)?;
             }
             right = weight
-                .checked_mul(inequality.minimum.into())
+                .checked_mul(inequality.minimum)
                 .and_then(|v| right.checked_add(v))
                 .ok_or_else(overflow)?;
         }
         left.retain(|_, (_, k)| *k != 0);
+        // Both products must exist: two overflows would compare equal.
+        let stated = case.bound.numerator.checked_mul(scale);
+        let summed = right.checked_mul(case.bound.denominator);
         require(
             case.bound.denominator > 0
-                && case.bound.numerator.checked_mul(scale)
-                    == right.checked_mul(case.bound.denominator),
+                && stated.ok_or_else(overflow)? == summed.ok_or_else(overflow)?,
             || format!("the terms sum to {right}/{scale}, not the stated bound"),
         )?;
         match case.proves {
@@ -415,9 +523,11 @@ impl View<'_> {
                     || format!("the terms do not combine to R - L: {left:?}"),
                 )?;
                 // Integer positions make R - L an integer, so it rounds up.
-                require(right > i128::from(extent - 1) * scale, || {
-                    format!("the terms bound the extent below {extent}")
-                })
+                let below = i128::from(extent) - 1;
+                require(
+                    right > below.checked_mul(scale).ok_or_else(overflow)?,
+                    || format!("the terms bound the extent below {extent}"),
+                )
             }
         }
     }
@@ -433,8 +543,8 @@ fn covers(cases: &[&[CaseSplit]], depth: usize) -> bool {
         return false;
     };
     let value = match first.sense {
-        Sense::AtMost => first.value,
-        Sense::AtLeast => first.value - 1,
+        Sense::AtMost => i128::from(first.value),
+        Sense::AtLeast => i128::from(first.value) - 1,
     };
     let (mut low, mut high) = (Vec::new(), Vec::new());
     for &case in cases {
@@ -445,8 +555,8 @@ fn covers(cases: &[&[CaseSplit]], depth: usize) -> bool {
             return false;
         }
         match split.sense {
-            Sense::AtMost if split.value == value => low.push(case),
-            Sense::AtLeast if split.value == value + 1 => high.push(case),
+            Sense::AtMost if i128::from(split.value) == value => low.push(case),
+            Sense::AtLeast if i128::from(split.value) == value + 1 => high.push(case),
             _ => return false,
         }
     }
@@ -472,15 +582,78 @@ fn certificate(view: &View<'_>, certificate: &Certificate) -> Outcome<()> {
     Ok(())
 }
 
+/// The box each block covers, in problem order.
+fn footprints(problem: &Problem, plan: &LayoutPlan, placement: &Placement) -> Outcome<Vec<Rect>> {
+    let resolved = resolve(problem, plan, placement).map_err(|e| e.to_string())?;
+    Ok((0..problem.blocks.len())
+        .map(|i| footprint(&resolved, placement, problem, i))
+        .collect())
+}
+
 /// Checks a compaction report against its inputs: the placement satisfies
 /// [`check`], is as wide and tall as the report says, and each certificate
 /// proves that no placement of the input's topology is narrower or shorter.
 ///
-/// Returns what is wrong. A truncated certificate is not accepted.
+/// Returns what is wrong. A truncated certificate is not accepted, nor is a
+/// report with compacted routes, which needs [`verify_compaction_routes`].
 pub fn verify_compaction(
     problem: &Problem,
     plan: &LayoutPlan,
     input: &Placement,
+    report: &Report,
+) -> Result<(), String> {
+    require(
+        !matches!(report.routes, Some(RouteCompaction::Compacted { .. })),
+        || "the report has routes, so it needs the input routes".to_owned(),
+    )?;
+    verify(problem, plan, input, None, report)
+}
+
+/// [`verify_compaction`] for a report of
+/// [`compact_routes`](crate::compact_routes). When the routes were compacted
+/// it also checks that the returned routes are the input's wires and vias,
+/// pass [`check_routes`](crate::check_routes()) and keep what the report says
+/// of them, and that each certificate, with its route terms, proves the least
+/// extent of placements that keep the routes' topology.
+pub fn verify_compaction_routes(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    input: &Placement,
+    routes: &Routes,
+    report: &Report,
+) -> Result<(), String> {
+    let shapes: usize = routes
+        .nets
+        .iter()
+        .map(|r| r.segments.len() + r.vias.len())
+        .sum();
+    require(shapes <= MAX_COMPACT_ROUTE_SHAPES, || {
+        format!("compact takes {MAX_COMPACT_ROUTE_SHAPES} segments and vias")
+    })?;
+    match &report.routes {
+        None => Err("the report says nothing of the routes".to_owned()),
+        Some(RouteCompaction::Redraw { reason }) => {
+            let boxes = footprints(problem, plan, input)?;
+            let wires = Geometry::new(problem, plan, input, routes, &boxes)?;
+            // A failed route check cannot be rebuilt without solving, but it
+            // is only reached by routes with no corner contact.
+            require(
+                wires.corner_contact() == (*reason == RedrawReason::CornerContact),
+                || "the reason to redraw does not follow from the routes".to_owned(),
+            )?;
+            verify(problem, plan, input, None, report)
+        }
+        Some(RouteCompaction::Compacted { .. }) => {
+            verify(problem, plan, input, Some(routes), report)
+        }
+    }
+}
+
+fn verify(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    input: &Placement,
+    routes: Option<&Routes>,
     report: &Report,
 ) -> Result<(), String> {
     for (name, placement) in [("input", input), ("output", &report.placement)] {
@@ -489,21 +662,50 @@ pub fn verify_compaction(
             format!("the {name} placement breaks constraints")
         })?;
     }
+    // Pin offsets and box sizes are read from the input, so every block must
+    // keep what decides them.
+    for out in &report.placement.blocks {
+        require(
+            input.blocks.iter().any(|b| {
+                b.id == out.id && b.orientation == out.orientation && b.variant_id == out.variant_id
+            }),
+            || format!("block \"{}\" changed its orientation or variant", out.id),
+        )?;
+    }
+    let boxes = footprints(problem, plan, input)?;
+    let wires = routes
+        .map(|r| Geometry::new(problem, plan, input, r, &boxes))
+        .transpose()?;
+    // The returned routes, rebuilt for their extent.
+    let mut drawn = None;
+    let out_boxes = footprints(problem, plan, &report.placement)?;
+    let spacings = Spacings::new(problem);
+    check_block_sides(problem, &spacings, &boxes, &out_boxes)?;
+    if let Some(wires) = &wires {
+        wires.returned(plan, report)?;
+        if let Some(RouteCompaction::Compacted { routes, .. }) = &report.routes {
+            drawn = Some(Geometry::new(
+                problem,
+                plan,
+                &report.placement,
+                routes,
+                &out_boxes,
+            )?);
+        }
+    }
+    // The input's and the output's extents, per axis.
+    let mut extents = [[(0, 0); 2]; 2];
     for (axis, stated) in [&report.width, &report.height].into_iter().enumerate() {
-        let resolved = resolve(problem, plan, input).map_err(|e| e.to_string())?;
-        let boxes = (0..problem.blocks.len())
-            .map(|i| footprint(&resolved, input, problem, i))
-            .collect();
         let view = View {
             problem,
-            resolved,
-            boxes,
+            resolved: resolve(problem, plan, input).map_err(|e| e.to_string())?,
+            spacings: &spacings,
+            boxes: boxes.clone(),
             axis,
+            wires: wires.as_ref(),
         };
-        let out = resolve(problem, plan, &report.placement).map_err(|e| e.to_string())?;
         let (mut low, mut high) = (i64::MAX, i64::MIN);
-        for i in 0..problem.blocks.len() {
-            let r = footprint(&out, &report.placement, problem, i);
+        for &r in &out_boxes {
             low = low.min(view.low(r));
             high = high.max([r.x1, r.y1][axis]);
         }
@@ -513,6 +715,10 @@ pub fn verify_compaction(
             })?;
             continue;
         }
+        if let Some(w) = drawn.as_ref().and_then(|w| w.hull(axis)) {
+            (low, high) = (low.min(w.0), high.max(w.1));
+        }
+        (extents[0][axis], extents[1][axis]) = (view.hull(), (low, high));
         require(high - low == stated.extent, || {
             format!(
                 "the placement's extent is {}, not {}",
@@ -522,5 +728,34 @@ pub fn verify_compaction(
         })?;
         certificate(&view, stated)?;
     }
-    Ok(())
+    boxes_and_area(report, extents)
+}
+
+/// Checks the stated boxes against the extents of the input and the output,
+/// and the stated reduction against those boxes.
+fn boxes_and_area(report: &Report, extents: [[(i64, i64); 2]; 2]) -> Outcome<()> {
+    let [before, after] = extents.map(|[x, y]| Rect {
+        x0: x.0,
+        y0: y.0,
+        x1: x.1,
+        y1: y.1,
+    });
+    require(
+        report.bbox_before == before && report.bbox_after == after,
+        || format!("the boxes are {before:?} and {after:?}, not as stated"),
+    )?;
+    let area = |r: Rect| i128::from(r.x1 - r.x0) * i128::from(r.y1 - r.y0);
+    let (before, after) = (area(before), area(after));
+    let (saved, whole) = if before == 0 {
+        (0, 1)
+    } else {
+        (before - after, before)
+    };
+    // The report states the fraction in lowest terms.
+    let common = gcd(saved, whole);
+    let stated = report.area_reduction_fraction;
+    require(
+        (stated.numerator, stated.denominator) == (saved / common, whole / common),
+        || "the stated area reduction is wrong".to_owned(),
+    )
 }

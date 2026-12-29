@@ -7,7 +7,7 @@ use crate::model::{
     Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Routing, Shape,
     MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
-use crate::route::{MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
+use crate::route::{MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
 /// The validated inputs, re-indexed by the problem's block and axis order.
 pub(crate) struct Resolved<'a> {
@@ -506,6 +506,12 @@ fn resolve_routing(
     if routing.pairs.len() > MAX_ROUTE_PAIRS {
         return doc.fail("routing.pairs", format!("at most {MAX_ROUTE_PAIRS} pairs"));
     }
+    if routing.route_unpaired && problem.nets.len() > MAX_ROUTE_NETS {
+        return doc.fail(
+            "nets",
+            format!("at most {MAX_ROUTE_NETS} nets with routing.route_unpaired"),
+        );
+    }
     let axes: BTreeSet<&str> = problem
         .symmetry_axes
         .iter()
@@ -584,8 +590,9 @@ pub(crate) fn widths_for(routing: &Routing, current: i64) -> Widths {
 }
 
 /// Judges every current against the limits, the document bounds and the
-/// grid. Only the nets of the pairs meet the grid, but every width is
-/// bounded, because the checker states it.
+/// grid. Only the routed nets meet the grid (those of the pairs, or every net
+/// with `route_unpaired`), but every width is bounded, because the checker
+/// states it.
 fn resolve_currents(problem: &Problem, pitch: i64) -> Result<()> {
     let doc = In(Document::Problem);
     let routing = problem.routing.as_ref().expect("validated above");
@@ -611,7 +618,7 @@ fn resolve_currents(problem: &Problem, pitch: i64) -> Result<()> {
             );
         }
     }
-    let routed = |net: usize| partner_of(problem, net).is_some();
+    let routed = |net: usize| routing.route_unpaired || partner_of(problem, net).is_some();
     let mut sized = vec![false; problem.nets.len()];
     for i in 0..problem.nets.len() {
         let current = current_of(problem, i);

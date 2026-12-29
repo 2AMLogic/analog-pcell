@@ -109,11 +109,12 @@ pub use check::{
     check, Kind, Quantity, Relation, Report, Value, Violation, MAX_VIOLATIONS, REPORT_SCHEMA,
 };
 pub use compact::{
-    compact, Case, CaseSplit, Certificate, CompactError, Proves, Report as CompactReport, Sense,
-    Side, Slack, Term, TermKind, Variable, COMPACT_SCHEMA, MAX_CASES, MAX_COMPACT_BLOCKS,
-    MAX_COMPACT_NETS, MAX_COMPACT_PINS, MAX_SLACK_ENTRIES, MAX_TERMS,
+    compact, compact_routes, Case, CaseSplit, Certificate, CompactError, Proves, RedrawReason,
+    Report as CompactReport, RouteCompaction, RouteNet, RoutePair, Sense, Side, Slack, Term,
+    TermKind, Variable, COMPACT_SCHEMA, MAX_CASES, MAX_COMPACT_BLOCKS, MAX_COMPACT_NETS,
+    MAX_COMPACT_PINS, MAX_COMPACT_ROUTE_SHAPES, MAX_SLACK_ENTRIES, MAX_TERMS,
 };
-pub use compact_verify::verify_compaction;
+pub use compact_verify::{verify_compaction, verify_compaction_routes};
 pub use emit::{
     emit, ComposeLayer, ComposeOptions, ComposeRequest, ComposeRouting, ComposeSetup, Connection,
     EmitError, ExplicitPlacement, Label, Leg, Mismatch, Pdk, PortRef, RequestBlock, RequestOptions,

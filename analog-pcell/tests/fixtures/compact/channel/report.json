@@ -1,0 +1,387 @@
+{
+  "schema": "analog-pcell.compact/1",
+  "placement": {
+    "schema": "analog-pcell.placement/1",
+    "dbu_nm": 1,
+    "blocks": [
+      {
+        "id": "a",
+        "x": 0,
+        "y": 6,
+        "orientation": "none"
+      },
+      {
+        "id": "b",
+        "x": 30,
+        "y": 6,
+        "orientation": "mirror_x"
+      },
+      {
+        "id": "t",
+        "x": 12,
+        "y": 22,
+        "orientation": "none"
+      },
+      {
+        "id": "u",
+        "x": 12,
+        "y": 0,
+        "orientation": "none"
+      }
+    ],
+    "axes": [
+      {
+        "id": "v",
+        "twice_position": 30
+      }
+    ]
+  },
+  "bbox_before": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 60,
+    "y1": 74
+  },
+  "bbox_after": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 30,
+    "y1": 26
+  },
+  "area_reduction_fraction": {
+    "numerator": 61,
+    "denominator": 74
+  },
+  "wirelength_before": 174,
+  "wirelength_after": 48,
+  "width": {
+    "extent": 30,
+    "case_count": 1,
+    "truncated": false,
+    "cases": [
+      {
+        "splits": [],
+        "proves": "extent",
+        "bound": {
+          "numerator": 30,
+          "denominator": 1
+        },
+        "term_count": 5,
+        "terms": [
+          {
+            "kind": "block_low",
+            "blocks": [
+              "a"
+            ],
+            "minimum": 0,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "block_high",
+            "blocks": [
+              "b"
+            ],
+            "minimum": 10,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "symmetry_pair",
+            "constraint": "v",
+            "blocks": [
+              "a",
+              "b"
+            ],
+            "sense": "at_least",
+            "minimum": -10,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "symmetry_self",
+            "constraint": "v",
+            "blocks": [
+              "u"
+            ],
+            "sense": "at_most",
+            "minimum": 6,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "route_clearance",
+            "blocks": [],
+            "shapes": [
+              "blocks[0]",
+              "nets[2].segments[0]"
+            ],
+            "gap": 3,
+            "minimum": 12,
+            "coefficient": {
+              "numerator": 2,
+              "denominator": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "height": {
+    "extent": 26,
+    "case_count": 1,
+    "truncated": false,
+    "cases": [
+      {
+        "splits": [],
+        "proves": "extent",
+        "bound": {
+          "numerator": 26,
+          "denominator": 1
+        },
+        "term_count": 4,
+        "terms": [
+          {
+            "kind": "block_high",
+            "blocks": [
+              "t"
+            ],
+            "minimum": 4,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "block_low",
+            "blocks": [
+              "u"
+            ],
+            "minimum": 0,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "clearance",
+            "blocks": [
+              "u",
+              "b"
+            ],
+            "gap": 2,
+            "minimum": 6,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          },
+          {
+            "kind": "route_clearance",
+            "blocks": [],
+            "shapes": [
+              "nets[1].vias[0]",
+              "pins[2][1]"
+            ],
+            "gap": 3,
+            "minimum": 16,
+            "coefficient": {
+              "numerator": 1,
+              "denominator": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "max_cases": 64,
+  "max_terms": 512,
+  "slack_count": 4,
+  "max_slack_entries": 64,
+  "slack": [
+    {
+      "id": "a",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "b",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "t",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "u",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "routes": {
+    "status": "compacted",
+    "routes": {
+      "schema": "analog-pcell.routes/1",
+      "dbu_nm": 1,
+      "nets": [
+        {
+          "name": "dl",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 5,
+              "y0": 16,
+              "x1": 5,
+              "y1": 24
+            },
+            {
+              "layer": "m2",
+              "x0": 5,
+              "y0": 24,
+              "x1": 12,
+              "y1": 24
+            }
+          ],
+          "vias": [
+            {
+              "x": 5,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "dr",
+          "segments": [
+            {
+              "layer": "m2",
+              "x0": 25,
+              "y0": 16,
+              "x1": 25,
+              "y1": 24
+            },
+            {
+              "layer": "m2",
+              "x0": 18,
+              "y0": 24,
+              "x1": 25,
+              "y1": 24
+            }
+          ],
+          "vias": [
+            {
+              "x": 25,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "w",
+          "segments": [
+            {
+              "layer": "m1",
+              "x0": 15,
+              "y0": 4,
+              "x1": 15,
+              "y1": 22
+            }
+          ],
+          "vias": []
+        }
+      ]
+    },
+    "net_count": 3,
+    "max_nets": 128,
+    "nets": [
+      {
+        "name": "dl",
+        "length_before": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 54
+          }
+        ],
+        "length_after": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 15
+          }
+        ]
+      },
+      {
+        "name": "dr",
+        "length_before": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 54
+          }
+        ],
+        "length_after": [
+          {
+            "layer": "m1",
+            "length": 0
+          },
+          {
+            "layer": "m2",
+            "length": 15
+          }
+        ]
+      },
+      {
+        "name": "w",
+        "length_before": [
+          {
+            "layer": "m1",
+            "length": 66
+          },
+          {
+            "layer": "m2",
+            "length": 0
+          }
+        ],
+        "length_after": [
+          {
+            "layer": "m1",
+            "length": 18
+          },
+          {
+            "layer": "m2",
+            "length": 0
+          }
+        ]
+      }
+    ],
+    "pair_count": 1,
+    "max_pairs": 64,
+    "pairs": [
+      {
+        "a": "dl",
+        "b": "dr",
+        "axis": "v",
+        "mirrored_before": true,
+        "mirrored_after": true
+      }
+    ]
+  }
+}

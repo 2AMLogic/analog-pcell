@@ -2170,3 +2170,212 @@ fn a_routes_document_states_its_widths_and_counts_within_bounds() {
     let text = serde_json::to_string(routed(&report).0).unwrap();
     assert!(!text.contains("width") && !text.contains("count"), "{text}");
 }
+
+/// A mirrored pair, `n` and `n2`, among three unpaired nets of 2, 3 and 4
+/// pins, which `nets[]` lists around it.
+fn unpaired_case() -> (Json, Json, Json) {
+    let small_block = |id| (id, (20, 20), "p,10,10");
+    let mut blocks: Vec<CanvasBlock> = vec![
+        ("lt", (20, 20), "p,10,10"),
+        ("rt", (20, 20), "p,10,10"),
+        ("mid", (40, 20), "dL,10,10 dR,30,10"),
+    ];
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    blocks.extend(ids.map(small_block));
+    let net = |name: &str, pins: &[(&str, &str)]| {
+        let pins: Vec<Json> = pins
+            .iter()
+            .map(|(block, pin)| json!({"block": block, "pin": pin}))
+            .collect();
+        json!({"name": name, "pins": pins})
+    };
+    let mut routing = CANVAS_ROUTING(&[json!({"a": "n", "b": "n2", "axis": "diff"})]);
+    routing["route_unpaired"] = json!(true);
+    let (problem, plan) = canvas(
+        &blocks,
+        json!({
+            "symmetry_axes": [{"id": "diff", "axis": "vertical", "pairs": [{"a": "lt", "b": "rt"}], "self_symmetric": ["mid"]}],
+            "outline": {"x0": 0, "y0": 0, "x1": 420, "y1": 240},
+            "nets": [
+                net("x", &[("a", "p"), ("b", "p")]),
+                net("n", &[("lt", "p"), ("mid", "dL")]),
+                net("y", &[("c", "p"), ("d", "p"), ("e", "p")]),
+                net("n2", &[("rt", "p"), ("mid", "dR")]),
+                net("z", &[("f", "p"), ("g", "p"), ("h", "p"), ("i", "p")])
+            ],
+            "routing": routing
+        }),
+    );
+    let at = |id: &str, x: i64, y: i64| json!({"id": id, "x": x, "y": y, "orientation": "none"});
+    let mut placed = vec![
+        at("lt", 0, 0),
+        json!({"id": "rt", "x": 200, "y": 0, "orientation": "mirror_x"}),
+        at("mid", 80, 80),
+    ];
+    for (k, id) in ids.iter().enumerate() {
+        placed.push(at(id, 40 * k as i64, if k % 2 == 0 { 160 } else { 200 }));
+    }
+    let placement = json!({
+        "schema": "analog-pcell.placement/1", "dbu_nm": 1, "blocks": placed,
+        "axes": [{"id": "diff", "twice_position": 200}]
+    });
+    (problem, plan, placement)
+}
+
+/// The routed names, after asserting nothing is left out or defective.
+fn complete(report: &RouteReport) -> Vec<&str> {
+    let RouteOutcome::Routed {
+        routes,
+        nets,
+        check,
+        not_routed,
+        not_routed_count,
+        ..
+    } = &report.outcome
+    else {
+        panic!("{:?}", report.outcome);
+    };
+    assert!(not_routed.is_empty());
+    assert_eq!(*not_routed_count, 0);
+    assert!(check.satisfied, "{check:?}");
+    assert_eq!(check.defect_count, 0);
+    let names: Vec<&str> = routes.nets.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        nets.iter().map(|n| n.name.as_str()).collect::<Vec<_>>()
+    );
+    names
+}
+
+#[test]
+fn unpaired_nets_are_routed_after_the_pairs_in_document_order() {
+    let (mut problem, plan, placement) = unpaired_case();
+    let report = solve_with(&problem, &plan, &placement);
+    assert_eq!(complete(&report), ["n", "n2", "x", "y", "z"]);
+    let (routes, _, pairs) = routed(&report);
+    assert!(pairs[0].mirrored);
+    assert_eq!(pairs[0].resistance_mismatch_uohm, 0);
+    assert_eq!(
+        net(routes, "n2").segments,
+        mirrored(net(routes, "n"), 200).segments
+    );
+    let bytes = |r: &RouteReport| serde_json::to_string(r).unwrap();
+    assert_eq!(
+        bytes(&report),
+        bytes(&solve_with(&problem, &plan, &placement))
+    );
+
+    problem["routing"]["pairs"] = json!([]);
+    let report = solve_with(&problem, &plan, &placement);
+    assert_eq!(complete(&report), ["x", "n", "y", "n2", "z"]);
+}
+
+#[test]
+fn an_unpaired_net_without_a_path_names_every_net_before_it() {
+    let (mut problem, plan, placement) = unpaired_case();
+    // Over the second pin of `z`, block `g` at (240, 160).
+    problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 240, "y0": 160, "x1": 260, "y1": 180}}]);
+    let report = solve_with(&problem, &plan, &placement);
+    assert_eq!(
+        report.outcome,
+        RouteOutcome::Failed {
+            cause: RouteCause::NoRoute {
+                net: "z".into(),
+                after: ["n", "n2", "x", "y"].map(String::from).to_vec()
+            }
+        }
+    );
+}
+
+#[test]
+fn an_unpaired_current_meets_the_pitch_only_when_the_net_is_routed() {
+    let (mut problem, plan, placement) = unpaired_case();
+    for layer in problem["routing"]["layers"].as_array_mut().unwrap() {
+        layer["max_current_per_width"] = json!(1);
+    }
+    problem["routing"]["via"]["max_current"] = json!(100);
+    problem["nets"][0]["current"] = json!(11);
+    let error = |problem: &Json| {
+        let (problem, plan) = typed(problem, &plan);
+        route(&problem, &plan, &typed_placement(&placement))
+    };
+    assert!(error(&problem)
+        .unwrap_err()
+        .to_string()
+        .starts_with("problem: nets[0].current: needs a width of 11"));
+    problem["routing"]["route_unpaired"] = json!(false);
+    assert!(error(&problem).is_ok());
+
+    // A wider unpaired net that fits is drawn at its width.
+    problem["routing"]["route_unpaired"] = json!(true);
+    problem["routing"]["grid"]["pitch"] = json!(40);
+    problem["routing"]["grid"]["x"] = json!(20);
+    problem["nets"][0]["current"] = json!(20);
+    let mut wide = placement.clone();
+    let mut wide_problem = problem.clone();
+    // Every pin onto the coarser grid, about the same axis.
+    for block in wide["blocks"].as_array_mut().unwrap() {
+        for field in ["x", "y"] {
+            block[field] = json!(2 * block[field].as_i64().unwrap());
+        }
+    }
+    for block in wide_problem["blocks"].as_array_mut().unwrap() {
+        for field in ["x1", "y1"] {
+            block["bbox"][field] = json!(2 * block["bbox"][field].as_i64().unwrap());
+        }
+        for pin in block["pins"].as_array_mut().unwrap() {
+            for field in ["x", "y"] {
+                pin[field] = json!(2 * pin[field].as_i64().unwrap());
+            }
+        }
+    }
+    wide["axes"][0]["twice_position"] = json!(400);
+    wide_problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 840, "y1": 480});
+    wide_problem["routing"]["grid"]["y"] = json!(20);
+    let report = solve_with(&wide_problem, &plan, &wide);
+    assert_eq!(complete(&report), ["n", "n2", "x", "y", "z"]);
+    let (routes, nets, _) = routed(&report);
+    let x = nets.iter().find(|n| n.name == "x").unwrap();
+    assert!(x.width.as_ref().unwrap().iter().all(|w| w.width == 20));
+    assert!(net(routes, "x")
+        .segments
+        .iter()
+        .all(|s| s.width == Some(20)));
+}
+
+#[test]
+fn routing_unpaired_nets_bounds_the_number_of_nets() {
+    let pins: String = (0..514).map(|k| format!("p{k},10,10 ")).collect();
+    let pins: &'static str = pins.leak();
+    let nets: Vec<Json> = (0..257)
+        .map(|n| {
+            let pin = |k: usize| json!({"block": "a", "pin": format!("p{k}")});
+            json!({"name": format!("u{n}"), "pins": [pin(2 * n), pin(2 * n + 1)]})
+        })
+        .collect();
+    let mut routing = CANVAS_ROUTING(&[]);
+    routing["route_unpaired"] = json!(true);
+    let (problem, _) = canvas(
+        &[("a", (20, 20), pins)],
+        json!({"nets": nets, "routing": routing}),
+    );
+    assert_eq!(
+        Problem::from_json(&problem.to_string())
+            .and_then(|p| {
+                let plan = json!({"device_groups": [{"id": "a"}]});
+                let placement = json!({
+                    "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+                    "blocks": [{"id": "a", "x": 0, "y": 0}]
+                });
+                route(
+                    &p,
+                    &LayoutPlan::from_json(&plan.to_string())?,
+                    &typed_placement(&placement),
+                )
+            })
+            .unwrap_err()
+            .to_string(),
+        "problem: nets: at most 256 nets with routing.route_unpaired"
+    );
+}

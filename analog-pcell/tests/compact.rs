@@ -4,9 +4,11 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use analog_pcell::Fraction;
 use analog_pcell::{
-    check, compact, verify_compaction, CompactError, CompactReport, LayoutPlan, Placement, Problem,
-    Proves, TermKind,
+    check, check_routes, compact, compact_routes, route, verify_compaction,
+    verify_compaction_routes, CompactError, CompactReport, LayoutPlan, Orientation, Placement,
+    Problem, Proves, RedrawReason, RouteCompaction, RouteOutcome, Routes, Sense, Term, TermKind,
 };
 use serde_json::{json, Value as Json};
 
@@ -73,6 +75,10 @@ fn origins(report: &CompactReport) -> Vec<(i64, i64)> {
 }
 
 fn run(case: &str) -> Output {
+    run_with(case, &[])
+}
+
+fn run_with(case: &str, more: &[&std::ffi::OsStr]) -> Output {
     let path = |name: &str| directory(case).join(name);
     Command::new(env!("CARGO_BIN_EXE_analog-pcell"))
         .arg("compact")
@@ -80,6 +86,7 @@ fn run(case: &str) -> Output {
         .arg(path("problem.json"))
         .arg("--placement")
         .arg(path("placement.json"))
+        .args(more)
         .output()
         .unwrap()
 }
@@ -590,4 +597,869 @@ fn an_illegal_or_uncheckable_input_gives_a_typed_error_and_no_placement() {
     assert_eq!(output.status.code(), Some(1));
     let printed: Json = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed["schema"], "analog-pcell.check/1");
+}
+
+impl Case {
+    fn routes(&self, routes: &Json) -> Routes {
+        Routes::from_json(&routes.to_string()).unwrap()
+    }
+
+    fn compact_routes(&self, routes: &Json) -> Result<CompactReport, CompactError> {
+        let (problem, plan, placement) = self.typed();
+        compact_routes(&problem, &plan, &placement, &self.routes(routes))
+    }
+
+    fn verify_routes(&self, routes: &Json, report: &CompactReport) -> Result<(), String> {
+        let (problem, plan, placement) = self.typed();
+        verify_compaction_routes(&problem, &plan, &placement, &self.routes(routes), report)
+    }
+}
+
+/// The `channel` fixture: a mirrored pair `a`, `b` with a straight wire `w`
+/// between them, from `u` below to `t` above, and a mirrored pair of routed
+/// nets from `a` and `b` to `t`.
+fn channel() -> (Case, Json) {
+    (Case::fixture("channel"), json_of("channel", "routes.json"))
+}
+
+fn compacted(report: &CompactReport) -> (&Routes, &[analog_pcell::RoutePair]) {
+    match report.routes.as_ref().unwrap() {
+        RouteCompaction::Compacted { routes, pairs, .. } => (routes, pairs),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn routes_are_stretched_to_a_hand_derived_box_that_a_wire_holds_open() {
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+
+    // Width: a, spacing 3, the wire of 4, spacing 3, b. Height: u, 2, a, the
+    // half via, spacing 3 to the half pin of w under t, and t.
+    assert_eq!(size(&report), [30, 4 + 2 + 10 + (1 + 3 + 2) + 4]);
+    let before = report.bbox_before;
+    assert_eq!([before.x1 - before.x0, before.y1 - before.y0], [60, 74]);
+
+    let (problem, plan, _) = case.typed();
+    let (out, pairs) = compacted(&report);
+    assert!(check(&problem, &plan, &report.placement).unwrap().satisfied);
+    let judged = check_routes(&problem, &plan, &report.placement, out).unwrap();
+    assert_eq!((judged.satisfied, judged.defect_count), (true, 0));
+    let names: Vec<&str> = out.nets.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["dl", "dr", "w"]);
+    assert!(pairs.iter().all(|p| p.mirrored_before && p.mirrored_after));
+
+    // Blocks alone would be 22 wide: the wire holds the other 8.
+    let blocks = case.solved();
+    assert_eq!(size(&blocks), [22, 22]);
+    assert!(blocks.routes.is_none());
+    let holding: Vec<_> = report.width.cases[0]
+        .terms
+        .iter()
+        .filter(|t| t.kind == TermKind::RouteClearance)
+        .map(|t| (t.shapes.clone(), t.gap, t.minimum, t.coefficient.numerator))
+        .collect();
+    let shapes = vec!["blocks[0]".to_owned(), "nets[2].segments[0]".to_owned()];
+    assert_eq!(holding, [(shapes, Some(3), 12, 2)]);
+    // And a via holds the height.
+    assert!(report.height.cases[0].terms.iter().any(|t| {
+        t.kind == TermKind::RouteClearance && t.shapes[0] == "nets[1].vias[0]"
+            || t.kind == TermKind::RouteClearance && t.shapes[0] == "nets[0].vias[0]"
+    }));
+}
+
+#[test]
+fn the_verifier_rejects_tampered_route_terms_and_routes() {
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    let at = report.width.cases[0]
+        .terms
+        .iter()
+        .position(|t| t.kind == TermKind::RouteClearance)
+        .unwrap();
+    let broken = |change: &dyn Fn(&mut CompactReport)| {
+        let mut r = report.clone();
+        change(&mut r);
+        case.verify_routes(&routes, &r).unwrap_err()
+    };
+    broken(&|r| r.width.cases[0].terms[at].minimum += 1);
+    broken(&|r| r.width.cases[0].terms[at].gap = Some(4));
+    broken(&|r| r.width.cases[0].terms[at].shapes.reverse());
+    broken(&|r| r.width.cases[0].terms[at].shapes[1] = "nets[0].segments[0]".to_owned());
+    broken(&|r| r.width.cases[0].terms[at].kind = TermKind::RouteContact);
+    broken(&|r| r.width.cases[0].terms[at].coefficient.numerator = 1);
+
+    fn returned(r: &mut CompactReport) -> &mut analog_pcell::Routes {
+        match r.routes.as_mut().unwrap() {
+            RouteCompaction::Compacted { routes, .. } => routes,
+            other => panic!("{other:?}"),
+        }
+    }
+    broken(&|r| returned(r).nets[2].segments[0].y1 += 1);
+    broken(&|r| returned(r).nets[0].segments[0].x0 += 1);
+    broken(&|r| returned(r).nets[0].vias.clear());
+    broken(&|r| {
+        returned(r).nets.pop();
+    });
+    broken(&|r| r.routes = None);
+    // The blocks-only verifier does not take a report with routes.
+    assert!(case.verify(&report).unwrap_err().contains("routes"));
+}
+
+#[test]
+fn routes_that_cannot_keep_their_shape_must_be_redrawn() {
+    let (mut case, mut routes) = channel();
+    // With no spacing on m2, two nets' wires may meet at a corner, which no
+    // single axis keeps apart.
+    case.problem["routing"]["layers"][1]["spacing"] = json!(0);
+    let stubs = [(0, 5, 15, 50), (1, 15, 55, 54)];
+    for (net, x0, x1, y) in stubs {
+        routes["nets"][net]["segments"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"layer": "m2", "x0": x0, "y0": y, "x1": x1, "y1": y}));
+    }
+    let report = case.compact_routes(&routes).unwrap();
+    assert_eq!(
+        report.routes,
+        Some(RouteCompaction::Redraw {
+            reason: RedrawReason::CornerContact
+        })
+    );
+    // The rest is the blocks-only result.
+    let mut blocks = report.clone();
+    blocks.routes = None;
+    assert_eq!(blocks, case.compact().unwrap());
+    case.verify_routes(&routes, &report).unwrap();
+}
+
+#[test]
+fn input_routes_with_defects_or_without_sense_give_no_placement() {
+    let (case, mut routes) = channel();
+    routes["nets"][2]["segments"][0]["y1"] = json!(60);
+    let Err(CompactError::RouteViolations(report)) = case.compact_routes(&routes) else {
+        panic!("expected route violations");
+    };
+    assert!(!report.satisfied);
+
+    routes["nets"][2]["name"] = json!("nothing");
+    assert!(matches!(
+        case.compact_routes(&routes),
+        Err(CompactError::Input(_))
+    ));
+}
+
+#[test]
+fn an_unmirrored_pair_is_reported_as_such() {
+    let (case, mut routes) = channel();
+    routes["nets"][1]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"layer": "m2", "x0": 55, "y0": 50, "x1": 65, "y1": 50}));
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let pair = &compacted(&report).1[0];
+    assert_eq!((pair.mirrored_before, pair.mirrored_after), (false, false));
+
+    let mut claimed = report.clone();
+    if let Some(RouteCompaction::Compacted { pairs, .. }) = claimed.routes.as_mut() {
+        pairs[0].mirrored_after = true;
+    }
+    assert!(case.verify_routes(&routes, &claimed).is_err());
+}
+
+#[test]
+fn varied_routed_placements_compact_and_verify() {
+    let mut r = Random(11);
+    let (mut solved, mut redrawn) = (0, 0);
+    for _ in 0..600 {
+        let (mut case, mut routes) = channel();
+        for layer in 0..2 {
+            let layer = &mut case.problem["routing"]["layers"][layer];
+            layer["width"] = json!(2 + r.below(4));
+            layer["spacing"] = json!(r.below(4));
+        }
+        case.problem["routing"]["grid"]["pitch"] = json!(16);
+        case.problem["min_spacing"] = json!(r.below(4));
+        case.problem["routing"]["via"]["size"] = json!(1 + r.below(2));
+        if r.one_in(4) {
+            let (x, y) = (r.below(90) - 20, r.below(110) - 20);
+            case.problem["keep_outs"] = json!([{"id": "k",
+                "rect": {"x0": x, "y0": y, "x1": x + 3, "y1": y + 3}}]);
+        }
+        // Move the pair out, t up, and u down, each with its wires.
+        let (out, up) = (r.below(12) - 4, r.below(20) - 10);
+        let (a_up, stub) = (r.below(16) - 8, r.below(3));
+        case.placement["blocks"][0]["x"] = json!(-out);
+        case.placement["blocks"][1]["x"] = json!(60 + out);
+        for b in [0, 1] {
+            case.placement["blocks"][b]["y"] = json!(30 + a_up);
+        }
+        case.placement["blocks"][2]["y"] = json!(70 + up);
+        for (net, x, inner) in [(0, 5 - out, 27), (1, 55 + out, 33)] {
+            let via_y = 40 + a_up;
+            let top = 72 + up;
+            routes["nets"][net]["segments"] = json!([
+                {"layer": "m2", "x0": x, "y0": via_y, "x1": x, "y1": top},
+                {"layer": "m2", "x0": x.min(inner), "y0": top, "x1": x.max(inner), "y1": top}]);
+            routes["nets"][net]["vias"] = json!([{"x": x, "y": via_y, "count": 1 + r.below(2)}]);
+        }
+        routes["nets"][2]["segments"][0]["y1"] = json!(70 + up);
+        if stub > 0 {
+            let y = 50 + r.below(10);
+            routes["nets"][0]["segments"].as_array_mut().unwrap().push(
+                json!({"layer": "m2", "x0": 5 - out, "y0": y, "x1": 9 - out + r.below(8), "y1": y}),
+            );
+        }
+        match case.compact_routes(&routes) {
+            Ok(report) => {
+                case.verify_routes(&routes, &report)
+                    .unwrap_or_else(|e| panic!("{e}\n{}\n{}", case.problem, routes));
+                match report.routes.as_ref().unwrap() {
+                    RouteCompaction::Redraw { reason } => {
+                        assert_eq!(*reason, RedrawReason::CornerContact, "{}", case.problem);
+                        redrawn += 1;
+                    }
+                    RouteCompaction::Compacted { routes: out, .. } => {
+                        solved += 1;
+                        let before = report.bbox_before;
+                        let [w, h] = size(&report);
+                        assert!(w <= before.x1 - before.x0 && h <= before.y1 - before.y0);
+                        // The result is itself a legal input of the same size
+                        // or less.
+                        let mut again = Case::fixture("channel");
+                        again.problem = case.problem.clone();
+                        again.placement = serde_json::to_value(&report.placement).unwrap();
+                        let out = serde_json::to_value(out).unwrap();
+                        let second = again.compact_routes(&out).unwrap();
+                        assert!(size(&second)[0] <= w && size(&second)[1] <= h);
+                    }
+                }
+            }
+            Err(CompactError::Violations(_) | CompactError::RouteViolations(_)) => {}
+            Err(e) => panic!("{e}: {}\n{routes}", case.problem),
+        }
+    }
+    assert!(solved > 100, "{solved} {redrawn}");
+}
+
+/// Swaps x and y throughout a case and its routes.
+fn transposed(value: &Json) -> Json {
+    match value {
+        Json::Object(map) => map
+            .iter()
+            .map(|(key, v)| {
+                let key = match key.as_str() {
+                    "x" => "y",
+                    "y" => "x",
+                    "x0" => "y0",
+                    "y0" => "x0",
+                    "x1" => "y1",
+                    "y1" => "x1",
+                    other => other,
+                };
+                (key.to_owned(), transposed(v))
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Json::Array(all) => all.iter().map(transposed).collect(),
+        Json::String(s) if s == "vertical" => json!("horizontal"),
+        Json::String(s) if s == "mirror_x" => json!("mirror_y"),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn a_horizontal_axis_gives_the_transposed_box() {
+    let (mut case, routes) = channel();
+    case.problem = transposed(&case.problem);
+    case.placement = transposed(&case.placement);
+    let routes = transposed(&routes);
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(size(&report), [26, 30]);
+    let pair = &compacted(&report).1[0];
+    assert!(pair.mirrored_before && pair.mirrored_after);
+}
+
+#[test]
+fn the_routers_own_routes_compact_and_verify() {
+    for directory in ["route", "route/resistance"] {
+        let fixtures = format!("../{directory}");
+        let problem = json_of(&fixtures, "problem.json");
+        let case = Case {
+            plan: json_of(&fixtures, problem["layout_plan"].as_str().unwrap()),
+            placement: json_of(&fixtures, "placement.json"),
+            problem,
+        };
+        let (problem, plan, placement) = case.typed();
+        let routed = route(&problem, &plan, &placement).unwrap();
+        let RouteOutcome::Routed { routes, .. } = routed.outcome else {
+            panic!("{directory} does not route");
+        };
+        let routes = serde_json::to_value(routes).unwrap();
+        let report = case.compact_routes(&routes).unwrap();
+        case.verify_routes(&routes, &report).unwrap();
+        let (_, pairs) = compacted(&report);
+        assert!(pairs.iter().all(|p| p.mirrored_before && p.mirrored_after));
+        let before = report.bbox_before;
+        let [w, h] = size(&report);
+        assert!(w * h < (before.x1 - before.x0) * (before.y1 - before.y0));
+    }
+}
+
+#[test]
+fn the_routed_report_matches_the_committed_file() {
+    let routes = directory("channel").join("routes.json");
+    let output = run_with("channel", &["--routes".as_ref(), routes.as_os_str()]);
+    assert_eq!(output.status.code(), Some(0));
+    let expected = std::fs::read_to_string(directory("channel").join("report.json")).unwrap();
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}
+
+/// Blocks `a` and `b`, 6 apart in height, each with two pins that one wire of
+/// its own net touches from below their centres. The two wires mirror.
+fn mirrored_wires() -> (Case, Json) {
+    let block = |id: &str, y: i64| {
+        json!({
+            "id": id,
+            "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10},
+            "pins": [
+                {"name": "q", "x": 2, "y": y, "layer": "m2"},
+                {"name": "r", "x": 8, "y": y, "layer": "m2"}
+            ],
+            "obstructs": []
+        })
+    };
+    let (mut case, _) = channel();
+    let mut routing = case.problem["routing"].clone();
+    routing["layers"][1]["width"] = json!(4);
+    routing["pairs"] = json!([{"a": "p", "b": "n", "axis": "v"}]);
+    let net = |name: &str, id: &str| json!({"name": name, "pins": [{"block": id, "pin": "q"}, {"block": id, "pin": "r"}]});
+    case.problem = json!({
+        "schema": "analog-pcell.problem/1",
+        "dbu_nm": 1,
+        "layout_plan": "plan.json",
+        "blocks": [block("a", 8), block("b", 2), {
+            "id": "t", "bbox": {"x0": 0, "y0": 0, "x1": 6, "y1": 4},
+            "pins": [], "obstructs": []
+        }],
+        "min_spacing": 2,
+        "symmetry_axes": [{"id": "v", "axis": "vertical", "self_symmetric": ["t"]}],
+        "nets": [net("p", "a"), net("n", "b")],
+        "routing": routing
+    });
+    case.plan = json!({"device_groups": [{"id": "a"}, {"id": "b"}, {"id": "t"}]});
+    case.placement = json!({
+        "schema": "analog-pcell.placement/1",
+        "dbu_nm": 1,
+        "blocks": [
+            {"id": "a", "x": 0, "y": 0},
+            {"id": "b", "x": 20, "y": 6},
+            {"id": "t", "x": 12, "y": 0}
+        ],
+        "axes": [{"id": "v", "twice_position": 30}]
+    });
+    let wire = |name: &str, x0: i64| {
+        json!({"name": name, "vias": [], "segments":
+            [{"layer": "m2", "x0": x0, "y0": 6, "x1": x0 + 6, "y1": 6}]})
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1",
+        "dbu_nm": 1,
+        "nets": [wire("p", 2), wire("n", 22)]
+    });
+    (case, routes)
+}
+
+#[test]
+fn a_mirror_term_cannot_tie_pins_that_happen_to_mirror() {
+    let (case, routes) = mirrored_wires();
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(report.height.extent, 10);
+
+    // A legal 16-unit result, "proved" by holding the two pins level.
+    let mut forged = report.clone();
+    forged.placement.blocks[1].y = forged.placement.blocks[0].y + 6;
+    forged.bbox_after.y1 = forged.bbox_after.y0 + 16;
+    let area = |r: analog_pcell::Rect| (r.x1 - r.x0) * (r.y1 - r.y0);
+    let (before, after) = (area(forged.bbox_before), area(forged.bbox_after));
+    forged.area_reduction_fraction.numerator = i128::from(before - after);
+    forged.area_reduction_fraction.denominator = i128::from(before);
+    let term = |kind, blocks: &[&str], minimum| Term {
+        kind,
+        constraint: None,
+        blocks: blocks.iter().map(|&b| b.to_owned()).collect(),
+        shapes: Vec::new(),
+        sense: None,
+        side: None,
+        gap: None,
+        minimum,
+        coefficient: Fraction {
+            numerator: 1,
+            denominator: 1,
+        },
+    };
+    let mut level = term(TermKind::RouteMirror, &[], 6);
+    level.constraint = Some("v".to_owned());
+    level.shapes = vec!["pins[0][0]".to_owned(), "pins[1][1]".to_owned()];
+    level.sense = Some(Sense::AtLeast);
+    forged.height.extent = 16;
+    forged.height.case_count = 1;
+    forged.height.cases.truncate(1);
+    let proof = &mut forged.height.cases[0];
+    proof.splits.clear();
+    proof.proves = Proves::Extent;
+    proof.bound.numerator = 16;
+    proof.bound.denominator = 1;
+    proof.term_count = 3;
+    proof.terms = vec![
+        term(TermKind::BlockLow, &["a"], 0),
+        level,
+        term(TermKind::BlockHigh, &["b"], 10),
+    ];
+    let error = case.verify_routes(&routes, &forged).unwrap_err();
+    assert!(error.contains("does not follow"), "{error}");
+}
+
+#[test]
+fn the_verifier_rejects_a_wire_that_lost_its_contact_or_changed_sides() {
+    // A stub touching a wire along its width, then moved away from it.
+    let (case, mut routes) = channel();
+    routes["nets"][0]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"layer": "m2", "x0": 6, "y0": 53, "x1": 12, "y1": 53}));
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    let stub = &mut out.nets[0].segments[2];
+    (stub.x0, stub.x1, stub.y0, stub.y1) = (1, 2, 6, 6);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("contact"), "{error}");
+
+    // Wires under a keep-out, moved over it while they still touch their pins.
+    let (mut case, routes) = mirrored_wires();
+    case.problem["blocks"].as_array_mut().unwrap().truncate(1);
+    case.problem["blocks"][0]["pins"][0]["y"] = json!(10);
+    case.problem["blocks"][0]["pins"][1]["y"] = json!(10);
+    case.problem["symmetry_axes"] = json!([]);
+    case.problem["routing"]["pairs"] = json!([]);
+    case.problem["nets"].as_array_mut().unwrap().pop();
+    case.problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 4, "y0": 10, "x1": 6, "y1": 11}}]);
+    case.plan = json!({"device_groups": [{"id": "a"}]});
+    case.placement["blocks"].as_array_mut().unwrap().truncate(1);
+    case.placement["axes"] = json!([]);
+    let mut routes = routes;
+    routes["nets"].as_array_mut().unwrap().pop();
+    routes["nets"][0]["segments"][0]["y0"] = json!(8);
+    routes["nets"][0]["segments"][0]["y1"] = json!(8);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    (out.nets[0].segments[0].y0, out.nets[0].segments[0].y1) = (13, 13);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("changed sides"), "{error}");
+}
+
+#[test]
+fn a_redraw_report_is_checked_against_the_input_routes() {
+    let (case, mut routes) = channel();
+    let mut report = case.solved();
+    report.routes = Some(RouteCompaction::Redraw {
+        reason: RedrawReason::CornerContact,
+    });
+    // These routes have no corner contact.
+    assert!(case.verify_routes(&routes, &report).is_err());
+
+    report.routes = Some(RouteCompaction::Redraw {
+        reason: RedrawReason::CheckFailed,
+    });
+    case.verify_routes(&routes, &report).unwrap();
+    routes["nets"][2]["name"] = json!("absent");
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn the_verifier_rejects_wrong_boxes_and_reduction() {
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    let mut shifted = report.clone();
+    shifted.bbox_before.x1 += 10;
+    shifted.bbox_after.x1 += 10;
+    assert!(case.verify_routes(&routes, &shifted).is_err());
+    let mut reduced = report.clone();
+    reduced.area_reduction_fraction.numerator += 1;
+    assert!(case.verify_routes(&routes, &reduced).is_err());
+    let mut blocks = case.solved();
+    blocks.bbox_before.y1 += 1;
+    assert!(case.verify(&blocks).is_err());
+}
+
+#[test]
+fn too_many_route_shapes_are_refused_before_the_route_check() {
+    let (case, mut routes) = channel();
+    // Far past the limit, and each one a defect the route check would report.
+    routes["nets"][0]["vias"] = json!(vec![json!({"x": 90, "y": 90}); 300]);
+    assert!(matches!(
+        case.compact_routes(&routes),
+        Err(CompactError::Input(_))
+    ));
+}
+
+#[test]
+fn the_verifier_rejects_a_flipped_block() {
+    let (case, routes) = channel();
+    let mut report = case.compact_routes(&routes).unwrap();
+    // The same box, with the routed pin moved to the opposite edge.
+    let block = report
+        .placement
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "u")
+        .unwrap();
+    assert_eq!((block.orientation, block.y), (Orientation::None, 0));
+    (block.orientation, block.y) = (Orientation::MirrorY, 4);
+    let Some(RouteCompaction::Compacted {
+        routes: out, nets, ..
+    }) = report.routes.as_mut()
+    else {
+        panic!("not compacted");
+    };
+    let (net, wire) = out
+        .nets
+        .iter_mut()
+        .enumerate()
+        .find(|(_, n)| n.name == "w")
+        .unwrap();
+    assert_eq!(wire.segments[0].y0, 4);
+    wire.segments[0].y0 = 0;
+    let length = nets[net]
+        .length_after
+        .iter_mut()
+        .find(|l| l.layer == "m1")
+        .unwrap();
+    assert_eq!(length.length, 18);
+    length.length = 22;
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("orientation"), "{error}");
+}
+
+#[test]
+fn a_mirrored_pair_keeps_each_via_with_its_image() {
+    // Wider blocks, so that the pins hold each wire long.
+    let (mut case, mut routes) = mirrored_wires();
+    for block in 0..2 {
+        case.problem["blocks"][block]["bbox"]["x1"] = json!(30);
+        case.problem["blocks"][block]["pins"][1]["x"] = json!(28);
+    }
+    case.placement["blocks"][1]["x"] = json!(40);
+    case.placement["blocks"][2]["x"] = json!(32);
+    case.placement["axes"][0]["twice_position"] = json!(70);
+    for (net, x0) in [(0, 2), (1, 42)] {
+        routes["nets"][net]["segments"][0]["x0"] = json!(x0);
+        routes["nets"][net]["segments"][0]["x1"] = json!(x0 + 26);
+    }
+    let via = |x: i64| json!({"x": x, "y": 6, "count": 1});
+    routes["nets"][0]["vias"] = json!([via(12), via(18)]);
+    routes["nets"][1]["vias"] = json!([via(58), via(52)]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    let twice = report.placement.axes[0].twice_position;
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    // Two distinct places inside the wire, and their images in the same order.
+    let wire = &out.nets[0].segments[0];
+    let inside = [wire.x0 + 1, wire.x1 - 1];
+    assert!(inside[0] < inside[1]);
+    for (i, x) in inside.into_iter().enumerate() {
+        out.nets[0].vias[i].x = x;
+        out.nets[1].vias[i].x = twice - x;
+    }
+    case.verify_routes(&routes, &report).unwrap();
+    let Some(RouteCompaction::Compacted { routes: out, .. }) = report.routes.as_mut() else {
+        panic!("not compacted");
+    };
+    out.nets[1].vias.swap(0, 1);
+    let error = case.verify_routes(&routes, &report).unwrap_err();
+    assert!(error.contains("lost its mirror"), "{error}");
+}
+
+#[test]
+fn the_verifier_rejects_fractions_whose_products_overflow() {
+    let huge = Fraction {
+        numerator: i128::MAX - 1,
+        denominator: i128::MAX,
+    };
+    let (case, routes) = channel();
+    let report = case.compact_routes(&routes).unwrap();
+    let mut reduced = report.clone();
+    reduced.area_reduction_fraction = huge;
+    assert!(case.verify_routes(&routes, &reduced).is_err());
+
+    // Halves written as 2/2 make both cross products of the bound overflow.
+    let mut bounded = report;
+    let proof = &mut bounded.width.cases[0];
+    for term in &mut proof.terms {
+        term.coefficient.numerator *= 2;
+        term.coefficient.denominator *= 2;
+    }
+    case.verify_routes(&routes, &bounded).unwrap();
+    bounded.width.cases[0].bound = huge;
+    assert!(case.verify_routes(&routes, &bounded).is_err());
+}
+
+/// A tall block c left of a and b. Only a carries a wire, entirely inside its box.
+fn routed_row() -> (Case, Json) {
+    let block =
+        |id, w, h| json!({"id": id, "bbox": {"x0": 0, "y0": 0, "x1": w, "y1": h}, "obstructs": []});
+    let mut a = block("a", 10, 10);
+    a["pins"] = json!([
+        {"name": "p", "x": 2, "y": 5, "layer": "m1"},
+        {"name": "q", "x": 8, "y": 5, "layer": "m1"}
+    ]);
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [block("c", 2, 30), a, block("b", 10, 10)],
+            "min_spacing": 2, "nets": [{"name": "w", "pins": [
+                {"block": "a", "pin": "p"}, {"block": "a", "pin": "q"}
+            ]}], "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "c"}, {"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "c", "x": 0, "y": 0}, {"id": "a", "x": 10, "y": 0},
+                       {"id": "b", "x": 40, "y": 0}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w", "segments": [{"layer": "m1", "x0": 12, "y0": 5, "x1": 18, "y1": 5}]}]
+    });
+    (case, routes)
+}
+
+fn shift_wire_x(report: &mut CompactReport, dx: i64) {
+    let Some(RouteCompaction::Compacted { routes, .. }) = &mut report.routes else {
+        panic!("expected compacted routes");
+    };
+    let wire = &mut routes.nets[0].segments[0];
+    wire.x0 += dx;
+    wire.x1 += dx;
+}
+
+#[test]
+fn routed_blocks_keep_their_input_order_even_at_the_certified_width() {
+    let (case, routes) = routed_row();
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(origins(&report), [(0, 0), (4, 0), (16, 0)]);
+    assert_eq!(size(&report), [26, 30]);
+
+    // Swap a and b, taking the wire with a. The extent and its proof still agree.
+    report.placement.blocks[1].x = 16;
+    report.placement.blocks[2].x = 4;
+    shift_wire_x(&mut report, 12);
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn routed_blocks_keep_the_required_gap_on_the_selected_axis() {
+    let (mut case, routes) = routed_row();
+    case.problem["min_spacing"] = json!(0);
+    case.problem["spacings"] = json!([{"a": "a", "b": "c", "min": 2},
+                                      {"a": "b", "b": "a", "min": 2}]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(size(&report), [26, 30]);
+
+    // Another axis can become the roomier one while the original side holds.
+    report.placement.blocks[2].y = 16;
+    case.verify_routes(&routes, &report).unwrap();
+
+    // A vertical gap makes both placements legal. The first stacks b above a;
+    // the second leaves only one of the two required units to the right of a.
+    for (x, width, saved) in [(4, 14, (18, 25)), (15, 25, (1, 2))] {
+        report.placement.blocks[2].x = x;
+        report.placement.blocks[2].y = 12;
+        report.bbox_after.x1 = width;
+        report.width.extent = width;
+        report.area_reduction_fraction = Fraction {
+            numerator: saved.0,
+            denominator: saved.1,
+        };
+        assert!(case.verify_routes(&routes, &report).is_err(), "b at x={x}");
+    }
+}
+
+#[test]
+fn a_routed_placement_keeps_the_side_of_a_keep_out_absent_from_its_proof() {
+    let (mut case, routes) = routed_row();
+    // The wire stays below k. The tall block c must stay to its right.
+    case.problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": -3, "y0": 28, "x1": -1, "y1": 30}}]);
+    let mut report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert!(report
+        .width
+        .cases
+        .iter()
+        .chain(&report.height.cases)
+        .flat_map(|c| &c.terms)
+        .all(|t| t.kind != TermKind::KeepOut));
+    for block in &mut report.placement.blocks {
+        block.x -= 40;
+    }
+    shift_wire_x(&mut report, -40);
+    report.bbox_after.x0 -= 40;
+    report.bbox_after.x1 -= 40;
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+#[test]
+fn split_endpoints_at_the_integer_limits_are_checked_without_wrapping() {
+    use analog_pcell::{CaseSplit, Variable};
+
+    let (case, routes) = mirrored_wires();
+    let mut report = case.compact_routes(&routes).unwrap();
+    let proof = &mut report.width;
+    assert_eq!(proof.case_count, 1);
+    proof.cases.push(proof.cases[0].clone());
+    proof.case_count = 2;
+    for (leaf, sense) in proof.cases.iter_mut().zip([Sense::AtMost, Sense::AtLeast]) {
+        leaf.splits.push(CaseSplit {
+            variable: Variable::Route("nets[0].segments[0].end".into()),
+            sense,
+            value: 0,
+            coefficient: Fraction {
+                numerator: 0,
+                denominator: 1,
+            },
+        });
+    }
+    // In either branch order, MAX and MIN are not adjacent.
+    report.width.cases[0].splits[0].value = i64::MAX;
+    report.width.cases[1].splits[0].value = i64::MIN;
+    assert!(case.verify_routes(&routes, &report).is_err());
+    report.width.cases.reverse();
+    assert!(case.verify_routes(&routes, &report).is_err());
+
+    // At both limits the adjacent splits cover every integer. With zero
+    // weight they leave the original proof unchanged.
+    for low in [i64::MAX - 1, i64::MIN] {
+        report.width.cases[0].splits[0].value = low + 1;
+        report.width.cases[1].splits[0].value = low;
+        case.verify_routes(&routes, &report).unwrap();
+    }
+
+    // Taking the <= MIN inequality once adds 2^63 to the right-hand side.
+    report.width.cases[1].splits[0].coefficient.numerator = 1;
+    assert!(case.verify_routes(&routes, &report).is_err());
+}
+
+/// Block a carries a wire with a via on its pin; block b, above it, obstructs
+/// the via's lower layer.
+#[test]
+fn a_via_exempt_at_a_pin_stays_on_it() {
+    let mut a = json!({"id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 12, "y1": 6},
+                       "obstructs": []});
+    a["pins"] = json!([
+        {"name": "p", "x": 4, "y": 1, "layer": "m2"},
+        {"name": "q", "x": 4, "y": 6, "layer": "m2"}
+    ]);
+    let b = json!({"id": "b", "bbox": {"x0": 0, "y0": 0, "x1": 10, "y1": 10},
+                   "pins": [{"name": "o", "x": 4, "y": 0, "layer": "m1"}],
+                   "obstructs": ["m1"]});
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [a, b], "min_spacing": 0,
+            "outline": {"x0": 0, "y0": 0, "x1": 12, "y1": 16},
+            "nets": [{"name": "w", "pins": [
+                {"block": "a", "pin": "p"}, {"block": "a", "pin": "q"}
+            ]}],
+            "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 0, "y": 6}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w",
+            "segments": [{"layer": "m2", "x0": 4, "y0": 1, "x1": 4, "y1": 6}],
+            "vias": [{"x": 4, "y": 6, "count": 1}]}]
+    });
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(report.slack[1].x, 0);
+
+    // Away from the pin the via is inside the obstruction.
+    let (problem, plan, _) = case.typed();
+    let (out, _) = compacted(&report);
+    for x in [1, 2] {
+        let mut moved = report.placement.clone();
+        moved.blocks[1].x = x;
+        assert!(check(&problem, &plan, &moved).unwrap().satisfied);
+        assert!(
+            !check_routes(&problem, &plan, &moved, out)
+                .unwrap()
+                .satisfied
+        );
+        let mut forged = report.clone();
+        forged.placement = moved;
+        assert!(case.verify_routes(&routes, &forged).is_err());
+    }
+}
+
+#[test]
+fn a_wire_carried_by_a_block_stays_in_the_coordinate_range() {
+    let m = analog_pcell::MAX_COORDINATE;
+    let a = json!({"id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 12, "y1": 6},
+                   "obstructs": []});
+    let b = json!({"id": "b", "bbox": {"x0": 0, "y0": 0, "x1": 6, "y1": 10},
+                   "pins": [{"name": "p", "x": 1, "y": 3, "layer": "m2"},
+                            {"name": "q", "x": 5, "y": 3, "layer": "m2"}],
+                   "obstructs": []});
+    let mut routing = json_of("channel", "problem.json")["routing"].clone();
+    routing["pairs"] = json!([]);
+    let case = Case {
+        problem: json!({
+            "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+            "blocks": [a, b], "min_spacing": 0,
+            "nets": [{"name": "w", "pins": [
+                {"block": "b", "pin": "p"}, {"block": "b", "pin": "q"}
+            ]}],
+            "routing": routing
+        }),
+        plan: json!({"device_groups": [{"id": "a"}, {"id": "b"}]}),
+        placement: json!({
+            "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+            "blocks": [{"id": "a", "x": m - 5, "y": 0}, {"id": "b", "x": m - 5, "y": 6}]
+        }),
+    };
+    let routes = json!({
+        "schema": "analog-pcell.routes/1", "dbu_nm": 1,
+        "nets": [{"name": "w", "segments":
+            [{"layer": "m2", "x0": m - 4, "y0": 9, "x1": m, "y1": 9}]}]
+    });
+    let report = case.compact_routes(&routes).unwrap();
+    case.verify_routes(&routes, &report).unwrap();
+    assert_eq!(size(&report)[0], 12);
+    assert_eq!(report.slack[1].x, 0);
 }
