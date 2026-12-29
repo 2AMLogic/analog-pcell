@@ -476,6 +476,66 @@ fn a_net_on_one_side_of_a_ring_names_none() {
 }
 
 #[test]
+fn a_pin_on_an_inner_face_counts_as_in_the_cavity() {
+    let guard = ["guard".to_owned()];
+    // The inner faces are at x = 110 and 290 and y = 10 and 190; a dot
+    // reaches 1 past its pin, so each block is shifted to touch its face.
+    for (pin, (dx, dy), outer) in [
+        ((110, 100), (1, 0), (40, 100)),
+        ((290, 100), (-1, 0), (360, 100)),
+        ((200, 10), (0, 1), (200, -60)),
+        ((200, 190), (0, -1), (200, 260)),
+    ] {
+        let mut case = case(
+            &[],
+            &[("in", pin.0 + dx, pin.1 + dy)],
+            &[("out", outer.0, outer.1)],
+            &[("n", ["out", "in"])],
+        );
+        case.problem["blocks"][1]["pins"][0]["x"] = json!(-dx);
+        case.problem["blocks"][1]["pins"][0]["y"] = json!(-dy);
+        case.problem["routing"]["grid"]["pin_tracks"] = json!(true);
+        let (problem, plan, placement) = case.inputs();
+        assert!(check(&problem, &plan, &placement).unwrap().satisfied);
+        assert_eq!(
+            unrouted(&case.route()),
+            ("n", guard.as_slice(), 1),
+            "{pin:?}"
+        );
+    }
+}
+
+#[test]
+fn pins_on_an_inner_face_and_inside_the_cavity_cross_no_ring() {
+    let mut case = case(
+        &[opening("left", 85, 115)],
+        &[("a", 111, 100), ("b", 200, 100)],
+        &[],
+        &[("n", ["a", "b"])],
+    );
+    case.problem["blocks"][1]["pins"][0]["x"] = json!(-1);
+    case.problem["routing"]["grid"]["pin_tracks"] = json!(true);
+    case.problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 155, "y0": 20, "x1": 165, "y1": 180}}]);
+    // The keep-out leaves no way round inside the cavity.
+    let (problem, plan, placement) = case.inputs();
+    assert!(check(&problem, &plan, &placement).unwrap().satisfied);
+    let (net, rings, ring_count) = match case.route().outcome {
+        RouteOutcome::Failed {
+            cause:
+                RouteCause::NoRoute {
+                    net,
+                    rings,
+                    ring_count,
+                    ..
+                },
+        } => (net, rings, ring_count),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((net.as_str(), rings.len(), ring_count), ("n", 0, 0));
+}
+
+#[test]
 fn compaction_its_verifier_and_emit_still_refuse_a_ring_with_routes() {
     let case = case(
         &[opening("left", 85, 115)],

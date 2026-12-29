@@ -1787,7 +1787,8 @@ impl<'a> Board<'a> {
         Ok((route, used))
     }
 
-    /// The rings with some, but not all, of the net's pins in their cavity.
+    /// The rings with some, but not all, of the net's pins in their cavity,
+    /// its edges included: a member may touch them at zero clearance.
     fn crossed(&self, net: usize) -> Vec<String> {
         let pins = &self.pins.nets[net];
         self.cavities
@@ -1798,7 +1799,7 @@ impl<'a> Board<'a> {
                     .filter(|&&v| {
                         let (_, i, j) = self.grid.unflat(v);
                         let (x, y) = (self.grid.cx(i), self.grid.cy(j));
-                        c.rect.x0 < x && x < c.rect.x1 && c.rect.y0 < y && y < c.rect.y1
+                        c.rect.x0 <= x && x <= c.rect.x1 && c.rect.y0 <= y && y <= c.rect.y1
                     })
                     .count();
                 0 < inside && inside < pins.len()
