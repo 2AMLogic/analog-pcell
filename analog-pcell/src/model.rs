@@ -274,6 +274,12 @@ json_object! {
         #[serialize(skip_serializing_if = "Option::is_none")]
         #[serde(default, deserialize_with = "present")]
         pub max_current_per_width: Option<i64>,
+        /// Side of the square landing pad a layer change draws on the
+        /// layer, at least the via's `size`; it may exceed the wire width.
+        /// Absent, the via's square.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub via_pad: Option<i64>,
     }
 }
 

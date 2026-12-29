@@ -1,0 +1,15 @@
+* Differential input pair over one tail net, reference for LVS.
+* M1 and M2 are the NMOS input pair; M5 and M6 are the tail current source,
+* split into two units that mirror each other about the axis. VINN, at the
+* gate of M2, is the inverting input; VINP, at the gate of M1, is the other
+* one. The drains of M1 and M2 are the outputs, and TAIL joins the four
+* terminals the pair shares with the two tail units.
+*
+* The four NMOS bodies share the deck's substrate net VSUBS. The layout
+* draws no substrate tap.
+.subckt tail VINP VINN VBIAS VSS OUTP OUTN TAIL VSUBS
+M1 OUTP VINP TAIL VSUBS nfet L=0.15U W=0.49U
+M2 OUTN VINN TAIL VSUBS nfet L=0.15U W=0.49U
+M5 TAIL VBIAS VSS VSUBS nfet L=0.15U W=0.49U
+M6 TAIL VBIAS VSS VSUBS nfet L=0.15U W=0.49U
+.ends

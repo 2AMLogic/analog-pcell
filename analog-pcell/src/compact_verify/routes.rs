@@ -40,6 +40,9 @@ struct Shape {
     drawn: bool,
     /// The centre of a via.
     via: Option<[i64; 2]>,
+    /// By how much each edge lies inside `low` and `high` on each layer, in
+    /// doubled units: a via's box is its larger landing pad.
+    inset: [i64; 2],
     low: [Edge; 2],
     high: [Edge; 2],
 }
@@ -336,6 +339,7 @@ impl<'a> Geometry<'a> {
                 layers,
                 drawn: false,
                 via: None,
+                inset: [0; 2],
                 low: [0, 1].map(|k| geometry.centre(i, k).shifted(-half)),
                 high: [0, 1].map(|k| geometry.centre(i, k).shifted(half)),
             };
@@ -343,8 +347,14 @@ impl<'a> Geometry<'a> {
         }
         for (name, start, end, width, via) in drawn {
             let p = &geometry.points[start];
+            let mut inset = [0; 2];
             let half = match via {
-                Some(count) => [count as i64 * width, width],
+                Some(count) => {
+                    let pads = [0, 1].map(|l| routing.layers[l].via_pad.unwrap_or(width));
+                    let outer = pads[0].max(pads[1]);
+                    inset = pads.map(|pad| outer - pad);
+                    [(count as i64 - 1) * width + outer, outer]
+                }
                 None => {
                     let flat = p.input[1] == geometry.points[end].input[1];
                     if flat {
@@ -360,6 +370,7 @@ impl<'a> Geometry<'a> {
                 layers: p.layers,
                 drawn: true,
                 via: via.map(|_| p.input),
+                inset,
                 low: [0, 1].map(|k| geometry.centre(start, k).shifted(-half[k])),
                 high: [0, 1].map(|k| geometry.centre(end, k).shifted(half[k])),
             };
@@ -377,6 +388,7 @@ impl<'a> Geometry<'a> {
                 layers: [true, true],
                 drawn: false,
                 via: None,
+                inset: [0; 2],
                 low,
                 high,
             };
@@ -444,22 +456,27 @@ impl<'a> Geometry<'a> {
         }
         let spacing = |l: usize| self.routing.layers[l].spacing;
         if let Some(net) = b.net {
-            let gap = (0..2)
+            // Touching is a short, even with a spacing of 0.
+            let (need, gap) = (0..2)
                 .filter(|&l| a.layers[l] && b.layers[l])
-                .map(spacing)
+                .map(|l| {
+                    let need = (2 * spacing(l)).max(1) - a.inset[l] - b.inset[l];
+                    (need, spacing(l))
+                })
                 .max()?;
-            return (a.net != Some(net)).then_some((gap, (2 * gap).max(1)));
+            return (a.net != Some(net)).then_some((gap, need));
         }
         let Some(block) = b.block else {
             return Some((0, 0));
         };
-        let gap = self.obstruction(a, block, true)?;
-        Some((gap, 2 * gap))
+        let (need, gap) = self.obstruction(a, block, true)?;
+        Some((gap, need))
     }
 
-    /// The spacing drawn shape `a` owes `block`; `exempting` leaves out the
-    /// layers on which `a` is a via at the block's own pin.
-    fn obstruction(&self, a: &Shape, block: usize, exempting: bool) -> Option<i64> {
+    /// The least doubled distance drawn shape `a` owes `block`, with the
+    /// spacing it comes from; `exempting` leaves out the layers on which `a`
+    /// is a via at the block's own pin.
+    fn obstruction(&self, a: &Shape, block: usize, exempting: bool) -> Option<(i64, i64)> {
         let obstructs = self.problem.blocks[block].obstructs.as_ref()?;
         (0..2)
             .filter(|&l| a.layers[l] && obstructs.contains(&self.routing.layers[l].id))
@@ -468,14 +485,18 @@ impl<'a> Geometry<'a> {
                     && a.via
                         .is_some_and(|[x, y]| self.block_pins[block].contains(&(x, y, l))))
             })
-            .map(|l| self.routing.layers[l].spacing)
+            .map(|l| {
+                let spacing = self.routing.layers[l].spacing;
+                (2 * spacing - a.inset[l], spacing)
+            })
             .max()
     }
 
     /// Whether shape `a` is clear of `block` only as a via on its pin, which
     /// it must then stay on.
     fn exempt(&self, a: &Shape, block: usize) -> bool {
-        a.drawn && self.obstruction(a, block, false) > self.obstruction(a, block, true)
+        let need = |exempting| self.obstruction(a, block, exempting).map(|n| n.0);
+        a.drawn && need(false) > need(true)
     }
 
     /// Where point `p` is from the low edge of `block` on axis `k`, in the input.
@@ -588,18 +609,19 @@ impl<'a> Geometry<'a> {
             .any(|(a, b, need)| Self::side(&self.shapes[a], &self.shapes[b], need).is_none())
     }
 
-    /// By how much two shapes of one net overlap in the input, if they are in
-    /// contact: on a shared layer, along more than a point.
+    /// The least overlap of their boxes that keeps two shapes of one net in
+    /// contact, if they are in contact in the input: on a shared layer, along
+    /// more than a point.
     fn contact(a: &Shape, b: &Shape) -> Option<[i64; 2]> {
-        let over = [0, 1]
-            .map(|k| a.high[k].input.min(b.high[k].input) - a.low[k].input.max(b.low[k].input));
-        (a.net.is_some()
-            && a.net == b.net
-            && (0..2).any(|l| a.layers[l] && b.layers[l])
-            && over[0] >= 0
-            && over[1] >= 0
-            && over != [0, 0])
-        .then_some(over)
+        let inset = (0..2)
+            .filter(|&l| a.layers[l] && b.layers[l])
+            .map(|l| a.inset[l] + b.inset[l])
+            .min()?;
+        let over = [0, 1].map(|k| {
+            a.high[k].input.min(b.high[k].input) - a.low[k].input.max(b.low[k].input) - inset
+        });
+        (a.net.is_some() && a.net == b.net && over[0] >= 0 && over[1] >= 0 && over != [0, 0])
+            .then(|| over.map(|o| o.min(1) + inset))
     }
 
     /// Requires `out`, the same wires and vias elsewhere, to keep what these
@@ -629,12 +651,12 @@ impl<'a> Geometry<'a> {
         }
         for (i, (m, a)) in self.shapes.iter().enumerate() {
             for (n, b) in self.shapes.iter().skip(i + 1) {
-                let Some(over) = Self::contact(a, b) else {
+                let Some(least) = Self::contact(a, b) else {
                     continue;
                 };
                 let (c, d) = (&out.shapes[m], &out.shapes[n]);
                 let held = (0..2).all(|k| {
-                    let least = over[k].min(1);
+                    let least = least[k];
                     c.high[k].input - d.low[k].input >= least
                         && d.high[k].input - c.low[k].input >= least
                 });
@@ -712,8 +734,8 @@ impl<'a> Geometry<'a> {
             }
             (K::RouteContact, [a, b]) => {
                 let (a, b) = (shape(a)?, shape(b)?);
-                let over = Self::contact(a, b).ok_or_else(what)?;
-                difference(&b.low[k], &a.high[k], over[k].min(1))
+                let least = Self::contact(a, b).ok_or_else(what)?;
+                difference(&b.low[k], &a.high[k], least[k])
             }
             (K::RouteOrder, [p, q]) => {
                 let (p, q) = (point(p)?, point(q)?);

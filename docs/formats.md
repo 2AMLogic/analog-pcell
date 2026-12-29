@@ -91,6 +91,7 @@ and every input `emit` refuses are in
 | `nets[]` | no | `{name, pins, current}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No placement check uses them; the placer reports their wirelength. `current` is optional, at least 0: the whole current the net carries, in an integer unit the caller chooses. It sizes the net's wires when the problem routes (Width and vias, below). |
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
 | `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance, max_current_per_width}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square; `max_current_per_width` is optional, at least 1, the most current one database unit of width carries, in the nets' unit. Every layer needs it when any net has a `current`. A wire may run in either direction on either layer. |
+| `routing.layers[].via_pad` | no | Side of the square landing pad a layer change draws on that layer: at least `routing.via.size`, and it may exceed the wire width. Absent, the via's square ([Routing](#routing), Landing pads). |
 | `routing.via` | yes | `{size, resistance, max_current}`: the side of the via's square, at most each wire width; its resistance in milliohms; and `max_current`, optional and at least 1, the most current one via carries. Needed when any net has a `current`. |
 | `routing.grid` | yes | `{pitch, x, y, pin_tracks}` places nodes at `(x + i * pitch, y + j * pitch)` for any integers `i` and `j`; `pin_tracks`, `false` when absent, adds tracks at the pins (Routing, Pin tracks). Each layer requires `pitch >= width + max(spacing, 1)` so wires on adjacent tracks stay apart even at zero spacing, and so does every routed net for its own width on each layer (Width and vias). |
 | `routing.pairs[]` | no | `{a, b, axis}`: net `b` must mirror net `a` about the symmetry axis. A net is in at most one pair, and at most 128 pairs are declared. |
@@ -489,7 +490,9 @@ minimal only for it:
   another net's wires, vias and pins on its layer (by the spacing, and by at
   least half a unit when the spacing is 0, as touching is a short), a block
   that obstructs its layer (by the spacing; a via at the block's own pin is
-  exempt) and a keep-out. The side is chosen as for two blocks.
+  exempt) and a keep-out. The side is chosen as for two blocks. A via is its
+  landing pad on each layer, so what a `route_clearance` asks of two centres
+  is what the layer that asks the most needs.
 - A via that only that exemption lets be so near a block stays on the pin: it
   keeps its position relative to the block, on both axes.
 - Wires and vias stay inside the outline.
@@ -498,7 +501,8 @@ minimal only for it:
 
 **Extent.** With routes compacted, `bbox_before`, `bbox_after`,
 `area_reduction_fraction` and both certificates cover the blocks **and** every
-wire and via square, rounded out to whole units. Pins are not counted.
+wire and via square, or its larger landing pad, rounded out to whole units.
+Pins are not counted.
 `slack` also respects the routes. `wirelength_*` stays the half-perimeter
 wirelength of the blocks' pins.
 
@@ -573,7 +577,35 @@ Tracks may then be 1 dbu apart, so two rules replace adjacency:
   can miss a clean route that exists. The route checker has no same-net rule
   and does not check this.
 
-Without `pin_tracks` the report is what it was before the field existed.
+Without `pin_tracks`, and with no `via_pad`, the report is what it was
+before either field existed.
+
+**Landing pads.** `routing.layers[].via_pad` is the side of the square of
+metal a layer change draws on that layer, centred on it. For a row of
+`count` vias the pad is the union of one such square about each via:
+`(count - 1) * via.size + via_pad` along x and `via_pad` along y. It is drawn
+metal, and it is judged as such by the router, the
+[route check](#route-check-analog-pcellroute_check1) and
+[compaction](#compacting-routes): against other nets' wires, vias and pins,
+keep-outs, obstructing blocks and the outline. It changes no resistance,
+width or via count. Without the field the pad is the via's square.
+
+- **At a pin** a pad is the same pad as in the middle of a wire. The one
+  difference is the one the via's square already had: a pad at a block's own
+  pin on a layer is not held away from that block on that layer. It is held
+  away from everything else, other blocks and other nets' pins included.
+- **On the uniform grid** the pitch need not hold a pad: its requirement is
+  still on wire widths only. As soon as any layer states `via_pad` the router
+  judges every move there as on pin tracks, by drawn rectangles, with both
+  rules above, between nets and within a net. A pad that does not fit between
+  two tracks therefore keeps other wires off the neighbouring one, or keeps
+  the layer change from being made at that node.
+- **Within a net** the pads take part in the rule above: none may leave a
+  narrower hole than the spacing to the net's own pins, wires or other pads,
+  and pads of two different layer changes may not partly overlap.
+
+The router does not set room aside for the pad a net not yet routed will need
+at its pins, so the order of the nets matters more with pads than without.
 
 **Obstacles.** A wire or via square may not meet a keep-out on any layer.
 A block that lists a layer in `obstructs` keeps wires on that layer
@@ -787,7 +819,8 @@ A `cause` is `{kind, ...}` with one of these kinds:
 it was drawn for; the router runs it on its own output and reports the
 verdict as `check` above. It shares no code with the router. Every pin,
 wire and via square is a rectangle, a wire at its stated width and a via
-row as `count` squares; the rules apply to every net in the routes document,
+row as its landing pad on each layer (Routing, Landing pads), which without
+`via_pad` is the `count` squares; the rules apply to every net in the routes document,
 those of no pair included, and each net is sized by its own `current` or
 its pair's larger one. On one layer, two rectangles overlap, touch
 along an edge of positive length, or are apart. A shared corner counts as

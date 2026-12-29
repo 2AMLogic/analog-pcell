@@ -117,6 +117,10 @@ impl End {
     }
 }
 
+/// By how much each edge of a shape lies inside its box on each layer, in
+/// doubled units: 0 except for a via on the layer of its smaller pad.
+type Inset = [i64; 2];
+
 /// A named thing with a low and a high edge on each axis.
 struct Shape {
     name: String,
@@ -131,6 +135,7 @@ struct Drawn {
     net: usize,
     layers: [bool; 2],
     wire: bool,
+    inset: Inset,
 }
 
 struct Node {
@@ -566,6 +571,7 @@ impl Wires {
                 net,
                 layers,
                 wire: false,
+                inset: [0; 2],
             });
         }
         // The node of each via shape, for the exemption at a pin.
@@ -589,12 +595,15 @@ impl Wires {
                     net,
                     layers,
                     wire: true,
+                    inset: [0; 2],
                 });
             }
             for (j, v) in route.vias.iter().enumerate() {
                 let node = self.vias[i][j];
                 let size = routing.via.size;
-                let half = [v.count as i64 * size, size];
+                let pads = [0, 1].map(|l| routing.layers[l].via_pad.unwrap_or(size));
+                let pad = pads[0].max(pads[1]);
+                let half = [(v.count as i64 - 1) * size + pad, pad];
                 let shape = self.about(format!("nets[{i}].vias[{j}]"), node, half);
                 via_at.insert(shape, node);
                 all.push(Drawn {
@@ -602,6 +611,7 @@ impl Wires {
                     net: self.nodes[node].net,
                     layers: [true, true],
                     wire: true,
+                    inset: pads.map(|p| pad - p),
                 });
             }
         }
@@ -637,25 +647,31 @@ impl Wires {
 
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
-                let shared = (0..2).filter(|&l| a.layers[l] && b.layers[l]);
-                let Some(gap) = shared.map(spacing).max() else {
+                let shared = || (0..2).filter(|&l| a.layers[l] && b.layers[l]);
+                let inset = |l: usize| a.inset[l] + b.inset[l];
+                // Touching is a short, even with a spacing of 0.
+                let clearance = shared()
+                    .map(|l| ((2 * spacing(l)).max(1) - inset(l), spacing(l)))
+                    .max();
+                let Some((need, gap)) = clearance else {
                     continue;
                 };
                 if a.net != b.net {
                     if a.wire || b.wire {
-                        // Touching is a short, even with a spacing of 0.
-                        self.apart(boxes, a.shape, b.shape, (2 * gap).max(1), gap)?;
+                        self.apart(boxes, a.shape, b.shape, need, gap)?;
                     }
                     continue;
                 }
-                let over = [0, 1].map(|k| self.overlap(boxes, a.shape, b.shape, k));
+                // The layer on which the two overlap the most.
+                let inset = shared().map(inset).min().expect("they share a layer");
+                let over = [0, 1].map(|k| self.overlap(boxes, a.shape, b.shape, k) - inset);
                 if over[0] >= 0 && over[1] >= 0 && over != [0, 0] {
                     for shapes in [[a.shape, b.shape], [b.shape, a.shape]] {
                         self.wants.push(Want {
                             kind: TermKind::RouteContact,
                             shapes,
                             axis: None,
-                            need: [over[0].min(1), over[1].min(1)],
+                            need: [over[0].min(1) + inset, over[1].min(1) + inset],
                             gap: None,
                         });
                     }
@@ -682,16 +698,17 @@ impl Wires {
                 };
                 let shared =
                     || (0..2).filter(|&l| d.layers[l] && obstructs.contains(&routing.layers[l].id));
-                let gap = shared().filter(|&l| !at_pin(l)).map(spacing).max();
+                let need = |l: usize| (2 * spacing(l) - d.inset[l], spacing(l));
+                let kept = shared().filter(|&l| !at_pin(l)).map(need).max();
                 // Where the exemption is what lets the via be this close, the
                 // via must stay on the pin.
-                if shared().map(spacing).max() > gap {
+                if shared().map(need).max().map(|n| n.0) > kept.map(|n| n.0) {
                     let node = via.expect("only a via is exempt");
                     let offset = [0, 1].map(|k| self.nodes[node].input[k] - boxes[b].low[k]);
                     self.exempt.push((node, b, offset));
                 }
-                if let Some(gap) = gap {
-                    self.apart(boxes, d.shape, obstacles[b], 2 * gap, gap)?;
+                if let Some((need, gap)) = kept {
+                    self.apart(boxes, d.shape, obstacles[b], need, gap)?;
                 }
             }
             for &k in &keep_outs {

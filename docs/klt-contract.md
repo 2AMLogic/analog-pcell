@@ -304,9 +304,11 @@ What is handed on is the planner's centreline, not its geometry:
 
 - **klt's stubs and ladders.** `klt` draws its own approach stub at each pin
   and its own via ladder at each layer change, the latter a cut with landing
-  pads of `klt`'s sizing; the problem's `routing.via.size` is not carried.
-  Where the planner's checker judged a via square, `klt` may draw a larger
-  pad, so `klt drc` on the composed stream stays the gate, as for any metal.
+  pads of `klt`'s sizing; neither the problem's `routing.via.size` nor its
+  `routing.layers[].via_pad` is carried. Without `via_pad` the planner judges
+  the via square, and `klt` may draw a larger pad. Stating the pad `klt`
+  draws ([Landing pads](#landing-pads)) lets the planner leave room for it.
+  `klt drc` on the composed stream stays the gate, as for any metal.
 - **Widths are floored by the deck.** `klt` refuses a path width below the
   minimum of the plane it is drawn on, and of every plane it changes to, as
   an application error ([gen-compose.md, Request][compose-request]). `emit`
@@ -318,6 +320,23 @@ What is handed on is the planner's centreline, not its geometry:
   `nets[].legs[].routed`, not `nets[].status` ([gen-compose.md, Hand-routing
   individual legs][compose-legs]). `scripts/klt-emit.py` refuses any leg not
   `routed`.
+
+### Landing pads
+
+`routing.layers[].via_pad` ([`formats.md`](formats.md#routing)) is how the
+planner is told the size. The number is `klt`'s, not the planner's, and it
+was obtained by measurement: composing the
+[routed tail case](#the-routed-tail-case) with `klayout-tools` 0.10.10 on
+`sky130A` and reading the composed stream with `klt inspect tail_placed.gds
+--format json`. Every layer change has a 0.42 by 0.42 µm square on `li1`
+(67/20) and on `met1` (68/20) about a 0.17 µm `mcon` cut (67/44), at the pins
+and nowhere else in that case. So the case states `via_pad: 420` on both
+layers, with `dbu_nm: 1`.
+
+The size is not a constant of the process. It depends on the request (the
+ringed-blocks note below records 0.29 µm and 0.32 µm pads with
+`routing.minimal_ladder`), and it may change with the `klt` version, so it
+has to be measured again for another request, plane pair or build.
 
 ## What is read back
 
@@ -1141,3 +1160,45 @@ length comparison tells a leg not drawn and a pair of unequal length apart.
 [lvs-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#exit-codes
 [contract-provenance]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#shared-provenance-block
 [contract-streams]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions
+
+## The routed tail case
+
+A net of four pins with corners next to its layer changes, routed with the
+pads `klt` draws, under [`fixtures/routed-tail/`](../fixtures/routed-tail/).
+It runs as the case above does, with `--case fixtures/routed-tail`.
+
+The blocks are those of the routed input pair case. The circuit differs in
+one thing: the two tail nets are one, `TAIL`, joining `m1.U0_D`, `t1.U0_S`,
+`t2.U0_S` and `m2.U0_D` ([`tail.spice`](../fixtures/routed-tail/tail.spice)).
+The problem has no `routing.pairs`; `route_unpaired` routes `VSS`, `VBIAS`
+and `TAIL`, in that order. Both layers state `via_pad: 420`
+([Landing pads](#landing-pads)). The grid has `pin_tracks`, with the lattice's
+origin at `y = 240`: `TAIL` has to pass over `VSS`, and only a track between
+-1.17 µm and -1.035 µm clears the pads of both `VSS` below and `VBIAS` above.
+
+`TAIL` leaves the straight line between `t1.U0_S` and `t2.U0_S` at those two
+layer changes, climbs to y = -1.1 µm, and crosses over `VSS` there, 12.74 µm
+in all.
+
+| Stage | Result |
+| --- | --- |
+| `klt gen-compose` | Exit 0. 3 of 3 nets routed and every leg `routed`: `VSS` 1.34 µm, `VBIAS` 2.01 µm, `TAIL` 12.74 µm over its three legs. `unrouted_nets: []`, `warnings: []`. |
+| `klt drc` | Exit 0, `status: clean`, 0 violations. 38 rules checked, 116 inapplicable. |
+| `klt lvs` | Exit 0, `status: match`. 4 devices, 8 nets and 8 pins matched. The same 4 warnings as the routed input pair case. |
+
+The same case with `via_pad` removed is not drawn: the planner routes `TAIL`
+closer to `VSS` and reports it clean, and `klt gen-compose` leaves two legs of
+`TAIL` unrouted, each because it "comes within 0.14um of already-routed net
+'VSS'".
+
+The net order was chosen by hand: with `TAIL` first, `VSS` has no route. The
+OTA's routes also depend on that order, which this case does not address. The
+limits on rule coverage, bodies and pins are those of the routed input pair
+case.
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/routed-tail
+scripts/klt-emit.py update --case fixtures/routed-tail
+scripts/klt-emit.py selftest --case fixtures/routed-tail
+```

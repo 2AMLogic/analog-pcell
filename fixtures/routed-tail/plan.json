@@ -1,0 +1,11 @@
+{
+  "schema": "klt.layout_plan.request/1",
+  "netlist": { "path": "tail.spice", "top": "tail", "form": "plain-element" },
+  "pdk": { "variant": "sky130A" },
+  "device_groups": [
+    { "id": "t1", "devices": ["M5"], "generator": "mos_array" },
+    { "id": "m1", "devices": ["M1"], "generator": "mos_array" },
+    { "id": "m2", "devices": ["M2"], "generator": "mos_array" },
+    { "id": "t2", "devices": ["M6"], "generator": "mos_array" }
+  ]
+}
