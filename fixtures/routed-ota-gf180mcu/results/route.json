@@ -1,0 +1,343 @@
+{
+  "schema": "analog-pcell.route/1",
+  "max_not_routed": 256,
+  "order_search": {
+    "max_attempts": 120,
+    "attempts": 4,
+    "end": "routed",
+    "order": [
+      "TAIL",
+      "VOUT",
+      "N1",
+      "VDD"
+    ]
+  },
+  "outcome": {
+    "status": "routed",
+    "routes": {
+      "schema": "analog-pcell.routes/1",
+      "dbu_nm": 1,
+      "nets": [
+        {
+          "name": "TAIL",
+          "segments": [
+            {
+              "layer": "Metal2",
+              "x0": 3570,
+              "y0": -270,
+              "x1": 3570,
+              "y1": 7430
+            },
+            {
+              "layer": "Metal2",
+              "x0": 410,
+              "y0": 2870,
+              "x1": 3570,
+              "y1": 2870
+            }
+          ],
+          "vias": [
+            {
+              "x": 3570,
+              "y": -270
+            },
+            {
+              "x": 3570,
+              "y": 7430
+            },
+            {
+              "x": 410,
+              "y": 2870
+            }
+          ]
+        },
+        {
+          "name": "VOUT",
+          "segments": [
+            {
+              "layer": "Metal2",
+              "x0": 4750,
+              "y0": 7430,
+              "x1": 4870,
+              "y1": 7430
+            },
+            {
+              "layer": "Metal2",
+              "x0": 4870,
+              "y0": 7430,
+              "x1": 4870,
+              "y1": 11590
+            }
+          ],
+          "vias": [
+            {
+              "x": 4750,
+              "y": 7430
+            },
+            {
+              "x": 4870,
+              "y": 11590
+            }
+          ]
+        },
+        {
+          "name": "N1",
+          "segments": [
+            {
+              "layer": "Metal2",
+              "x0": 4750,
+              "y0": -1440,
+              "x1": 4750,
+              "y1": -270
+            },
+            {
+              "layer": "Metal2",
+              "x0": -310,
+              "y0": -1440,
+              "x1": 4750,
+              "y1": -1440
+            },
+            {
+              "layer": "Metal2",
+              "x0": -310,
+              "y0": -1440,
+              "x1": -310,
+              "y1": 3600
+            },
+            {
+              "layer": "Metal2",
+              "x0": -310,
+              "y0": 3600,
+              "x1": 610,
+              "y1": 3600
+            },
+            {
+              "layer": "Metal2",
+              "x0": 610,
+              "y0": 3600,
+              "x1": 610,
+              "y1": 11590
+            },
+            {
+              "layer": "Metal2",
+              "x0": 410,
+              "y0": 11590,
+              "x1": 610,
+              "y1": 11590
+            },
+            {
+              "layer": "Metal2",
+              "x0": 410,
+              "y0": 11590,
+              "x1": 410,
+              "y1": 12240
+            },
+            {
+              "layer": "Metal2",
+              "x0": 20,
+              "y0": 12240,
+              "x1": 410,
+              "y1": 12240
+            },
+            {
+              "layer": "Metal2",
+              "x0": 20,
+              "y0": 12240,
+              "x1": 20,
+              "y1": 13050
+            },
+            {
+              "layer": "Metal2",
+              "x0": 20,
+              "y0": 13050,
+              "x1": 5460,
+              "y1": 13050
+            }
+          ],
+          "vias": [
+            {
+              "x": 4750,
+              "y": -270
+            },
+            {
+              "x": 610,
+              "y": 11590
+            },
+            {
+              "x": 20,
+              "y": 13050
+            },
+            {
+              "x": 5460,
+              "y": 13050
+            }
+          ]
+        },
+        {
+          "name": "VDD",
+          "segments": [
+            {
+              "layer": "Metal2",
+              "x0": -1750,
+              "y0": 11590,
+              "x1": -570,
+              "y1": 11590
+            },
+            {
+              "layer": "Metal2",
+              "x0": -1750,
+              "y0": 11590,
+              "x1": -1750,
+              "y1": 12960
+            },
+            {
+              "layer": "Metal2",
+              "x0": -1750,
+              "y0": 12960,
+              "x1": -1030,
+              "y1": 12960
+            },
+            {
+              "layer": "Metal2",
+              "x0": -1030,
+              "y0": 12960,
+              "x1": -1030,
+              "y1": 13680
+            },
+            {
+              "layer": "Metal2",
+              "x0": -1030,
+              "y0": 13680,
+              "x1": -570,
+              "y1": 13680
+            },
+            {
+              "layer": "Metal2",
+              "x0": -570,
+              "y0": 13680,
+              "x1": -570,
+              "y1": 14400
+            },
+            {
+              "layer": "Metal2",
+              "x0": -570,
+              "y0": 14400,
+              "x1": 6050,
+              "y1": 14400
+            },
+            {
+              "layer": "Metal2",
+              "x0": 6050,
+              "y0": 13680,
+              "x1": 6050,
+              "y1": 14400
+            },
+            {
+              "layer": "Metal2",
+              "x0": 6050,
+              "y0": 13680,
+              "x1": 6170,
+              "y1": 13680
+            },
+            {
+              "layer": "Metal2",
+              "x0": 6170,
+              "y0": 11590,
+              "x1": 6170,
+              "y1": 13680
+            },
+            {
+              "layer": "Metal2",
+              "x0": 6050,
+              "y0": 11590,
+              "x1": 6170,
+              "y1": 11590
+            }
+          ],
+          "vias": [
+            {
+              "x": -570,
+              "y": 11590
+            },
+            {
+              "x": 6050,
+              "y": 11590
+            }
+          ]
+        }
+      ]
+    },
+    "nets": [
+      {
+        "name": "TAIL",
+        "length": [
+          {
+            "layer": "Metal1",
+            "length": 0
+          },
+          {
+            "layer": "Metal2",
+            "length": 10860
+          }
+        ],
+        "vias": 3,
+        "resistance_uohm": 16990714
+      },
+      {
+        "name": "VOUT",
+        "length": [
+          {
+            "layer": "Metal1",
+            "length": 0
+          },
+          {
+            "layer": "Metal2",
+            "length": 4280
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 10375714
+      },
+      {
+        "name": "N1",
+        "length": [
+          {
+            "layer": "Metal1",
+            "length": 0
+          },
+          {
+            "layer": "Metal2",
+            "length": 27670
+          }
+        ],
+        "vias": 4,
+        "resistance_uohm": 26893929
+      },
+      {
+        "name": "VDD",
+        "length": [
+          {
+            "layer": "Metal1",
+            "length": 0
+          },
+          {
+            "layer": "Metal2",
+            "length": 14840
+          }
+        ],
+        "vias": 2,
+        "resistance_uohm": 13770000
+      }
+    ],
+    "pairs": [],
+    "check": {
+      "schema": "analog-pcell.route_check/1",
+      "satisfied": true,
+      "defect_count": 0,
+      "max_defects": 100,
+      "defects": []
+    },
+    "not_routed": [],
+    "not_routed_count": 0
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema": "analog-pcell.klt-case/1",
+  "klt_version": "0.10.10",
+  "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+  "klayout_version": "0.30.14",
+  "pdk_variant": "gf180mcuD",
+  "pdk_version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+  "seed": 7,
+  "moves": 20000,
+  "drawn_layers": { "Metal1": "34/0", "Metal2": "36/0", "via": "35/0" }
+}

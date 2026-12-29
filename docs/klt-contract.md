@@ -638,8 +638,9 @@ by its JSON path, `update` rewrites a copy that differs, and `selftest`
 changes a pair, an axis, a net and the net order in a copy of one case and
 requires `check` to name each one. It needs neither the binary, `klt` nor a
 PDK, and runs in CI. The document also names
-[the routed OTA case](#the-routed-ota-case), which carries the same axes and
-nets.
+[the routed OTA case](#the-routed-ota-case) and
+[its `gf180mcu` counterpart](#the-routed-ota-case-on-gf180mcu), which carry the
+same axes and nets, without tap ties.
 
 This case also ties its bodies, through tap pads the other processes do not
 draw here. The document's `tap_ties` lists what one case adds to the shared
@@ -1314,6 +1315,107 @@ scripts/shared-constraints.py check
 [lvs-exits]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/cli/lvs.md#exit-codes
 [contract-provenance]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#shared-provenance-block
 [contract-streams]: https://github.com/2AMLogic/klayout-tools/blob/v0.10.10/docs/json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions
+
+## The routed OTA case on `gf180mcu`
+
+The circuit of [the solver-placed OTA on `gf180mcu`](#the-solver-placed-ota-on-gf180mcu),
+with the planner's own routes drawn, under
+[`fixtures/routed-ota-gf180mcu/`](../fixtures/routed-ota-gf180mcu/). The
+`klt`, KLayout, PDK and deck pins, the five blocks, the layout plan and the
+shared axes and nets are those of `placed-ota-gf180mcu`, which stays as the
+baseline that `klt` routes itself.
+
+**This case does not tie its bodies, and the baseline does.** It has no
+`tap_ties`: the tap pads are not named as pins or routed. `VSS` is a label on
+`m5.U0_S`, so there are four labelled pins (`VINP`, `VINN`, `VBIAS`, `VSS`).
+Its [own reference netlist](../fixtures/routed-ota-gf180mcu/ota5.spice) leaves
+the three NMOS bodies on the deck's substrate net `VSUBS` and each PMOS body in
+an untied n-well. Its results are therefore not a like-for-like comparison with
+the baseline's.
+
+### Problem and layer mapping
+
+[`problem.json`](../fixtures/routed-ota-gf180mcu/problem.json) keeps each
+`bbox` and pin position, puts every pin on `Metal1` and makes every block
+obstruct `Metal1`. `min_spacing` (0.7 µm) and the PMOS pair spacing (1.4 µm)
+are the baseline's. The outline is (-2, -2) to (20, 26) µm. The grid has pitch
+0.72 µm, origin (0.41, 0) µm and `pin_tracks`. There are no `routing.pairs`;
+`route_unpaired` routes all four nets and `max_order_attempts` is 120.
+
+| Problem | `klt` role in `compose-setup.json` | Stream layer | Width | Spacing in the problem | Deck width, spacing | Landing pad |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Metal1` | `metal` | 34/0 | 0.28 µm | 0.23 µm | 0.23, 0.23 µm | 0.42 µm |
+| `Metal2` | `metal2` | 36/0 | 0.28 µm | 0.34 µm | 0.28, 0.28 µm | 0.42 µm |
+| via | `klt`'s own | 35/0 | 0.26 µm cut | | 0.26 µm cut | |
+
+The stream layers are in `case.json` as `drawn_layers`. `Metal1` is wider than
+the deck requires because a wire may not be narrower than the via. The pads
+and cuts were measured from the composed stream: at every layer change `klt`
+draws a 0.42 µm square on 34/0 and on 36/0 about a 0.26 µm square on 35/0.
+This is a measurement for this request and build ([Landing pads](#landing-pads)).
+The sheet resistance of 90 mΩ per square and the via resistance of 4.5 Ω are
+illustrative inputs to the router's resistance report, not PDK values.
+
+**`Metal2` spacing is 0.34 µm, not the deck's 0.28 µm.** At 0.28 µm the router
+and its check accept routes of which `klt gen-compose` refuses two `N1` legs
+next to a `VDD` pad, and redraws them on higher metals. The wider figure keeps
+this case's routes clear of that. [Issue #75](https://github.com/2AMLogic/analog-pcell/issues/75)
+has the reproduction. The grid was chosen by trying, with `klt` in the loop.
+
+### Results as recorded
+
+Recorded by `scripts/klt-emit.py update --case fixtures/routed-ota-gf180mcu`
+with the pinned build, from the placement `place --seed 7 --moves 20000` finds
+(`moves_used` 2516, area 158 695 200 and wirelength 40 520 database units).
+The arrangement, orientations and area are the baseline's; the outline moves
+the origins, and the wirelength is over the four shared nets only, without the
+tap ties.
+
+| Block | Origin (µm) | Orientation |
+| --- | --- | --- |
+| `m1` | (3.36, -0.77) | `none` |
+| `m2` | (3.36, 7.93) | `mirror_y` |
+| `m3` | (-0.78, 11.09) | `none` |
+| `m4` | (6.26, 11.09) | `mirror_x` |
+| `m5` | (-0.98, 2.37) | `none` |
+
+The order search ends `routed` on attempt 4 of at most 120, with the unpaired
+order `TAIL`, `VOUT`, `N1`, `VDD`. The route check is satisfied. Every wire is
+on `Metal2`, and the layer changes are at pins only, so `Metal1` carries pads
+and no wire.
+
+| Net | Planner length (µm) | Model resistance (µΩ) | Request | `klt` legs (µm) |
+| --- | --- | --- | --- | --- |
+| `VOUT` | 4.28 | 10 375 714 | one path | 4.28 |
+| `VDD` | 14.84 | 13 770 000 | one path | 14.84 |
+| `N1` | 27.67 | 26 893 929 | three `legs[]` | 20.18, 22.23, 27.67 |
+| `TAIL` | 10.86 | 16 990 714 | two `legs[]` | 7.7, 6.3 |
+
+The legs of a tree share its trunk, so their lengths sum to more than the
+planner's length. `klt` draws one pin via per leg, so the stream has 14 cuts
+for 11 layer changes. As on `sky130`, `N1` and `VOUT` are not mirrored.
+
+| Stage | Result |
+| --- | --- |
+| `klt gen-compose` | Exit 0, with `options.check_placement` on. 4 of 4 nets and all 7 legs `routed`, `unrouted_nets: []`, `warnings: []`. Reported cell bbox (-2, -2) to (7.48, 14.74) µm, which is the blocks'. |
+| `klt drc` | Exit 0, `status: clean`, 0 violations. 43 of the deck's 128 rules ran, 85 were inapplicable, none unchecked or unknown. The text layers 34/10 and 36/10 have no rule. |
+| `klt lvs` | Exit 0, `status: match`, 0 errors. 5 devices, 11 nets and 9 pins matched with top-level pins anchored. 4 warnings: two `device.body_unverified`, two `topology`. |
+
+`clean` has the scope [the baseline states](#what-the-case-does-not-show-2):
+a curated subset of the PDK's rules, not signoff. The bodies are tied to
+nothing, so `body_verification.status` is `unverified`. LVS compared `L` and
+`W` only. The pins are labels, not routes to an edge. The drawing is checked
+as [on `sky130`](#what-the-drawing-is-checked-against).
+
+### Regenerating
+
+```sh
+cargo build -p analog-pcell
+scripts/klt-emit.py check --case fixtures/routed-ota-gf180mcu
+scripts/klt-emit.py update --case fixtures/routed-ota-gf180mcu
+scripts/klt-emit.py selftest --case fixtures/routed-ota-gf180mcu
+scripts/shared-constraints.py check
+```
 
 ## The routed tail case
 

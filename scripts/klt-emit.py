@@ -45,13 +45,15 @@ routes to `klt gen-compose` as the paths it draws, and the script judges the
 drawn result: every leg `klt` reports for a named path is `routed`, and the
 two nets of a pair the router reports as `mirrored` have the same
 `route_length_um` to within one database unit. `fixtures/routed-pair` is
-such a case, and so are `fixtures/routed-tail` and `fixtures/routed-ota`,
-which have no pair. A path there runs from pin centre to pin centre and klt adds
+such a case, and so are `fixtures/routed-tail`, `fixtures/routed-ota` and
+`fixtures/routed-ota-gf180mcu`, which have no pair. A path there runs from pin centre to pin centre and klt adds
 no stub length to it, so the lengths agree to floating-point roundoff. A case
 with `drawn_layers` in `case.json`, such as `fixtures/routed-ota`, also has
 what `klt` drew compared with the routes shape by shape, since a path can move
 and keep its length. `fixtures/routed-ota` is the circuit of
-`fixtures/placed-ota` and shares its axes and nets.
+`fixtures/placed-ota` and shares its axes and nets, as
+`fixtures/routed-ota-gf180mcu` does for `fixtures/placed-ota-gf180mcu`,
+without that case's tap ties.
 
 Commands
     check     place, emit, generate, compose and run DRC and LVS in a temporary
