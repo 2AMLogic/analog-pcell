@@ -428,6 +428,13 @@ json_object! {
         #[serialize(skip_serializing_if = "Option::is_none")]
         #[serde(default, deserialize_with = "present")]
         pub max_order_attempts: Option<usize>,
+        /// Keeps every net clear, from the start, of the landing pads other
+        /// routed nets cannot avoid: those at a pin that its own block's
+        /// obstruction surrounds. It acts where moves are judged at their
+        /// drawn size, with pin tracks or a `via_pad`.
+        #[serialize(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
+        pub reserve_pin_pads: bool,
     }
 }
 

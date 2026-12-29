@@ -21,11 +21,7 @@ a tree is cut into paths, on a trunk two paths both draw, or on a via `klt`
 draws once per path at a shared pin. What the routes ask for is each wire at
 its width, the square `klt` fills where a horizontal and a vertical wire of a
 net meet, a landing pad on both layers at each layer change and the cuts.
-
-Every drawn path must also join two terminals of one net: its pins, or the
-layer changes where a route that changes layer away from a pin is drawn as one
-path per layer (`differences`). `selftest` covers that from a synthetic record,
-without `klt`.
+Both ends of a drawn path must be terminals of one net on its layer.
 """
 
 import struct
@@ -231,27 +227,27 @@ def differences(problem, placement, routes, drawn, layers):
             for net in sorted(nets) or ["(none)"]:
                 messages.append(f"net {net}: klt gen-compose drew metal outside its route on {layer}")
 
-    positions = {}
-    changes = {}
+    terminals = {}
     routed = {net["name"] for net in routes["nets"]}
     for net in problem["nets"]:
         if net["name"] not in routed:
             continue
         for pin in net["pins"]:
             point, layer = placed_pin(problem, placement, pin["block"], pin["pin"])
-            positions[point] = net["name"]
+            terminals[layers[layer], point] = net["name"]
             at = (2 * point[0], 2 * point[1])
             if not any(
                 on == layers[layer] and r[0] <= at[0] <= r[2] and r[1] <= at[1] <= r[3] for on, r in have
             ):
                 messages.append(f"net {net['name']}: nothing drawn on {layer} at pin {pin['block']}.{pin['pin']}")
+    # A via terminates the path on each side of a layer change.
     for net in routes["nets"]:
         for via in net.get("vias") or []:
-            changes[(via["x"], via["y"])] = net["name"]
-    # A path ends at a pin of its net or, where the route changes layer mid-wire, at that layer change.
-    terminals = {**changes, **positions}
+            point = (via["x"], via["y"])
+            for layer in problem["routing"]["layers"]:
+                terminals[layers[layer["id"]], point] = net["name"]
     for path in drawn["paths"]:
-        ends = [terminals.get(tuple(path["points"][index])) for index in (0, -1)]
+        ends = [terminals.get((path["layer"], tuple(path["points"][index]))) for index in (0, -1)]
         if None not in ends and ends[0] == ends[1]:
             continue
         # A path off its net's pins and layer changes is named after the ones it does reach, else after the routes it runs over.
@@ -345,6 +341,24 @@ def selftest():
         all(f"net {name}: a drawn path from [-40, 0] to [0, 80] {off}" in found for name in ("m", "n"))
         and all(m.startswith(("net n:", "net m:")) for m in found),
         "a path between one net's layer change and another net's pin is refused, naming both",
+        "\n        ".join(found),
+    )
+
+    # Directly above n's pin p on L1, m starts a separate wire on L2.
+    problem, placement, routes, drawn, layers = synthetic()
+    problem["blocks"][0]["pins"].extend([
+        {"name": "s", "x": -100, "y": 0, "layer": "L2"},
+        {"name": "t", "x": -100, "y": 80, "layer": "L2"},
+    ])
+    problem["nets"].append({"name": "m", "pins": [{"block": "b", "pin": p} for p in ("s", "t")]})
+    routes["nets"].append({"name": "m", "segments": [
+        {"layer": "L2", "x0": -100, "y0": 0, "x1": -100, "y1": 80},
+    ]})
+    drawn["paths"].append(path("2/0", [-100, 0], [-100, 80]))
+    found = differences(problem, placement, routes, drawn, layers)
+    report(
+        not found,
+        "pins of different nets at the same coordinates on separate layers both terminate their paths",
         "\n        ".join(found),
     )
 

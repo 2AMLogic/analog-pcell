@@ -1,6 +1,13 @@
 {
   "schema": "analog-pcell.shared_constraints/1",
-  "cases": ["placed-ota", "placed-ota-gf180mcu", "placed-ota-sg13g2", "routed-ota", "routed-ota-gf180mcu"],
+  "cases": [
+    "placed-ota",
+    "placed-ota-gf180mcu",
+    "placed-ota-sg13g2",
+    "routed-ota",
+    "routed-ota-gf180mcu",
+    "routed-ota-sg13g2"
+  ],
   "symmetry_axes": [
     { "id": "diff", "axis": "horizontal", "pairs": [{ "a": "m1", "b": "m2" }], "self_symmetric": ["m5"] },
     { "id": "load", "axis": "vertical", "pairs": [{ "a": "m3", "b": "m4" }] }
