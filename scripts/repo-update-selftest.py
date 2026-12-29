@@ -119,7 +119,7 @@ class UpdateTests(unittest.TestCase):
     def fixture_resync(self, body="echo new > managed\n"):
         script = self.repo / ".claude/skills/repo/scripts/resync-installed.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text('#!/bin/bash\nset -eu\n[ "$1" = --source ] && [ "$2" = "$SOURCE" ]\n'
+        script.write_text('#!/bin/bash\nset -eu\n[ "$1" = --source ] && [[ $2 == */source && $2 != "$SOURCE" ]]\n'
                           'if [ "${3:-}" = --dry-run ]; then echo "  would sync managed"; exit 2; fi\n' + body)
         script.chmod(0o755)
 
@@ -219,7 +219,8 @@ class UpdateTests(unittest.TestCase):
             "commands/repo/audit.md": "unchanged\n",
             "lib/render.sh": "render() { cat; }\nrender_repo_identity() { :; }\n"
                              "render_assert_no_placeholders() { :; }\n",
-            "lib/metadata.sh": "REPO_SKILLS_LAYOUT_VERSION=1\n",
+            "lib/metadata.sh": "REPO_SKILLS_LAYOUT_VERSION=1\n"
+                               "metadata_sidecar_json() { printf '{\"source\": \"%s\"}\\n' \"$1\"; }\n",
         })
         self.write_files(self.repo, {
             ".claude/skills/repo/install-metadata.json": '{"layout_version": 1}',
@@ -265,6 +266,72 @@ class UpdateTests(unittest.TestCase):
         self.preview()
         self.assertIn("would sync .claude/commands/repo/audit.md",
                       (Path(self.env["UPDATE_RUN"]) / "dryrun.log").read_text())
+
+    def test_preview_preserves_an_alternate_index(self):
+        self.install_helper()
+        self.source_clone()
+        self.fixture_resync()
+        managed = self.repo / "managed"
+        managed.write_text("head\n")
+        self.commit("installed")
+        index = self.tmp / "alternate index"
+        shutil.copy2(self.repo / ".git/index", index)
+        self.env["GIT_INDEX_FILE"] = str(index)
+        managed.write_text("staged\n")
+        self.git("add", "managed")
+        managed.write_text("working\n")
+        self.tool_root = ".claude/skills/repo"
+        self.env.update(LAND_SHAPE="feature", UPDATE_KIND="resync")
+        result = self.run_cmd(["bash", "-c", self.recipe("mktemp -d")], check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unset GIT_INDEX_FILE", result.stderr)
+        # The helper refuses on its own too, before it creates a worktree.
+        staging = self.tmp / "staging"
+        result = self.run_cmd([sys.executable, HELPER, "bind", self.repo, self.tmp,
+                               "--apply", staging, "--source", self.source, "--kind", "resync",
+                               "--tool-root", self.tool_root, "--command", self.tmp / "source"],
+                              check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unset GIT_INDEX_FILE", result.stderr)
+        self.assertFalse(staging.exists())
+        self.assertEqual(self.git("show", ":managed"), "staged\n")
+
+    def test_apply_reads_the_previewed_source_copy(self):
+        self.actual_repo_resync()
+        self.preview()
+        self.assertNotIn("would sync .claude/commands/repo/audit.md",
+                         (Path(self.env["UPDATE_RUN"]) / "dryrun.log").read_text())
+        (self.upstream / "commands/repo/audit.md").write_text("later upstream change\n")
+        self.git("-C", str(self.upstream), "commit", "-qam", "change after preview")
+        # Advance the shared clone after verification, just before the updater.
+        moved = 'git -C "$SOURCE" pull -q --ff-only || exit 1\n  ( cd "$APPLY" && "${RESYNC[@]}" )'
+        recipe = self.recipe("check-guards-installed.sh")
+        self.assertIn('( cd "$APPLY" && "${RESYNC[@]}" )', recipe)
+        recipe = recipe.replace('( cd "$APPLY" && "${RESYNC[@]}" )', moved)
+        result = self.run_cmd(["bash", "-c", 'source "$UPDATE_RUN/test-command.sh"\n' + recipe], check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        apply = Path(self.env["APPLY"])
+        self.assertEqual((self.source / "commands/repo/audit.md").read_text(), "later upstream change\n")
+        self.assertEqual((apply / ".claude/commands/repo/audit.md").read_text(), "unchanged\n")
+        self.assertEqual((apply / ".claude/commands/repo/help.md").read_text(), "upstream\n")
+        receipt = (apply / ".claude/skills/repo/.install-local.json").read_text()
+        self.assertEqual(json.loads(receipt)["source"], str(self.source))
+
+    def test_checkout_hook_write_stops_the_preview(self):
+        self.install_helper()
+        self.source_clone()
+        self.fixture_resync()
+        (self.repo / "managed").write_text("old\n")
+        self.commit("installed")
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.write_text("#!/bin/sh\necho hook > managed\n")
+        hook.chmod(0o755)
+        before = self.git("rev-parse", "HEAD")
+        result = self.preview(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checkout hook", result.stderr)
+        self.assertEqual((Path(self.env["APPLY"]) / "managed").read_text(), "hook\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
 
     def test_squash_merge_option_still_lands(self):
         apply = self.staged_update()
@@ -376,7 +443,7 @@ fi
         self.install_helper()
         release = self.tmp / "release"
         self.write_files(release, {"install.sh": '#!/bin/bash\n[ "${2:-}" = --dry-run ] && exit 0\n'
-                                                'cat "$SOURCE/payload" > "$1/managed"\n',
+                                                'cat "$(dirname "$0")/payload" > "$1/managed"\n',
                                    "payload": "old release\n"})
         current = self.tmp / "current"
         current.symlink_to(release, target_is_directory=True)
@@ -496,7 +563,7 @@ fi
         resync.parent.mkdir(parents=True)
         resync.write_text('''#!/bin/bash
 set -eu
-[ "$1" = --source ] && [ "$2" = "$SOURCE" ] && [ "$3" = --output ]
+[ "$1" = --source ] && [[ $2 == */source && $2 != "$SOURCE" ]] && [ "$3" = --output ]
 if [ "${5:-}" = --dry-run ]; then exit 2; fi
 [ "$4" = "$APPLY" ]
 git worktree add -q --detach "$APPLY" HEAD

@@ -141,6 +141,10 @@ check; and `--no-commit` / `--stage-only` (`NO_COMMIT=1`) lands nothing, so
 it selects nothing:
 
 ```bash
+# Git's checkout variables would redirect writes meant for another checkout.
+for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY; do
+  [ -z "${!var+set}" ] || { echo "ERROR: unset $var and start again — stopping before any update." >&2; exit 1; }
+done
 # The checkout that receives the landed update.
 LAND="<this-repo>"
 if [ "${NO_COMMIT:-0}" = "1" ]; then
@@ -254,6 +258,11 @@ previewing. `<tool-root>` below is the installed tool's primary metadata
 directory (for example `.claude/skills/repo`, `.loom`, `.anvil`, `.kct` or
 `.claude/skills/squad`). Use an absolute source path. The command, source,
 landing revision, pin lists and preview checkout contents are recorded together.
+The preview copies the source to `$UPDATE_RUN/source` (`$SNAPSHOT`), and preview
+and apply both run from that copy. A git source is cloned at its HEAD, so ignored
+files and submodule contents are not part of it. After apply, the machine-local
+receipt is pointed back at `$SOURCE`. A staging checkout that is already dirty
+(for example, from a checkout hook) stops the preview.
 
 For a C7 resync, set `SOURCE` to the source clone, `SOURCE_MODE=git` and
 `UPDATE_KIND=resync`. Both Loom and Repo Skills accept `--source`, so use it
@@ -281,8 +290,14 @@ below use the `--dry-run` option supported by all the listed tools.
 
 ```bash
 : "${SOURCE:?absolute source path}" "${SOURCE_MODE:?git or release}" "${UPDATE_KIND:?resync or installer}"
+# Git's checkout variables would redirect writes meant for another checkout.
+for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY; do
+  [ -z "${!var+set}" ] || { echo "ERROR: unset $var and start again — stopping before any update." >&2; exit 1; }
+done
 UPDATE_RUN="$(cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/repo-update.XXXXXXXX")" || exit 1
 echo "Update files: $UPDATE_RUN"
+# The preview block copies SOURCE here; the updater only ever reads the copy.
+SNAPSHOT="$(cd -- "$UPDATE_RUN" && pwd -P)/source"
 APPLY="$LAND"
 if [ "$LAND_SHAPE" != "uncommitted" ]; then APPLY="$UPDATE_RUN/worktree"; fi
 PREVIEW="$APPLY"
@@ -293,9 +308,9 @@ if [ "<tool-root>" = .loom ] && [ "$UPDATE_KIND" = resync ]; then
 fi
 if [ "$UPDATE_KIND" = installer ]; then
   : "${INSTALLER[0]:?bind the installer and its options first}"
-  RESYNC=("${INSTALLER[@]}" "$APPLY")
+  RESYNC=("${INSTALLER[@]//"$SOURCE"/"$SNAPSHOT"}" "$APPLY")
 else
-  RESYNC=("$PREVIEW/<tool-root>/scripts/resync-installed.sh" --source "$SOURCE")
+  RESYNC=("$PREVIEW/<tool-root>/scripts/resync-installed.sh" --source "$SNAPSHOT")
   if [ "$PREVIEW" != "$APPLY" ]; then RESYNC+=(--output "$APPLY"); fi
 fi
 ```
@@ -349,7 +364,10 @@ BIND_ARGS=(--apply "$APPLY" --source "$SOURCE" --source-mode "$SOURCE_MODE"
 PREVIEW_HEAD="$(python3 "$LAND/scripts/repo-update-footprint.py" verify "$LAND" "$UPDATE_RUN" "${BIND_ARGS[@]}")" || exit 1
 if [ "$APPLY" = "$LAND" ]; then
   # --no-commit / --stage-only: apply in the previewed checkout.
-  ( cd "$LAND" && "${RESYNC[@]}" ) || exit $?
+  rc=0
+  ( cd "$LAND" && "${RESYNC[@]}" ) || rc=$?
+  python3 "$LAND/scripts/repo-update-footprint.py" relocate "$LAND" "$UPDATE_RUN" --apply "$APPLY" || exit 1
+  [ "$rc" -eq 0 ] || exit "$rc"
 elif [ "<tool-root>" = .loom ] && [ "$UPDATE_KIND" = resync ]; then
   # Keep stdout (including the managed path recipe) apart from diagnostics.
   rc=0
@@ -380,6 +398,10 @@ else
     echo "The updater failed. Inspect the staging checkout at $APPLY." >&2
     exit 1
   }
+fi
+# The receipt must name the lasting source for the next update.
+if [ "$APPLY" != "$LAND" ]; then
+  python3 "$LAND/scripts/repo-update-footprint.py" relocate "$LAND" "$UPDATE_RUN" --apply "$APPLY" || exit 1
 fi
 ```
 
@@ -559,7 +581,7 @@ costs one `git diff --name-only` per candidate file:
    the source that produced the preview:
 
    ```bash
-   git -C "$SOURCE" diff --name-only <installed-commit>..<previewed-source-commit> -- <source-path>
+   git -C "$UPDATE_RUN/source" diff --name-only <installed-commit>..<previewed-source-commit> -- <source-path>
    ```
 
 4. **Empty output means LOCAL MODIFICATION.** Upstream has not touched that
@@ -595,7 +617,7 @@ LOCAL MODIFICATIONS — will be overwritten by resync
 # copy that would be written vs the installed copy that would go away. The
 # installed path is the resync's own destination for that <rel> (for Loom,
 # $PREVIEW/.loom/<rel>; for Repo Skills, the header table's destination):
-git diff --no-index -- "$SOURCE/<source-path>" "$PREVIEW/<installed-path>"
+git diff --no-index -- "$UPDATE_RUN/source/<source-path>" "$PREVIEW/<installed-path>"
 ```
 
 **The confirmation prompt must list these files by name and offer three

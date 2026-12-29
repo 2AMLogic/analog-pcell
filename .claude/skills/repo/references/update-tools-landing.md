@@ -90,6 +90,9 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Skip this procedure 
 
    ```bash
    : "${LAND:?}" "${APPLY:?}"
+   for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY; do
+     [ -z "${!var+set}" ] || { echo "ERROR: unset $var before landing. The update is kept in $APPLY." >&2; exit 1; }
+   done
    if [ "$APPLY" != "$LAND" ]; then
      WANT="$CUR"   # equals $DEFAULT on the default shape
      if [ "$LAND_SHAPE" = "tooling" ]; then WANT="$BRANCH"; fi
