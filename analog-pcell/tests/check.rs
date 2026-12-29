@@ -473,23 +473,12 @@ fn constraint_lists_report_dangling_blocks() {
 }
 
 #[test]
-fn missing_blocks_and_enclosures_are_rejected() {
+fn missing_blocks_are_rejected() {
     let (problem, plan, placement) = symmetric();
     let mut short = placement.clone();
     short["blocks"].as_array_mut().unwrap().pop();
     let error = evaluate(&problem, &plan, &short).unwrap_err();
     assert!(error.contains("\"tail\" is not placed"), "{error}");
-
-    let mut ringed = plan.clone();
-    ringed["device_groups"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "ring", "encloses": ["left"]}));
-    let error = evaluate(&problem, &ringed, &placement).unwrap_err();
-    assert!(
-        error.starts_with("layout plan: device_groups[3].encloses: "),
-        "{error}"
-    );
 
     let mut extra = plan.clone();
     extra["device_groups"]
@@ -650,5 +639,601 @@ fn a_pair_selects_one_variant_twice_and_is_still_held_to_the_mirror() {
             .iter()
             .any(|v| v.kind == Kind::Overlap && v.blocks == ["a", "s"]),
         "{report:?}"
+    );
+}
+
+/// The ring fixture: a mirrored pair and a tail inside a guard ring, with
+/// a capacitor outside it. The ring is 300 × 200 with walls of 10 and a
+/// clearance of 5, placed at `x = 65`: its outer rectangle is 65..365 ×
+/// 0..200, its cavity 75..355 × 10..190 and the rectangle its members must
+/// lie inside 80..350 × 15..185.
+fn ringed() -> (Json, Json, Json) {
+    (
+        json_of("ring/problem.json"),
+        json_of("ring/plan.json"),
+        json_of("ring/pass.json"),
+    )
+}
+
+fn judge(problem: &Json, plan: &Json, placement: &Json) -> Report {
+    evaluate(problem, plan, placement).unwrap()
+}
+
+fn entry<'a>(
+    report: &'a Report,
+    kind: Kind,
+    blocks: &[&str],
+) -> Option<&'a analog_pcell::Violation> {
+    report.violations.iter().find(|v| {
+        v.kind == kind
+            && v.blocks
+                .iter()
+                .map(String::as_str)
+                .eq(blocks.iter().copied())
+    })
+}
+
+/// The enclosure violation of `block` in `report`.
+fn enclosed<'a>(report: &'a Report, block: &str) -> Option<&'a analog_pcell::Violation> {
+    entry(report, Kind::Enclosure, &[block])
+}
+
+#[test]
+fn the_ring_fixture_passes_and_fails_by_enclosure() {
+    for (placement, code, satisfied) in [("pass.json", 0, true), ("fail.json", 1, false)] {
+        let output = run("ring", placement);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: Json = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["satisfied"], satisfied, "{placement}");
+    }
+    let (problem, plan, _) = ringed();
+    let report = judge(&problem, &plan, &json_of("ring/fail.json"));
+    // `tail` one unit too near the left wall: a strip 1 × 40 is outside.
+    let tail = enclosed(&report, "tail").unwrap();
+    assert_eq!(tail.constraint.as_deref(), Some("guard"));
+    assert_eq!(
+        (
+            tail.quantity,
+            tail.measured.clone(),
+            tail.relation,
+            tail.required.clone()
+        ),
+        (
+            Quantity::OutsideArea,
+            Value::Integer(40),
+            Relation::Equal,
+            Value::Integer(0)
+        )
+    );
+    // The capacitor wholly inside the cavity shares all of its area with the
+    // ring's outer rectangle, and so is an overlap and a spacing defect too.
+    let cap = enclosed(&report, "cap").unwrap();
+    assert_eq!(
+        (cap.quantity, cap.measured.clone()),
+        (Quantity::OverlapArea, Value::Integer(3600))
+    );
+    let kinds: Vec<Kind> = report.violations.iter().map(|v| v.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::Overlap,
+            Kind::Spacing,
+            Kind::Enclosure,
+            Kind::Enclosure
+        ]
+    );
+    assert_eq!(report.violation_count, 4);
+    // The plan's enclosure intent is all checked: nothing is left `unchecked`.
+    assert!(report.unchecked.is_empty());
+}
+
+#[test]
+fn a_ring_and_its_members_are_not_an_overlap_pair() {
+    let (problem, plan, mut placement) = ringed();
+    // A member wholly inside the outer rectangle breaks neither overlap nor
+    // the spacing of 5 between blocks, which the ring's clearance replaces.
+    let report = judge(&problem, &plan, &placement);
+    assert!(report.satisfied, "{report:?}");
+    // Across a wall, the member is judged by the frame alone: no overlap and
+    // no spacing defect names the ring.
+    placement["blocks"][3]["x"] = json!(70);
+    placement["blocks"][3]["y"] = json!(145);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(report.violation_count, 1, "{report:?}");
+    assert_eq!(
+        enclosed(&report, "tail").unwrap().measured,
+        Value::Integer(400)
+    );
+}
+
+#[test]
+fn a_member_is_judged_by_the_inner_rectangle_to_the_unit() {
+    let (mut problem, plan, mut placement) = ringed();
+    // No axis: the pair sits in the middle band, out of `tail`'s way.
+    problem["symmetry_axes"] = json!([]);
+    placement["axes"] = json!([]);
+    placement["blocks"][1]["x"] = json!(80);
+    placement["blocks"][1]["y"] = json!(80);
+    placement["blocks"][1]["orientation"] = json!("none");
+    placement["blocks"][2]["x"] = json!(230);
+    placement["blocks"][2]["y"] = json!(80);
+    placement["blocks"][2]["orientation"] = json!("none");
+    // `tail` is 80 × 40; the inner rectangle is 80..350 × 15..185. Touching
+    // its edges from inside, in a corner or along them, is exactly the clearance.
+    for (x, y) in [(80, 15), (270, 15), (80, 145), (270, 145), (190, 15)] {
+        placement["blocks"][3]["x"] = json!(x);
+        placement["blocks"][3]["y"] = json!(y);
+        assert!(judge(&problem, &plan, &placement).satisfied, "{x} {y}");
+    }
+    // One unit past any edge is a strip outside, and nothing else.
+    for (field, edge, step, strip) in [
+        ("x", 80, -1, 40),
+        ("x", 270, 1, 40),
+        ("y", 15, -1, 80),
+        ("y", 145, 1, 80),
+    ] {
+        placement["blocks"][3]["x"] = json!(80);
+        placement["blocks"][3]["y"] = json!(15);
+        placement["blocks"][3][field] = json!(edge);
+        assert!(
+            judge(&problem, &plan, &placement).satisfied,
+            "{field} {edge}"
+        );
+        placement["blocks"][3][field] = json!(edge + step);
+        let report = judge(&problem, &plan, &placement);
+        let tail =
+            enclosed(&report, "tail").unwrap_or_else(|| panic!("{field} {edge}: {report:?}"));
+        assert_eq!(
+            (
+                tail.quantity,
+                tail.measured.clone(),
+                tail.relation,
+                tail.required.clone()
+            ),
+            (
+                Quantity::OutsideArea,
+                Value::Integer(strip),
+                Relation::Equal,
+                Value::Integer(0)
+            )
+        );
+        assert_eq!(report.violation_count, 1, "{field} {edge}: {report:?}");
+    }
+    // Across a wall, and outside the ring altogether, the same measure holds.
+    placement["blocks"][3]["x"] = json!(70);
+    placement["blocks"][3]["y"] = json!(145);
+    // 70..150 against 80..350: a strip 10 × 40 lies outside.
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "tail").unwrap().measured,
+        Value::Integer(400)
+    );
+    assert_eq!(report.violation_count, 1);
+    placement["blocks"][3]["x"] = json!(500);
+    placement["blocks"][3]["y"] = json!(500);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "tail").unwrap().measured,
+        Value::Integer(3200)
+    );
+    assert_eq!(report.violation_count, 1, "{report:?}");
+}
+
+#[test]
+fn a_foreign_block_may_touch_a_ring_but_never_enter_it() {
+    let (mut problem, plan, mut placement) = ringed();
+    // Corner and edge contact are no intrusion: with no minimum spacing they pass.
+    problem["min_spacing"] = json!(0);
+    for (x, y) in [(5, 200), (365, 0), (5, 70), (200, -60)] {
+        placement["blocks"][4]["x"] = json!(x);
+        placement["blocks"][4]["y"] = json!(y);
+        let report = judge(&problem, &plan, &placement);
+        assert!(report.satisfied, "{x} {y}: {report:?}");
+    }
+    // With a minimum spacing, the same contact is a spacing defect only.
+    problem["min_spacing"] = json!(5);
+    placement["blocks"][4]["x"] = json!(5);
+    placement["blocks"][4]["y"] = json!(200);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(report.violation_count, 1, "{report:?}");
+    assert_eq!(
+        (
+            report.violations[0].kind,
+            report.violations[0].blocks.clone()
+        ),
+        (Kind::Spacing, vec!["guard".to_owned(), "cap".to_owned()])
+    );
+    // One unit into the frame is an intrusion of that strip.
+    placement["blocks"][4]["x"] = json!(64);
+    placement["blocks"][4]["y"] = json!(0);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "cap").unwrap().measured,
+        Value::Integer(59 * 60)
+    );
+    // Wholly inside the cavity is an intrusion of the whole block, and the
+    // members are not named for it.
+    placement["blocks"][4]["x"] = json!(200);
+    placement["blocks"][4]["y"] = json!(120);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "cap").unwrap().measured,
+        Value::Integer(3600)
+    );
+    assert!(
+        report
+            .violations
+            .iter()
+            .all(|v| v.blocks == ["cap"] || v.blocks == ["guard", "cap"]),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn members_keep_their_constraints_on_one_another() {
+    let (problem, plan, mut placement) = ringed();
+    // `tail` one unit too near `left`: the spacing of 5 still applies between members.
+    placement["blocks"][3]["y"] = json!(69);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(report.violation_count, 1, "{report:?}");
+    assert_eq!(report.violations[0].kind, Kind::Spacing);
+    assert_eq!(report.violations[0].blocks, ["left", "tail"]);
+    // Overlapping members are an overlap, the pair is still held to its
+    // mirror, and a ring moved off its members is an enclosure defect.
+    placement["blocks"][3]["y"] = json!(40);
+    placement["blocks"][2]["x"] = json!(286);
+    placement["blocks"][0]["x"] = json!(100);
+    let report = judge(&problem, &plan, &placement);
+    for kind in [
+        Kind::Overlap,
+        Kind::Spacing,
+        Kind::Symmetry,
+        Kind::Enclosure,
+    ] {
+        assert!(
+            report.violations.iter().any(|v| v.kind == kind),
+            "{kind:?}: {report:?}"
+        );
+    }
+    assert!(enclosed(&report, "left").is_some() && enclosed(&report, "tail").is_some());
+    assert!(enclosed(&report, "right").is_none(), "{report:?}");
+}
+
+#[test]
+fn a_translated_or_mirrored_ring_keeps_its_frame() {
+    let (mut problem, plan, mut placement) = ringed();
+    // A ring drawn off the origin, placed so that its outer rectangle is
+    // 65..365 × 0..200 as before, is the same frame.
+    problem["blocks"][0]["bbox"] = json!({"x0": 10, "y0": 20, "x1": 310, "y1": 220});
+    placement["blocks"][0]["x"] = json!(55);
+    placement["blocks"][0]["y"] = json!(-20);
+    assert!(judge(&problem, &plan, &placement).satisfied);
+    // So is that ring under every orientation: the walls are a centred inset,
+    // so the cavity and the members' rectangle follow the oriented box.
+    for (orientation, x, y) in [
+        ("mirror_x", 375, -20),
+        ("mirror_y", 55, 220),
+        ("rotate_180", 375, 220),
+    ] {
+        placement["blocks"][0]["orientation"] = json!(orientation);
+        placement["blocks"][0]["x"] = json!(x);
+        placement["blocks"][0]["y"] = json!(y);
+        let report = judge(&problem, &plan, &placement);
+        assert!(report.satisfied, "{orientation}: {report:?}");
+        // The same orientation with the frame one unit off leaves the members outside.
+        placement["blocks"][0]["x"] = json!(x + 1);
+        let report = judge(&problem, &plan, &placement);
+        assert!(
+            enclosed(&report, "tail").is_some(),
+            "{orientation}: {report:?}"
+        );
+    }
+    // The openings follow the ring the same way, and no check reads them: a
+    // frame with an opening on each side judges its members alike.
+    problem["blocks"][0]["ring"]["openings"] = json!([
+        {"side": "left", "start": 80, "end": 120},
+        {"side": "right", "start": 80, "end": 120},
+        {"side": "bottom", "start": 140, "end": 160}
+    ]);
+    placement["blocks"][0]["orientation"] = json!("mirror_x");
+    placement["blocks"][0]["x"] = json!(375);
+    placement["blocks"][0]["y"] = json!(-20);
+    assert!(judge(&problem, &plan, &placement).satisfied);
+}
+
+#[test]
+fn an_opening_reserves_access_and_nothing_else() {
+    let (problem, plan, mut placement) = ringed();
+    // A member in front of the opening on the left wall (y 80..120) is held
+    // to the clearance like any other.
+    placement["blocks"][3]["x"] = json!(79);
+    placement["blocks"][3]["y"] = json!(75);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "tail").unwrap().measured,
+        Value::Integer(40)
+    );
+    // A foreign block in the opening enters the frame all the same.
+    placement["blocks"][3]["x"] = json!(80);
+    placement["blocks"][4]["x"] = json!(10);
+    placement["blocks"][4]["y"] = json!(80);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(
+        enclosed(&report, "cap").unwrap().measured,
+        Value::Integer(5 * 60)
+    );
+}
+
+#[test]
+fn the_symmetry_axis_of_a_ring_lies_inside_its_cavity() {
+    let (mut problem, plan, mut placement) = ringed();
+    // The pair mirrors about x = 182.5. The cavity is 75..355 across a
+    // vertical axis, so 150 <= twice_position <= 710 is left alone.
+    for twice in [150, 365, 710] {
+        placement["axes"][0]["twice_position"] = json!(twice);
+        let report = judge(&problem, &plan, &placement);
+        assert!(
+            entry(&report, Kind::Enclosure, &["left", "right"]).is_none(),
+            "{twice}"
+        );
+    }
+    for (twice, relation, bound) in [(148, Relation::AtLeast, 150), (712, Relation::AtMost, 710)] {
+        placement["axes"][0]["twice_position"] = json!(twice);
+        let report = judge(&problem, &plan, &placement);
+        let axis = entry(&report, Kind::Enclosure, &["left", "right"]).unwrap();
+        assert_eq!(axis.constraint.as_deref(), Some("guard"));
+        assert_eq!(
+            (
+                axis.quantity,
+                axis.measured.clone(),
+                axis.relation,
+                axis.required.clone()
+            ),
+            (
+                Quantity::TwiceAxisPosition,
+                Value::Integer(twice),
+                relation,
+                Value::Integer(bound)
+            )
+        );
+    }
+    // Top to bottom: 15..65 mirrors 120..170 about y = 92.5, inside the cavity 10..190.
+    problem["symmetry_axes"][0]["axis"] = json!("horizontal");
+    placement["blocks"][1]["x"] = json!(90);
+    placement["blocks"][1]["y"] = json!(15);
+    placement["blocks"][2]["x"] = json!(90);
+    placement["blocks"][2]["y"] = json!(170);
+    placement["blocks"][2]["orientation"] = json!("mirror_y");
+    placement["axes"][0]["twice_position"] = json!(185);
+    assert!(judge(&problem, &plan, &placement).satisfied);
+    // 170..220 mirrors 250..300 about y = 235, above the cavity.
+    placement["blocks"][1]["y"] = json!(170);
+    placement["blocks"][2]["y"] = json!(300);
+    placement["axes"][0]["twice_position"] = json!(470);
+    let report = judge(&problem, &plan, &placement);
+    let axis = entry(&report, Kind::Enclosure, &["left", "right"]).unwrap();
+    assert_eq!(
+        (axis.measured.clone(), axis.relation, axis.required.clone()),
+        (Value::Integer(470), Relation::AtMost, Value::Integer(380))
+    );
+    assert!(
+        entry(&report, Kind::Symmetry, &["left", "right"]).is_none(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_ring_is_judged_by_its_walls_against_keep_outs_and_the_outline() {
+    let (mut problem, plan, placement) = ringed();
+    // Inside the cavity a keep-out touches no wall, so the ring is clear of it.
+    problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 200, "y0": 120, "x1": 260, "y1": 180}}]);
+    assert!(judge(&problem, &plan, &placement).satisfied);
+    // Across the left wall (65..75), from outside or from the cavity, only the wall counts.
+    for (x0, x1, shared) in [(60, 75, 200), (70, 90, 100), (60, 90, 200)] {
+        problem["keep_outs"][0]["rect"] = json!({"x0": x0, "y0": 120, "x1": x1, "y1": 140});
+        let report = judge(&problem, &plan, &placement);
+        assert_eq!(report.violation_count, 1, "{x0}: {report:?}");
+        let violation = &report.violations[0];
+        assert_eq!(
+            (
+                violation.kind,
+                violation.constraint.clone(),
+                violation.blocks.clone(),
+                violation.quantity,
+                violation.measured.clone()
+            ),
+            (
+                Kind::KeepOut,
+                Some("k".to_owned()),
+                vec!["guard".to_owned()],
+                Quantity::OverlapArea,
+                Value::Integer(shared)
+            )
+        );
+    }
+    problem["keep_outs"] = json!([]);
+    // The outer rectangle is what must lie inside the outline.
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 365, "y1": 200});
+    assert!(judge(&problem, &plan, &placement).satisfied);
+    problem["outline"]["y1"] = json!(199);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(report.violation_count, 1, "{report:?}");
+    assert_eq!(
+        (
+            report.violations[0].kind,
+            report.violations[0].blocks.clone(),
+            report.violations[0].measured.clone()
+        ),
+        (Kind::Outline, vec!["guard".to_owned()], Value::Integer(300))
+    );
+}
+
+#[test]
+fn enclosure_violations_obey_the_report_cap() {
+    let (mut problem, mut plan, mut placement) = ringed();
+    // Every one of 102 extra members is outside the ring: 100 are listed, all
+    // are counted, in the plan's `encloses` order.
+    let mut members = vec![json!("left"), json!("right"), json!("tail")];
+    for i in 0..102 {
+        let id = format!("m{i}");
+        plan["device_groups"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": id}));
+        problem["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": id, "bbox": {"x0": 0, "y0": 0, "x1": 1, "y1": 1}}));
+        placement["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": id, "x": 1000 + 10 * i, "y": 1000}));
+        members.push(json!(id));
+    }
+    plan["device_groups"][0]["encloses"] = json!(members);
+    let report = judge(&problem, &plan, &placement);
+    assert_eq!(report.violation_count, 102);
+    assert_eq!(report.violations.len(), MAX_VIOLATIONS);
+    assert_eq!(report.violations[0].blocks, ["m0"]);
+    assert_eq!(report.violations[99].blocks, ["m99"]);
+    assert!(report
+        .violations
+        .iter()
+        .all(|v| v.kind == Kind::Enclosure && v.constraint.as_deref() == Some("guard")));
+}
+
+#[test]
+fn ring_documents_report_their_errors_by_path() {
+    let documents = ringed();
+    let base = [documents.0, documents.1, documents.2];
+    assert!(evaluate(&base[0], &base[1], &base[2]).is_ok());
+
+    let error_without = |document: usize, pointer: &str, key: &str| {
+        let mut documents = base.clone();
+        documents[document]
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        let [problem, plan, placement] = documents;
+        evaluate(&problem, &plan, &placement).unwrap_err()
+    };
+    let ring = json!({"wall": 10, "clearance": 5});
+    let openings = |n: usize| -> Json {
+        (0..n)
+            .map(|i| json!({"side": "top", "start": 10 + 4 * i, "end": 12 + 4 * i}))
+            .collect()
+    };
+    let cases = [
+        // (document, JSON pointer, replacement, error prefix; empty when the documents accept it)
+        (0, "/blocks/0/ring/wall", json!(0), "problem: blocks[0].ring.wall: 0 is outside 1..=1073741824"),
+        (0, "/blocks/0/ring/wall", json!(-1), "problem: blocks[0].ring.wall: -1 is outside 1..=1073741824"),
+        (0, "/blocks/0/ring/wall", json!(150), "problem: blocks[0].ring.wall: leaves no cavity inside a 300 × 200 bbox"),
+        (0, "/blocks/0/ring/clearance", json!(-1), "problem: blocks[0].ring.clearance: -1 is outside 0..=1073741824"),
+        (0, "/blocks/0/ring/clearance", json!(140), "problem: blocks[0].ring.clearance: leaves no room for a member inside the 280 × 180 cavity with a wall of 10"),
+        (0, "/blocks/0/ring/clearance", json!(1 << 30), "problem: blocks[0].ring.clearance: leaves no room for a member"),
+        (0, "/blocks/0/ring/clearance", json!(0), ""),
+        (0, "/blocks/0/ring/openings/0/end", json!(80), "problem: blocks[0].ring.openings[0].end: needs to be greater than start"),
+        (0, "/blocks/0/ring/openings/0/start", json!(0), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must lie strictly within 0 < start and end < 200, so the corners stay solid"),
+        (0, "/blocks/0/ring/openings/0/end", json!(200), "problem: blocks[0].ring.openings[0].start: the opening on the left wall must lie strictly within 0 < start and end < 200"),
+        (0, "/blocks/0/ring/openings/1", json!({"side": "left", "start": 100, "end": 140}), "problem: blocks[0].ring.openings[1].start: overlaps openings[0] on the left wall"),
+        (0, "/blocks/0/ring/openings/0/start", json!((1 << 30) + 1), "problem: blocks[0].ring.openings[0].start: 1073741825 is outside -1073741824..=1073741824"),
+        (0, "/blocks/0/ring/openings", openings(33), "problem: blocks[0].ring.openings: at most 32 openings"),
+        (0, "/blocks/0/ring/openings", openings(32), ""),
+        (0, "/blocks/0/ring/openings/0/side", json!({"left": 1}), "problem: blocks[0].ring.openings[0].side: invalid type: map, expected a string"),
+        (0, "/blocks/0/ring/openings/0", json!([1]), "problem: blocks[0].ring.openings[0]: invalid type: sequence, expected an object"),
+        (0, "/blocks/0/ring", json!(10), "problem: blocks[0].ring: invalid type: integer `10`, expected an object"),
+        (0, "/blocks/0/ring/depth", json!(1), "problem: blocks[0].ring"),
+        (
+            0,
+            "/blocks/0",
+            json!({"id": "guard", "ring": ring, "variants": [
+                {"variant_id": "a", "bbox": {"x0": 0, "y0": 0, "x1": 300, "y1": 200}}]}),
+            "problem: blocks[0].ring: a ring is rigid: it has bbox and no variants"
+        ),
+        (0, "/blocks/0/bbox/x1", json!((1 << 30) + 1), "problem: blocks[0].bbox.x1: 1073741825 is outside -1073741824..=1073741824"),
+        (0, "/spacings", json!([{"a": "guard", "b": "left", "min": 3}]), "problem: spacings[0]: \"guard\" encloses \"left\"; the ring's clearance governs their gap, not a pair spacing"),
+        (0, "/spacings", json!([{"a": "left", "b": "guard", "min": 3}]), "problem: spacings[0]: \"guard\" encloses \"left\""),
+        (0, "/spacings", json!([{"a": "left", "b": "tail", "min": 3}]), ""),
+        (0, "/symmetry_axes/0/self_symmetric", json!(["guard"]), "problem: symmetry_axes[0].self_symmetric[0]: ring \"guard\" cannot be mirrored or centred on a symmetry axis"),
+        (0, "/symmetry_axes/0/pairs/0/b", json!("cap"), "problem: symmetry_axes[0].pairs[0].b: \"cap\" lies outside every ring but \"left\", on the same axis, is enclosed by ring \"guard\"; a symmetry axis lies wholly inside one ring or wholly outside every ring"),
+        (0, "/symmetry_axes/0/self_symmetric", json!(["cap"]), "problem: symmetry_axes[0].self_symmetric[0]: \"cap\" lies outside every ring but \"left\""),
+        (1, "/device_groups/0/encloses/0", json!("nope"), "layout plan: device_groups[0].encloses[0]: unknown device group \"nope\""),
+        (1, "/device_groups/0/encloses/1", json!("left"), "layout plan: device_groups[0].encloses[1]: duplicate \"left\""),
+        (1, "/device_groups/0/encloses/0", json!("guard"), "layout plan: device_groups[0].encloses[0]: \"guard\" encloses itself"),
+        (1, "/device_groups/0/encloses", json!([]), "problem: blocks[0].ring: the layout plan's group encloses nothing; a ring needs a nonempty encloses"),
+    ];
+    for (document, pointer, replacement, expected) in cases {
+        let mut documents = base.clone();
+        // A field the document lacks yet is added to its parent.
+        if documents[document].pointer_mut(pointer).is_some() {
+            *documents[document].pointer_mut(pointer).unwrap() = replacement;
+        } else {
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            documents[document]
+                .pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.to_owned(), replacement);
+        }
+        let [problem, plan, placement] = documents;
+        let result = evaluate(&problem, &plan, &placement);
+        if expected.is_empty() {
+            assert!(result.unwrap().satisfied, "{pointer}");
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.starts_with(expected), "{pointer}: {error}");
+        }
+    }
+    assert_eq!(
+        error_without(0, "/blocks/0", "ring"),
+        "problem: blocks[0]: needs ring: the layout plan says this group encloses other groups"
+    );
+    assert!(error_without(1, "/device_groups/0", "encloses")
+        .starts_with("problem: blocks[0].ring: the layout plan's group encloses nothing"));
+
+    // Nested and cyclic rings, and a block two rings claim.
+    let (mut problem, plan, mut placement) = ringed();
+    let mut nested = plan.clone();
+    nested["device_groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "outer", "encloses": ["guard"]}));
+    assert_eq!(
+        evaluate(&problem, &nested, &placement).unwrap_err(),
+        "layout plan: device_groups[5].encloses[0]: ring \"guard\" encloses other groups; nested rings are not supported"
+    );
+    // A cycle: the outer ring is itself enclosed by the ring it encloses.
+    nested["device_groups"][0]["encloses"] = json!(["left", "right", "tail", "outer"]);
+    assert_eq!(
+        evaluate(&problem, &nested, &placement).unwrap_err(),
+        "layout plan: device_groups[0].encloses[3]: ring \"outer\" encloses other groups; nested rings are not supported"
+    );
+    // The same cycle with the outer ring first in the plan.
+    let mut swapped = nested.clone();
+    swapped["device_groups"].as_array_mut().unwrap().swap(0, 5);
+    assert_eq!(
+        evaluate(&problem, &swapped, &placement).unwrap_err(),
+        "layout plan: device_groups[0].encloses[0]: ring \"guard\" encloses other groups; nested rings are not supported"
+    );
+    // Two rings claim one block.
+    let mut twice = plan.clone();
+    twice["device_groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "second", "encloses": ["tail", "cap"]}));
+    problem["blocks"].as_array_mut().unwrap().push(json!({
+        "id": "second", "bbox": {"x0": 0, "y0": 0, "x1": 100, "y1": 100}, "ring": {"wall": 5, "clearance": 0}
+    }));
+    placement["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "second", "x": 0, "y": 1000}));
+    assert_eq!(
+        evaluate(&problem, &twice, &placement).unwrap_err(),
+        "layout plan: device_groups[5].encloses[0]: \"tail\" is already enclosed by ring \"guard\""
     );
 }

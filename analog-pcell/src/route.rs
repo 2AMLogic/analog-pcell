@@ -280,11 +280,18 @@ pub struct Report {
 /// starts a bounded search over their orders, the pairs' routes fixed; see
 /// [`OrderSearch`]. When it succeeds the routes are in the successful order,
 /// and when it does not the failure is that of the pass in `nets` order.
+///
+/// A plan with a ring is an input error before anything is routed: no wire
+/// here knows an opening, and a ring judged by its solid box would shut its
+/// own cavity.
 pub fn route(
     problem: &Problem,
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, InputError> {
+    // A wire may cross a ring's walls only through an opening, which no
+    // route here knows about.
+    validate::refuse_rings(plan, "routing")?;
     let resolved = validate::resolve(problem, plan, placement)?;
     let routing = problem
         .routing

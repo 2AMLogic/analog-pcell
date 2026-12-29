@@ -53,6 +53,9 @@ and every input `emit` refuses are in
   neither `bbox` nor `pins` of its own: a placement selects one of its
   shapes, which supplies the whole box and every pin. A block with both
   `bbox` and `variants`, or with `pins` and `variants`, is an error.
+- A plan group whose `encloses` is nonempty is a **ring**: a rigid block that
+  carries `ring`, the frame it draws around the groups it encloses
+  ([Guard rings](#guard-rings-encloses-and-ring)).
 - Unknown fields in the problem, placement and pattern request documents are
   errors. Errors name
   the document and the JSON path, for example
@@ -63,6 +66,9 @@ and every input `emit` refuses are in
   ignored, and the plan is not validated: `klayout-tools` does that.
   Both `schema` and `device_groups[].orientation` may be omitted. When
   supplied, each must be a JSON string. An explicit `null` is an error.
+  `encloses` names other device groups of the same plan. An unknown member,
+  one named twice, the ring itself, a ring (nested rings are not supported)
+  and a block a second ring already claims are errors at the member's path.
 
 ## Problem document (`analog-pcell.problem/1`)
 
@@ -80,14 +86,18 @@ and every input `emit` refuses are in
 | `blocks[].variants[].pins[]` | no | As `blocks[].pins[]`, for this shape. Nets name pins, so every variant of a block offers every pin a net names on it, with its `layer` when `routing` is present. |
 | `blocks[].variants[].params` | no | The generator parameters that drew the shape, as a JSON object. Metadata: nothing reads it. The selected `variant_id` lets a caller recover it from the problem. |
 | `blocks[].obstructs[]` | when `routing` is present | Routing layers the block draws on. A wire on one of them may not enter the block's bounding box, kept that layer's `spacing` away. `[]` when the block draws on neither; absent otherwise. The box is that of the selected shape. |
+| `blocks[].ring` | for a ring | `{wall, clearance, openings}`: the frame the block draws around the groups its plan entry `encloses`. An error on a block whose plan entry encloses nothing, and on a block with `variants`: a ring is rigid. |
+| `blocks[].ring.wall` | yes | Thickness of each of the four walls, from 1 to 2^30, leaving a cavity of positive area inside `bbox`. |
+| `blocks[].ring.clearance` | yes | Least gap between a member's bounding box and the inner face of the walls, from 0 to 2^30, leaving room for a member inside the cavity. |
+| `blocks[].ring.openings[]` | no | `{side, start, end}`: a gap through one wall, where a wire may later pass. `side` is `left`, `right`, `bottom` or `top`. `start` and `end` give its extent along that wall in the block's local frame: `y` on the left and right walls, `x` on the bottom and top walls. It lies strictly inside the wall, so that the corners stay solid, with `start < end`, and two openings on one wall do not overlap. At most 32. An opening reserves access only: no check reads it, and no device may occupy the frame or leave the cavity through one. |
 | `blocks[].pins[]` | no | `{name, x, y, layer}` in the same frame, for a rigid block only. The placer measures their wirelength; no placement check uses them. `layer` names a routing layer and is needed on every pin of a net when `routing` is present. |
 | `min_spacing` | no (0) | Required gap between any two blocks. |
-| `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. |
-| `symmetry_axes[]` | no | `{id, axis, pairs, self_symmetric}`. `axis` is `"vertical"` or `"horizontal"`; `pairs` is a list of `{a, b}`; `self_symmetric` is a list of block ids. A block appears at most once per axis. The two blocks of a pair are both rigid or both variant-bearing, with the same set of `variant_id`s: a pair selects one shape for both. |
+| `spacings[]` | no | `{a, b, min}`: replaces `min_spacing` for that pair, in either order. `min: 0` allows abutment. It applies between a ring and the blocks outside it, and among a ring's members. Between a ring and one of its own members it is an error: the ring's `clearance` governs that gap. |
+| `symmetry_axes[]` | no | `{id, axis, pairs, self_symmetric}`. `axis` is `"vertical"` or `"horizontal"`; `pairs` is a list of `{a, b}`; `self_symmetric` is a list of block ids. A block appears at most once per axis. The two blocks of a pair are both rigid or both variant-bearing, with the same set of `variant_id`s: a pair selects one shape for both. Every member of an axis lies inside one ring or outside every ring: a pair split by a ring's wall, and an axis named for a ring itself, are errors. So a ring holds a complete mirrored pair or a complete symmetry island, never half of one. |
 | `proximity_groups[]` | no | `{id, blocks, max_gap}` with at least two blocks. |
 | `alignments[]` | no | `{id, edge, blocks}` with at least two blocks. `edge` is `left`, `right`, `bottom`, `top`, `center_x` or `center_y`. |
-| `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block. |
-| `outline` | no | `{x0, y0, x1, y1}`, the rectangle in the placed frame that every block must lie inside. It also bounds the placer's search for a proof that keep-outs leave no room. |
+| `keep_outs[]` | no | `{id, rect}`, the rectangle being in the placed frame. It applies to every block; for a ring, to its walls. |
+| `outline` | no | `{x0, y0, x1, y1}`, the rectangle in the placed frame that every block must lie inside, a ring by its outer rectangle. It also bounds the placer's search for a proof that keep-outs leave no room. |
 | `nets[]` | no | `{name, pins, current}` with at least two `pins`, each `{block, pin}` naming a declared pin of that block. A pin is on at most one net. No placement check uses them; the placer reports their wirelength. `current` is optional, at least 0: the whole current the net carries, in an integer unit the caller chooses. It sizes the net's wires when the problem routes (Width and vias, below). |
 | `routing` | no | The router's setup, below. Absent when nothing is routed; `obstructs` and a pin's `layer` are then errors. |
 | `routing.layers[]` | yes | Exactly two, the lower first: `{id, width, spacing, sheet_resistance, max_current_per_width}`. `width` is at least 1; `spacing` at least 0; `sheet_resistance` is in milliohms per square; `max_current_per_width` is optional, at least 1, the most current one database unit of width carries, in the nets' unit. Every layer needs it when any net has a `current`. A wire may run in either direction on either layer. |
@@ -118,20 +128,109 @@ database unit is exact. The axis position is part of the placement because a
 solver chooses it. Without a stated position, moving one block of a lone pair
 would only move the implied axis.
 
+A ring is placed like any rigid block: one `x`, `y` and `orientation`, and
+nothing else in the placement says that it is a ring. Its frame in the placed
+layout follows from that entry and its `ring`.
+
+### Guard rings (`encloses` and `ring`)
+
+A guard ring is declared in two places. The layout plan says which groups a
+group encloses; the problem's block for that group says what the ring looks
+like. The enclosure is **flat**: the members are ordinary groups, no ring is
+itself enclosed, and no group is enclosed twice.
+
+- **Outer rectangle.** The ring block's `bbox`, oriented about its local
+  origin and translated by its entry, like any block. All of it belongs to the
+  ring and to its members: no other block may share area with it, whether it
+  touches a wall from inside the cavity or sits wholly within it. Touching it
+  from outside is no intrusion; the spacing rule decides whether the gap is
+  enough.
+- **Cavity.** The outer rectangle less `wall` on every side. The walls are
+  the ring's material.
+- **Members' rectangle.** The cavity less `clearance` on every side. Every
+  enclosed block's placed bounding box lies inside it, whatever its
+  orientation. The ring's clearance replaces `min_spacing` between the ring
+  and a member; the members keep every constraint they have on one another
+  and on the blocks outside the ring.
+- **Symmetry.** An axis whose members a ring encloses lies across its cavity:
+  a vertical axis has `2 × cavity.x0 <= twice_position <= 2 × cavity.x1`, a
+  horizontal one the same on `y`.
+- **Keep-outs and outline.** A keep-out may lie in the cavity, where no wall
+  is: only the walls must clear it. The outer rectangle must lie inside the
+  outline.
+- **Openings.** `{side, start, end}` in the block's local frame, turned with
+  the block: a `mirror_x` ring has its `left` opening on its placed right
+  wall. They reserve access for wires and change nothing a device is judged by.
+
+The complete example is
+[`analog-pcell/tests/fixtures/ring/`](../analog-pcell/tests/fixtures/ring).
+The plan encloses three groups:
+
+```json
+{"schema": "klt.layout_plan.request/1", "device_groups": [
+  {"id": "guard", "encloses": ["left", "right", "tail"]},
+  {"id": "left"}, {"id": "right"}, {"id": "tail"}, {"id": "cap"}]}
+```
+
+The ring is 300 × 200 with walls of 10, a clearance of 5 and two openings; the
+pair `left`, `right` mirrors about a vertical axis, and `cap` is outside the
+ring (`ring/problem.json`):
+
+```json
+{"schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+ "blocks": [
+  {"id": "guard", "bbox": {"x0": 0, "y0": 0, "x1": 300, "y1": 200},
+   "ring": {"wall": 10, "clearance": 5, "openings": [
+     {"side": "left", "start": 80, "end": 120}, {"side": "top", "start": 140, "end": 160}]}},
+  {"id": "left", "bbox": {"x0": 0, "y0": 0, "x1": 100, "y1": 50}},
+  {"id": "right", "bbox": {"x0": 0, "y0": 0, "x1": 100, "y1": 50}},
+  {"id": "tail", "bbox": {"x0": 0, "y0": 0, "x1": 80, "y1": 40}},
+  {"id": "cap", "bbox": {"x0": 0, "y0": 0, "x1": 60, "y1": 60}}],
+ "min_spacing": 5,
+ "symmetry_axes": [{"id": "diff", "axis": "vertical", "pairs": [{"a": "left", "b": "right"}]}]}
+```
+
+A placement the checker accepts (`ring/pass.json`; the pins are omitted here):
+
+```json
+{"schema": "analog-pcell.placement/1", "dbu_nm": 1,
+ "blocks": [
+  {"id": "guard", "x": 65, "y": 0},
+  {"id": "left", "x": 80, "y": 15},
+  {"id": "right", "x": 285, "y": 15, "orientation": "mirror_x"},
+  {"id": "tail", "x": 80, "y": 70},
+  {"id": "cap", "x": 0, "y": 0}],
+ "axes": [{"id": "diff", "twice_position": 365}]}
+```
+
+The ring's entry gives its frame: the outer rectangle 65..365 × 0..200, the
+cavity 75..355 × 10..190 and the members' rectangle 80..350 × 15..185. `left`
+lies at 80..180 × 15..65 and `right`, mirrored, at 185..285 × 15..65: both
+touch the members' rectangle, which is exactly the clearance, and their
+doubled centres sum to 365, the axis at x = 182.5, inside the cavity. `tail`
+is at 80..160 × 70..110. `cap` lies at 0..60 × 0..60, 5 from the ring's outer
+rectangle. The opening on the local left wall spans y 80..120 at x 0..10,
+which the entry puts at x 65..75; the one on the top wall spans x 205..225 at
+y 190..200. The same ring with `orientation: "mirror_x"` and `x = 365` covers
+the same outer rectangle, and its left opening is then on the placed right
+wall, x 355..365.
+
 ## Checks
 
-All checks use each block's placed bounding box: for a variant-bearing block, that of the shape its entry selects.
+All checks use each block's placed bounding box: for a variant-bearing block, that of the shape its entry selects. A
+variant-bearing member of a ring is held to the members' rectangle by the shape it selects.
 
 | Kind | Rule | `quantity` |
 | --- | --- | --- |
-| `overlap` | No two blocks share area. Touching edges or corners is not overlap. | `overlap_area` |
-| `spacing` | The gap is at least the pair's minimum. The gap is the larger of the horizontal and vertical separations, 0 when touching. It never exceeds the Euclidean distance, so it is the stricter rule at corners. An overlapping pair has a gap of 0, so with a positive minimum it is reported as both `overlap` and `spacing`; with a minimum of 0, as `overlap` only. | `gap` |
+| `overlap` | No two blocks share area. Touching edges or corners is not overlap. A ring takes part by its outer rectangle, against every block but its own members. | `overlap_area` |
+| `spacing` | The gap is at least the pair's minimum. The gap is the larger of the horizontal and vertical separations, 0 when touching. It never exceeds the Euclidean distance, so it is the stricter rule at corners. An overlapping pair has a gap of 0, so with a positive minimum it is reported as both `overlap` and `spacing`; with a minimum of 0, as `overlap` only. A ring and the blocks outside it are a pair; a ring and one of its members are not, and the ring's `clearance` stands in for that gap. | `gap` |
 | `symmetry`, pair | The two blocks select the same `variant_id`: `measured` is the id `b` selects and `required` the id `a` does, both as strings; a rigid pair selects nothing and has no `variant` entry. Then, for a vertical axis: the doubled x centres of `a` and `b` sum to `2 * twice_position`; their y centres, widths and heights are equal; and `b` is oriented as the mirror image of `a`. A horizontal axis swaps x and y. | `variant`, `twice_center_sum`, `twice_center_offset`, `width_difference`, `height_difference`, `orientation` |
 | `symmetry`, self | The doubled centre across the axis equals `twice_position`. Any orientation is allowed. | `twice_center` |
 | `proximity` | The gap (as for `spacing`) between every two members is at most `max_gap`. | `gap` |
 | `alignment` | Every block's named edge or centre is on the same line as the first block's. Centres are compared doubled. | `edge_position`, `twice_center_position` |
-| `keep_out` | No block shares area with the rectangle. Touching is allowed. | `overlap_area` |
+| `keep_out` | No block shares area with the rectangle. Touching is allowed. A ring is judged by its walls: the area it shares less the area its cavity shares. | `overlap_area` |
 | `outline` | Every block lies inside the rectangle. | `outside_area` |
+| `enclosure` | For each ring, in the plan's order: every block the plan says it encloses lies inside the members' rectangle, cavity less `clearance`; no other block shares area with the outer rectangle, from within the cavity as much as across a wall; and a symmetry axis of its members lies across the cavity. A member that straddles a wall and a member outside the ring altogether are the same defect: the area outside the members' rectangle. | `outside_area` for a member, `overlap_area` for another block, `twice_axis_position` for an axis, `at_least` or `at_most` the cavity's doubled edge |
 
 ## Report (`analog-pcell.check/1`)
 
@@ -158,9 +257,28 @@ All checks use each block's placed bounding box: for a variant-bearing block, th
 
 `violations` lists at most `max_violations` entries; `violation_count` counts all
 of them. They are grouped in the order overlap, spacing, symmetry, proximity,
-alignment, keep-out, outline, and follow document order within a group. The
-same inputs give the same bytes. `relation` is `equal`, `at_least` or
-`at_most`. `constraint` is absent for `overlap`, `spacing` and `outline`.
+alignment, keep-out, outline, enclosure, and follow document order within a
+group. The same inputs give the same bytes. `relation` is `equal`, `at_least`
+or `at_most`. `constraint` is absent for `overlap`, `spacing` and `outline`;
+for `enclosure` it is the ring's id, and `blocks` names the member or the
+other block, or every member of the axis.
+
+An enclosure defect reads, for example:
+
+```json
+{
+  "kind": "enclosure",
+  "constraint": "guard",
+  "blocks": ["tail"],
+  "quantity": "outside_area",
+  "measured": 40,
+  "relation": "equal",
+  "required": 0
+}
+```
+
+`tail` is one unit too near the left wall: a strip 1 × 40 lies outside the
+members' rectangle.
 
 ## Placer report (`analog-pcell.place/1`)
 
@@ -226,7 +344,7 @@ A `cause` is `{kind, ...}` with one of these kinds:
 
 | Kind | Proof | Fields |
 | --- | --- | --- |
-| `no_legal_position` | The problem has an outline, and no orientation of any shape of the block fits inside it without covering a keep-out. The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. | `block` |
+| `no_legal_position` | The problem has an outline, and no orientation of any shape of the block fits inside it without covering a keep-out (for a ring: no position of its walls). The left and bottom edges of the legal positions are the outline's and the keep-outs', so these are tried exhaustively. Or the block is enclosed by a ring and no shape of it fits inside the ring's members' rectangle. | `block` |
 | `pair_size` | The two blocks of the pair share no variant of one width and height, so their boxes can never mirror. | `axis`, `a`, `b` |
 | `parity` | No choice of shapes gives the self-symmetric blocks of the axis one parity of extent across it, so no axis position is exact for all of them. | `axis` |
 | `two_axes` | The block belongs to two symmetry axes. (`unsupported`) | `block`, `axes` |
@@ -254,6 +372,17 @@ A `cause` is `{kind, ...}` with one of these kinds:
 - **Blocks are not rotated.** A block keeps orientation `none`, except the
   second block of a pair, which takes the mirrored orientation. Pins follow,
   those of the selected shape when the block has variants.
+- **A ring is one item of the floorplan, of its outer rectangle**, and its
+  cavity is a floorplan of its own: the members in no axis and the axes inside
+  it are packed from the lower-left of the members' rectangle, so a member
+  never touches a wall, and the axis of an island inside it lies within the
+  cavity. The ring's gap to another item is the widest gap any of its members
+  asks of that item's blocks, less the walls and the clearance behind which the
+  members sit. `area` is the bounding box of the outer rectangles with every
+  other block; `dead_space` counts the walls as the ring's material and the
+  cavity as the members' room, so nothing is counted twice. A keep-out in the
+  cavity and the members around it are a cost, as for any block, so a feasible
+  problem there can end `exhausted`.
 
 ### Variants and the exact search
 
@@ -268,11 +397,12 @@ other variant-bearing blocks, are selected by the search:
   own. The groups are ordered: each axis's pairs in axis then pair order,
   then the remaining variant-bearing blocks in block order.
 - **Domain.** Every way the groups have of selecting a shape, with every
-  sequence pair of the floorplan and of each island half, as the seeded
-  search moves them. With `n` items (the blocks in no axis, and one per
-  axis), `m` half-items of an axis (its pairs and its centred blocks) and
-  `p` pairs on it, the work is `(n!)² × ∏(m! × p!) × ∏(shapes per group)`
-  candidates. A selection under which the centred blocks of an axis differ
+  sequence pair of the floorplan, of each island half and of each ring's
+  cavity, as the seeded search moves them. With `n` items (the blocks in no
+  axis and no ring, one per axis and one per ring), `m` half-items of an axis
+  (its pairs and its centred blocks), `p` pairs on it and `c` items in a
+  ring's cavity, the work is `(n!)² × ∏(m! × p!) × ∏(c!)² × ∏(shapes per
+  group)` candidates. A selection under which the centred blocks of an axis differ
   in the parity of their extent across it has no legal candidate, since no
   axis position centres all of them, and is skipped.
 - **Work bound.** At most 1 048 576 candidates (`MAX_EXACT_CANDIDATES`).
@@ -293,7 +423,8 @@ other variant-bearing blocks, are selected by the search:
   its pair items, the last varying fastest. Each sequence runs through its
   permutations in lexicographic order, the plain order first. The whole
   placement is not nudged: it is translated as every candidate is, its
-  lower-left corner to the outline's, or to the origin.
+  lower-left corner to the outline's, or to the origin; then each ring's
+  cavity, its `x` sequence and its `y` sequence.
 - **Outcome.** The checker judges the best candidate as for the seeded
   search: `placed`, or `exhausted` with `broken` naming what it still broke.
   The proofs of `pair_size`, `parity` and `no_legal_position` consider every
@@ -306,6 +437,13 @@ prints a placement of the same topology whose bounding box has the least width
 and the least height. A placement that breaks a constraint is not compacted.
 With `--routes <file>` (in the library, `compact_routes`) it stretches the
 placement's routes with it: see [Compacting routes](#compacting-routes).
+
+A plan with a ring is refused after the checker has passed the placement:
+compaction does not model a ring's walls, so it cannot certify a result that
+keeps them. The error is an input error at the ring's `encloses`, exit status
+2: `compaction does not support enclosure (guard rings): ring "guard"
+encloses other groups`. `compact_routes` refuses the same way, before any
+route is read.
 
 ### What is held fixed
 
@@ -539,7 +677,14 @@ refuse the compacted placement, and `check_routes` does not require either.
 
 A problem with `routing` is routed by `analog-pcell route` over a two-layer
 grid. The routed nets are those of `routing.pairs` and, with
-`routing.route_unpaired`, every other net of `nets[]`. With no pair and the
+`routing.route_unpaired`, every other net of `nets[]`.
+
+A plan with a ring is refused by `route` and by `check_routes`, before any
+route is read, with an input error at the ring's `encloses` (exit status 2):
+`routing does not support enclosure (guard rings): ring "guard" encloses other
+groups`. The router knows a block by its solid bounding box, which for a ring
+would stand for its walls and shut the cavity; the openings are not routes
+yet. Routing through them is the next step. With no pair and the
 flag off there is nothing to route and the report is empty. The
 outline is the routing region, so it is required: a node exists wherever the
 widest wire any routed net draws fits inside it, and at most 262 144 nodes
@@ -1060,8 +1205,12 @@ arithmetic is used.
 - The plan's `topology`, which concerns the inside of a block. A pattern is
   made from a pattern request, not from the plan's `common_centroid`
   topology.
-- **Enclosure is not supported.** A plan with a non-empty `encloses` (a guard
-  ring) is an error, because a ring cannot be judged by its bounding box.
+- **The enclosure is flat.** Nested rings, a ring two rings claim, a ring that
+  is itself mirrored or centred on a symmetry axis, and a symmetry axis that a
+  ring's wall splits are errors, not unchecked intent. A ring is not rotated by
+  the placer and has no variants. A ring's openings are validated and placed
+  but no wire uses them: `route`, `check_routes`, `compact` and `emit` refuse
+  a ringed document rather than approximate it ([`docs/klt-contract.md`](klt-contract.md)).
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.
 - **A pin's shape is a square** of its layer's wire width about its position.
   The shape the device drew is not in the problem document.

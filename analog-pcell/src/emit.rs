@@ -465,6 +465,11 @@ pub enum EmitError {
     RoutingPairs(Vec<NetPair>),
     /// The problem's two-layer routing rules cannot be carried into the request.
     RoutingConstraints,
+    /// The plan has a ring. `klt.gen_compose.request/1` cannot say that a
+    /// ring's footprint encloses its members, so `options.check_placement`
+    /// would refuse the ring against each of them, and without the gate the
+    /// request could compose an unchecked overlap.
+    Enclosure { rings: Vec<String> },
     /// The routes break a rule of the route checker. Its report says which.
     RouteViolations(RouteCheckReport),
     /// Nets of the problem with no route in the routes document, which `klt`
@@ -570,6 +575,11 @@ impl fmt::Display for EmitError {
             EmitError::RoutingConstraints => write!(
                 f,
                 "klt gen-compose cannot preserve the problem's routing.layers, routing.via, routing.grid, block obstructions or pin layers; omit routing from the compose setup to emit without metal"
+            ),
+            EmitError::Enclosure { rings } => write!(
+                f,
+                "the layout plan has guard ring(s) {}; klt.gen_compose.request/1 has no way to say a ring encloses its members, so options.check_placement would refuse the ring against each of them and without the gate no check would; emit writes no request",
+                rings.join(", ")
             ),
             EmitError::RouteViolations(report) => write!(
                 f,
@@ -860,6 +870,11 @@ fn report_path<'a>(setup: &'a ComposeSetup, block: &str, variant: Option<&str>) 
 /// the generator grids. A pair is then no longer refused and neither are the
 /// two-layer rules, which the routes carry; `emit` does not judge whether a
 /// pair's routes mirror each other, which the route report says.
+///
+/// A plan with a ring is refused with [`EmitError::Enclosure`], whatever the
+/// routes: `klt.gen_compose.request/1` has no way to say that a ring's
+/// footprint encloses its members, so its placement gate would refuse the
+/// ring against each of them.
 pub fn emit(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -875,6 +890,17 @@ pub fn emit(
     }
     if !report.unchecked.is_empty() {
         return Err(EmitError::Unchecked(report.unchecked.clone()));
+    }
+    // klt's placement gate judges solid footprints: a ring and a member of
+    // its own intersect. No request can carry the enclosure, so none is written.
+    let rings: Vec<String> = plan
+        .device_groups
+        .iter()
+        .filter(|group| !group.encloses.is_empty())
+        .map(|group| group.id.clone())
+        .collect();
+    if !rings.is_empty() {
+        return Err(EmitError::Enclosure { rings });
     }
     check_setup(setup, problem)?;
     if let Some(routes) = routes {

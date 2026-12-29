@@ -1,0 +1,95 @@
+{
+  "schema": "analog-pcell.problem/1",
+  "dbu_nm": 1,
+  "layout_plan": "plan.json",
+  "blocks": [
+    {
+      "id": "guard",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 300,
+        "y1": 200
+      },
+      "ring": {
+        "wall": 10,
+        "clearance": 5,
+        "openings": [
+          {
+            "side": "left",
+            "start": 80,
+            "end": 120
+          },
+          {
+            "side": "top",
+            "start": 140,
+            "end": 160
+          }
+        ]
+      }
+    },
+    {
+      "id": "left",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "pins": [
+        {
+          "name": "G",
+          "x": 10,
+          "y": 25
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 100,
+        "y1": 50
+      },
+      "pins": [
+        {
+          "name": "G",
+          "x": 10,
+          "y": 25
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 80,
+        "y1": 40
+      }
+    },
+    {
+      "id": "cap",
+      "bbox": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 60,
+        "y1": 60
+      }
+    }
+  ],
+  "min_spacing": 5,
+  "symmetry_axes": [
+    {
+      "id": "diff",
+      "axis": "vertical",
+      "pairs": [
+        {
+          "a": "left",
+          "b": "right"
+        }
+      ]
+    }
+  ]
+}

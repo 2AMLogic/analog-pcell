@@ -18,6 +18,9 @@ pub const ROUTES_SCHEMA: &str = "analog-pcell.routes/1";
 /// The bound keeps every sum, doubled coordinate and overlap area in `i64`.
 pub const MAX_COORDINATE: i64 = 1 << 30;
 
+/// Most openings one ring declares.
+pub const MAX_RING_OPENINGS: usize = 32;
+
 json_object! {
     /// An axis-aligned rectangle with `x0 < x1` and `y0 < y1`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -98,6 +101,73 @@ json_object! {
         #[serialize(skip_serializing_if = "Option::is_none")]
         #[serde(default, deserialize_with = "present")]
         pub obstructs: Option<Vec<String>>,
+        /// The guard ring the block draws around the groups its layout-plan
+        /// entry `encloses`. Present exactly when that list is nonempty; a
+        /// ring is rigid, so it has `bbox` and no `variants`.
+        #[serialize(skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "present")]
+        pub ring: Option<Ring>,
+    }
+}
+
+string_enum! {
+    /// Which wall of a ring's frame an opening cuts.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Wall {
+        /// The wall along `bbox.y0`..`bbox.y1` at `bbox.x0`.
+        Left => "left",
+        /// The wall along `bbox.y0`..`bbox.y1` at `bbox.x1`.
+        Right => "right",
+        /// The wall along `bbox.x0`..`bbox.x1` at `bbox.y0`.
+        Bottom => "bottom",
+        /// The wall along `bbox.x0`..`bbox.x1` at `bbox.y1`.
+        Top => "top",
+    }
+}
+
+impl Wall {
+    /// The JSON spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Wall::Left => "left",
+            Wall::Right => "right",
+            Wall::Bottom => "bottom",
+            Wall::Top => "top",
+        }
+    }
+}
+
+json_object! {
+    /// A gap through one wall of a ring, where a wire may later pass.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RingOpening {
+        /// The wall it cuts.
+        pub side: Wall,
+        /// Where it starts along that wall, in the block's local frame: at
+        /// that `y` on the left and right walls, at that `x` on the bottom
+        /// and top walls.
+        pub start: i64,
+        /// Where it ends along the wall; greater than `start`.
+        pub end: i64,
+    }
+}
+
+json_object! {
+    /// The rectangular frame a ring block draws around the groups it encloses.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Ring {
+        /// Thickness of each of the four walls, in database units; at least 1.
+        pub wall: i64,
+        /// Least gap between a member's bounding box and the inner face of
+        /// the walls; at least 0.
+        pub clearance: i64,
+        /// Gaps where wires may later pass, at most [`MAX_RING_OPENINGS`].
+        /// They reserve access only: no device may occupy the frame or leave
+        /// the cavity through one.
+        #[serde(default)]
+        pub openings: Vec<RingOpening>,
     }
 }
 
@@ -570,7 +640,9 @@ json_object! {
     pub struct DeviceGroup {
         /// Group id; a block has the same id.
         pub id: String,
-        /// Groups this one surrounds. Not supported: see [`check`](crate::check()).
+        /// Groups this one surrounds. Nonempty makes the group a ring: its
+        /// block then carries `ring`, and [`check`](crate::check()) judges
+        /// the enclosure.
         #[serde(default)]
         pub encloses: Vec<String>,
         /// Orientation the plan declares. Not checked.

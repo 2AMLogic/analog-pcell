@@ -249,13 +249,18 @@ impl Found {
 /// `width` says, or its layer's width when absent, and must be at least what
 /// its net's current needs there. A net without a route is not checked for
 /// an open, but its pins still take part in the short and spacing rules.
-/// Returns an error, not a report, when the documents are inconsistent.
+/// Returns an error, not a report, when the documents are inconsistent, and
+/// for a plan with a ring, whatever the routes: a ring judged by its solid
+/// box would stand for walls where a cavity is.
 pub fn check_routes(
     problem: &Problem,
     plan: &LayoutPlan,
     placement: &Placement,
     routes: &Routes,
 ) -> Result<Report, InputError> {
+    // Even a route wholly inside a cavity is refused: the solid box the
+    // rules here give a ring would stand for its walls.
+    validate::refuse_rings(plan, "routing")?;
     let resolved = validate::resolve(problem, plan, placement)?;
     let routing = problem
         .routing

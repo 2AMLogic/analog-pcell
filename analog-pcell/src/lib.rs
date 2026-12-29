@@ -6,7 +6,9 @@
 //! judges its routes, a compactor that shrinks a legal placement and
 //! certifies what holds its size, with the verifier of that certificate, a generator of unit-cell patterns for ratioed devices
 //! with the measurements that rank them, and the writer of a `klt gen-compose`
-//! request from a checked placement. The documents and every measurement are
+//! request from a checked placement. A guard ring around the groups a plan
+//! says it `encloses` is checked and placed; the router, the compactor and
+//! the emitter refuse it until they can keep its walls. The documents and every measurement are
 //! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.
 //!
 //! ```
@@ -125,9 +127,9 @@ pub use error::{Document, InputError};
 pub use model::{
     Alignment, Axis, AxisPosition, Block, DeviceGroup, Edge, KeepOut, Layer, LayoutPlan, Net,
     NetPair, NetPin, Orientation, Pair, Pin, PlacedBlock, Placement, Point, Problem,
-    ProximityGroup, Rect, Route, Routes, Routing, RoutingGrid, Segment, Spacing, SymmetryAxis,
-    Variant, Via, ViaChange, MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA,
-    ROUTES_SCHEMA,
+    ProximityGroup, Rect, Ring, RingOpening, Route, Routes, Routing, RoutingGrid, Segment, Spacing,
+    SymmetryAxis, Variant, Via, ViaChange, Wall, MAX_COORDINATE, MAX_RING_OPENINGS,
+    PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
 };
 pub use pattern::{
     measure, pattern, Device as PatternDevice, DeviceReport, Dummies, Fraction, Measurements,

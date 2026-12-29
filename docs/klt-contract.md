@@ -135,6 +135,15 @@ What the planner has to allow for:
   `rotate_180` negates both, about the block's own `(0, 0)`, before the origin
   is added. A port's `direction_deg` flips with it
   ([gen-compose.md, Block orientation][compose-orientation]).
+- **A ring cannot be composed.** `options.check_placement` judges the
+  declared `bbox_um` of every block as a solid footprint and refuses any
+  positive-area intersection, with no exception for a ring around the groups it
+  encloses
+  ([gen-compose.md, Opt-in placement gate][compose-gate]); its hollow-block
+  routing concerns layer geometry and does not lift the gate. The request has
+  no field with which to say that a ring encloses its members, so `emit`
+  refuses a ringed placement ([`Enclosure`](#what-emit-refuses)) rather than
+  disable the gate or send a request `klt` would reject.
 - **No overlap check by default.** `explicit` placement composes overlapping
   origins without an error and only warns when two blocks are closer than a
   declared clearance. Two same-layer shapes that touch merge into one polygon,
@@ -225,6 +234,7 @@ command writes no request.
 | `KeepOuts` | The problem has `keep_outs` and the setup has `routing`: the router of `klt gen-compose` never sees a keep-out, so a route could cross one. Without `routing` no metal is drawn, and the keep-outs hold as checked. |
 | `RoutingPairs` | The problem's `routing.pairs` is not empty and no routes document is given: `klt gen-compose` routes each net on its own and mirrors nothing. |
 | `RoutingConstraints` | The problem declares a two-layer `routing` model, the setup requests metal and no routes document is given. `klt gen-compose` cannot honor that model's layers, widths, spacings, via, grid, obstructions and pin layers. Omit setup `routing` to validate connectivity without drawing metal, or give the routes. |
+| `Enclosure` | The layout plan has a ring (a group with a nonempty `encloses`), which the checker has passed. `klt.gen_compose.request/1` cannot say that a ring's footprint encloses its members, so `options.check_placement` would refuse the ring against each of them, and without the gate no check would: the request is not written, with or without routes. The ring ids are carried. |
 | `RouteViolations` | The route checker finds a rule broken in the routes document. Its report is printed instead, as for `Violations`. |
 | `UnroutedNets` | A net of the problem has no route in the routes document. `klt` would draw it on its own, without the planner's spacing, obstructions or other rules. |
 | `Route` | One route cannot be drawn as paths between pins; `net` names it and `problem` says what is wrong, as under [The planner's routes](#the-planners-routes). |

@@ -2244,3 +2244,428 @@ fn a_large_variant_domain_is_annealed_and_its_report_is_pinned() {
         audited(&problem, &plan, placement, &metrics);
     }
 }
+
+/// The ring fixture: a guard ring around a mirrored pair and a tail, with a
+/// capacitor outside it. The ring is 300 × 200, its walls 10 and its
+/// clearance 5, so its cavity is 10 inside its outer rectangle and its
+/// members are held 15 inside it.
+fn ring_case() -> (Json, Json) {
+    (json_of("ring/problem.json"), json_of("ring/plan.json"))
+}
+
+fn facing(placement: &Placement, id: &str) -> &'static str {
+    let orientation = placement
+        .blocks
+        .iter()
+        .find(|b| b.id == id)
+        .unwrap()
+        .orientation;
+    match orientation {
+        Orientation::None => "none",
+        Orientation::MirrorX => "mirror_x",
+        Orientation::MirrorY => "mirror_y",
+        Orientation::Rotate180 => "rotate_180",
+    }
+}
+
+/// The placed bounding box of a block: its own, or that of the variant it selects.
+fn rect_of(problem: &Json, placement: &Placement, id: &str) -> Rect {
+    let block = block_of(problem, id);
+    let selected = placement.blocks.iter().find(|b| b.id == id).unwrap();
+    let bbox = match selected.variant_id.as_deref() {
+        None => block["bbox"].clone(),
+        Some(variant) => block["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["variant_id"] == variant)
+            .unwrap()["bbox"]
+            .clone(),
+    };
+    let (x0, y0, x1, y1) = oriented(&bbox, facing(placement, id));
+    let (x, y) = origin(placement, id);
+    (x0 + x, y0 + y, x1 + x, y1 + y)
+}
+
+fn within(inner: Rect, outer: Rect) -> bool {
+    inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3
+}
+
+fn gap_between(a: Rect, b: Rect) -> i64 {
+    let (dx, dy) = ((b.0 - a.2).max(a.0 - b.2), (b.1 - a.3).max(a.1 - b.3));
+    dx.max(dy).max(0)
+}
+
+/// The frame the placement gives the ring: its outer rectangle, its cavity
+/// and the rectangle its members must lie inside.
+fn frame(placement: &Placement) -> (Rect, Rect, Rect) {
+    let (x, y) = origin(placement, "guard");
+    assert_eq!(facing(placement, "guard"), "none");
+    let outer = (x, y, x + 300, y + 200);
+    let cavity = (x + 10, y + 10, x + 290, y + 190);
+    (outer, cavity, (x + 15, y + 15, x + 285, y + 185))
+}
+
+const FRAME_AREA: i64 = 300 * 200 - 280 * 180;
+const MEMBERS_AREA: i64 = 100 * 50 * 2 + 80 * 40;
+const CAP_AREA: i64 = 60 * 60;
+
+/// The frame holds every member with the clearance, the foreign block stays
+/// outside it, and the axis lies in the cavity.
+fn audited_ring(problem: &Json, placement: &Placement, axis: Option<(i64, i64)>) {
+    let (outer, _, inner) = frame(placement);
+    for id in ["left", "right", "tail"] {
+        assert!(within(rect_of(problem, placement, id), inner), "{id}");
+    }
+    let cap = rect_of(problem, placement, "cap");
+    let separated = cap.2 <= outer.0 || cap.0 >= outer.2 || cap.3 <= outer.1 || cap.1 >= outer.3;
+    assert!(
+        separated && gap_between(cap, outer) >= 5,
+        "{cap:?} {outer:?}"
+    );
+    if let Some((low, high)) = axis {
+        let twice = placement.axes[0].twice_position;
+        assert!(low <= twice && twice <= high, "{twice}");
+    }
+}
+
+#[test]
+fn a_ring_is_placed_around_a_pair_with_its_axis_inside() {
+    let (problem, plan) = ring_case();
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, area, wirelength, dead_space) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied);
+        let (_, cavity, _) = frame(placement);
+        audited_ring(&problem, placement, Some((2 * cavity.0, 2 * cavity.2)));
+        // The capacitor beside the ring: 365 × 200. The walls count as the
+        // ring's material and the cavity does not, so nothing is counted twice.
+        assert_eq!((area, wirelength), (73_000, 0));
+        assert_eq!(dead_space, area - FRAME_AREA - MEMBERS_AREA - CAP_AREA);
+        // The same seed gives the same placement.
+        assert_eq!(
+            *placement,
+            placed(&solve(&problem, &plan, seed, 5000)).0.clone()
+        );
+    }
+
+    // Top to bottom: the pair mirrors about a horizontal axis in the cavity.
+    let mut problem = problem;
+    problem["symmetry_axes"][0]["axis"] = json!("horizontal");
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, area, _, dead_space) = placed(&report);
+        assert_eq!(facing(placement, "right"), "mirror_y");
+        assert!(judge(&problem, &plan, placement).satisfied);
+        let (_, cavity, _) = frame(placement);
+        audited_ring(&problem, placement, Some((2 * cavity.1, 2 * cavity.3)));
+        assert_eq!(
+            (area, dead_space),
+            (73_000, 73_000 - FRAME_AREA - MEMBERS_AREA - CAP_AREA)
+        );
+    }
+}
+
+#[test]
+fn a_ring_is_placed_around_an_enclosed_group_and_a_foreign_block() {
+    let (mut problem, plan) = ring_case();
+    // No axis: three ordinary groups in the ring, one block outside it.
+    problem["symmetry_axes"] = json!([]);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, area, _, dead_space) = placed(&report);
+        audited_ring(&problem, placement, None);
+        assert!(placement.axes.is_empty());
+        assert!(judge(&problem, &plan, placement).satisfied);
+        assert_eq!(area - dead_space, FRAME_AREA + MEMBERS_AREA + 60 * 60);
+    }
+    // A spacing the foreign block keeps from a member reaches past the walls:
+    // the ring's gap to it grows by the walls and the clearance.
+    problem["spacings"] = json!([{"a": "cap", "b": "left", "min": 40}]);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, _, _, _) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied);
+        audited_ring(&problem, placement, None);
+        assert!(
+            gap_between(
+                rect_of(&problem, placement, "cap"),
+                rect_of(&problem, placement, "left")
+            ) >= 40
+        );
+    }
+    // A ring with a self-symmetric member: the axis is inside the cavity.
+    problem["spacings"] = json!([]);
+    problem["symmetry_axes"] = json!([{
+        "id": "ay", "axis": "horizontal",
+        "pairs": [{"a": "left", "b": "right"}], "self_symmetric": ["tail"]
+    }]);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 5000);
+        let (placement, _, _, _) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied, "{seed}");
+        let (_, cavity, _) = frame(placement);
+        audited_ring(&problem, placement, Some((2 * cavity.1, 2 * cavity.3)));
+    }
+}
+
+#[test]
+fn a_ring_in_a_tight_outline_is_placed_and_a_ring_outside_one_is_proved() {
+    let (mut problem, plan) = ring_case();
+    // The outline holds the ring and the capacitor side by side, and nothing more.
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 365, "y1": 200});
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        let (placement, area, _, _) = placed(&report);
+        assert_eq!(area, 73_000);
+        assert!(judge(&problem, &plan, placement).satisfied);
+    }
+    // One unit short: the capacitor has no room, which the search cannot prove.
+    problem["outline"]["x1"] = json!(364);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        assert_eq!(
+            report.outcome,
+            Outcome::Exhausted {
+                broken: vec![Kind::Outline]
+            }
+        );
+    }
+    // A ring no orientation of which fits the outline is proved infeasible without searching.
+    problem["outline"]["x1"] = json!(299);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        assert_eq!(
+            report.outcome,
+            Outcome::Infeasible {
+                cause: Cause::NoLegalPosition {
+                    block: "guard".to_owned()
+                }
+            }
+        );
+        assert_eq!(report.moves_used, 0);
+    }
+    // So is a member no shape of which fits into the ring's inner rectangle.
+    let (mut problem, plan) = ring_case();
+    problem["blocks"][3] = json!({"id": "tail", "bbox": {"x0": 0, "y0": 0, "x1": 300, "y1": 200}});
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        assert_eq!(
+            report.outcome,
+            Outcome::Infeasible {
+                cause: Cause::NoLegalPosition {
+                    block: "tail".to_owned()
+                }
+            }
+        );
+        assert_eq!(report.moves_used, 0);
+    }
+    // A variant member is judged by every shape it offers: the small one fits.
+    problem["blocks"][3] = json!({"id": "tail", "variants": [
+        {"variant_id": "huge", "bbox": {"x0": 0, "y0": 0, "x1": 300, "y1": 200}},
+        {"variant_id": "small", "bbox": {"x0": 0, "y0": 0, "x1": 80, "y1": 40}}
+    ]});
+    let report = solve(&problem, &plan, 1, 20_000);
+    assert_eq!(
+        report.moves_used, 0,
+        "a variant problem is searched exactly"
+    );
+    let placement = match &report.outcome {
+        Outcome::Placed { placement, .. } => placement,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        placement
+            .blocks
+            .iter()
+            .find(|b| b.id == "tail")
+            .unwrap()
+            .variant_id
+            .as_deref(),
+        Some("small")
+    );
+    audited_ring(&problem, placement, Some((0, i64::MAX)));
+}
+
+#[test]
+fn a_ring_keeps_its_walls_clear_of_keep_outs() {
+    let (mut problem, mut plan) = ring_case();
+    // A keep-out above the ring: the ring goes below it, walls touching nothing.
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 500, "y1": 260});
+    problem["keep_outs"] = json!([{"id": "k", "rect": {"x0": 0, "y0": 200, "x1": 300, "y1": 260}}]);
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        let (placement, _, _, _) = placed(&report);
+        assert!(judge(&problem, &plan, placement).satisfied);
+        audited_ring(&problem, placement, Some((0, i64::MAX)));
+        let (outer, _, _) = frame(placement);
+        assert!(outer.3 <= 200, "{outer:?}");
+    }
+    // A keep-out across the only wall the ring could draw is proved infeasible.
+    problem["outline"] = json!({"x0": 0, "y0": 0, "x1": 300, "y1": 200});
+    problem["keep_outs"] = json!([{"id": "k", "rect": {"x0": 0, "y0": 50, "x1": 20, "y1": 60}}]);
+    assert_eq!(
+        solve(&problem, &plan, 0, 20_000).outcome,
+        Outcome::Infeasible {
+            cause: Cause::NoLegalPosition {
+                block: "guard".to_owned()
+            }
+        }
+    );
+    // A keep-out inside the cavity touches no wall: the ring itself has a
+    // legal position, so nothing is proved, and what is returned is checked.
+    problem["keep_outs"] =
+        json!([{"id": "k", "rect": {"x0": 100, "y0": 100, "x1": 120, "y1": 120}}]);
+    problem["blocks"].as_array_mut().unwrap().pop();
+    plan["device_groups"].as_array_mut().unwrap().pop();
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        match &report.outcome {
+            Outcome::Placed { placement, .. } => {
+                assert!(judge(&problem, &plan, placement).satisfied, "{seed}");
+            }
+            Outcome::Exhausted { .. } => {}
+            other => panic!("{seed}: {other:?}"),
+        }
+    }
+}
+
+/// The least bounding-box area over a coarse grid of legal placements,
+/// judged by the checker alone: every member's lower-left corner on the
+/// grid inside the ring's inner rectangle, and the foreign block's on a
+/// grid around the ring.
+fn ring_grid_optimum(problem: &Json, plan: &Json) -> i64 {
+    let (typed_problem, typed_plan) = typed(problem, plan);
+    let size = 10;
+    let mut best: Option<i64> = None;
+    let xs = [3, 8, 13, 18, 23];
+    let ys = [3, 8, 13];
+    let mut members: Vec<(i64, i64, i64, i64)> = Vec::new();
+    for &ax in &xs {
+        for &ay in &ys {
+            for &bx in &xs {
+                for &by in &ys {
+                    let (a, b) = (
+                        (ax, ay, ax + size, ay + size),
+                        (bx, by, bx + size, by + size),
+                    );
+                    if a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1 {
+                        members.push((ax, ay, bx, by));
+                    }
+                }
+            }
+        }
+    }
+    for &(ax, ay, bx, by) in &members {
+        for cx in (-50..=50).step_by(10) {
+            for cy in (-50..=50).step_by(10) {
+                let placement = json!({
+                    "schema": "analog-pcell.placement/1", "dbu_nm": 1,
+                    "blocks": [
+                        {"id": "guard", "x": 0, "y": 0},
+                        {"id": "a", "x": ax, "y": ay},
+                        {"id": "b", "x": bx, "y": by},
+                        {"id": "c", "x": cx, "y": cy}
+                    ]
+                });
+                let placement = Placement::from_json(&placement.to_string()).unwrap();
+                if !check(&typed_problem, &typed_plan, &placement)
+                    .unwrap()
+                    .satisfied
+                {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = (0, 0, 40, 30);
+                let bounds = (x0.min(cx), y0.min(cy), x1.max(cx + size), y1.max(cy + size));
+                let area = (bounds.2 - bounds.0) * (bounds.3 - bounds.1);
+                best = Some(best.map_or(area, |b: i64| b.min(area)));
+            }
+        }
+    }
+    best.expect("some legal placement")
+}
+
+#[test]
+fn a_ring_area_is_no_worse_than_exhaustive_enumeration() {
+    // A 40 × 30 ring with walls of 2 and a clearance of 1 around two 10 × 10
+    // blocks, with a third outside: no nets, so the placer minimises the area.
+    let plan = json!({"device_groups": [
+        {"id": "guard", "encloses": ["a", "b"]}, {"id": "a"}, {"id": "b"}, {"id": "c"}
+    ]});
+    let problem = json!({
+        "schema": "analog-pcell.problem/1", "dbu_nm": 1, "layout_plan": "plan.json",
+        "blocks": [
+            {"id": "guard", "bbox": {"x0": 0, "y0": 0, "x1": 40, "y1": 30}, "ring": {"wall": 2, "clearance": 1}},
+            block("a", 10, 10), block("b", 10, 10), block("c", 10, 10)
+        ]
+    });
+    let reference = ring_grid_optimum(&problem, &plan);
+    assert_eq!(reference, 1500, "the foreign block beside the ring");
+    for seed in 0..4 {
+        let report = solve(&problem, &plan, seed, 20_000);
+        let (placement, area, wirelength, dead_space) = placed(&report);
+        assert_eq!(wirelength, 0);
+        assert!(area <= reference, "placer {area}, reference {reference}");
+        assert!(judge(&problem, &plan, placement).satisfied);
+        assert_eq!(area, 1500);
+        // The walls are 40 × 30 less the 36 × 26 cavity.
+        assert_eq!(area - dead_space, (1200 - 936) + 300);
+        let guard = rect_of(&problem, placement, "guard");
+        for id in ["a", "b"] {
+            let r = rect_of(&problem, placement, id);
+            assert!(
+                r.0 >= guard.0 + 3
+                    && r.1 >= guard.1 + 3
+                    && r.2 <= guard.2 - 3
+                    && r.3 <= guard.3 - 3,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_ring_placement_passes_the_checker() {
+    let (problem, plan) = ring_case();
+    let mut cases: Vec<(String, Json, Json)> = vec![
+        ("vertical pair".to_owned(), problem.clone(), plan.clone()),
+        ("ring fixture".to_owned(), problem.clone(), plan.clone()),
+    ];
+    let mut horizontal = problem.clone();
+    horizontal["symmetry_axes"][0]["axis"] = json!("horizontal");
+    cases.push(("horizontal pair".to_owned(), horizontal, plan.clone()));
+    let mut spaced = problem.clone();
+    spaced["min_spacing"] = json!(20);
+    spaced["spacings"] = json!([{"a": "cap", "b": "guard", "min": 60}]);
+    cases.push(("wide spacing".to_owned(), spaced, plan.clone()));
+    let mut outlined = problem.clone();
+    outlined["outline"] = json!({"x0": -1000, "y0": -1000, "x1": 1000, "y1": 1000});
+    cases.push(("outlined".to_owned(), outlined, plan.clone()));
+    let mut varied = problem.clone();
+    varied["blocks"][3] = json!({"id": "tail", "variants": [
+        {"variant_id": "wide", "bbox": {"x0": 0, "y0": 0, "x1": 120, "y1": 20}},
+        {"variant_id": "tall", "bbox": {"x0": 0, "y0": 0, "x1": 40, "y1": 90}}
+    ]});
+    cases.push(("variant member".to_owned(), varied, plan.clone()));
+    for (case, problem, plan) in &cases {
+        for seed in 0..4 {
+            let report = solve(problem, plan, seed, 5000);
+            assert_eq!(report.outcome.status(), Status::Placed, "{case} {seed}");
+            let placement = match &report.outcome {
+                Outcome::Placed {
+                    placement, check, ..
+                } => {
+                    assert!(check.satisfied);
+                    placement
+                }
+                other => panic!("{other:?}"),
+            };
+            assert!(judge(problem, plan, placement).satisfied, "{case} {seed}");
+            audited_ring(problem, placement, None);
+            if case == "variant member" {
+                assert_eq!(report.moves_used, 0);
+                selections_are_consistent(problem, placement);
+            }
+        }
+    }
+}

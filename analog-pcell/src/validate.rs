@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Document, InputError};
 use crate::model::{
-    Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Routing, Shape,
-    MAX_COORDINATE, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA, ROUTES_SCHEMA,
+    Block, LayoutPlan, Pin, PlacedBlock, Placement, Problem, Rect, Routes, Routing, Shape, Wall,
+    MAX_COORDINATE, MAX_RING_OPENINGS, PLACEMENT_SCHEMA, PLAN_SCHEMA, PROBLEM_SCHEMA,
+    ROUTES_SCHEMA,
 };
 use crate::route::{MAX_ORDER_ATTEMPTS, MAX_ROUTE_NETS, MAX_ROUTE_PAIRS, MAX_SEGMENTS, MAX_VIAS};
 
@@ -19,6 +20,15 @@ pub(crate) struct Resolved<'a> {
     pub shapes: Vec<Shape<'a>>,
     /// Doubled position of each axis, in problem order.
     pub axes: Vec<i64>,
+}
+
+/// One ring of a validated plan, by block index: the block that draws it and
+/// the blocks it encloses, in the plan's `encloses` order.
+pub(crate) struct Enclosure {
+    /// The ring block.
+    pub ring: usize,
+    /// The enclosed blocks.
+    pub members: Vec<usize>,
 }
 
 type Result<T> = std::result::Result<T, InputError>;
@@ -153,11 +163,52 @@ pub(crate) fn problem_index<'a>(
     problem: &'a Problem,
     plan: &'a LayoutPlan,
 ) -> Result<BTreeMap<&'a str, usize>> {
-    let groups = resolve_plan(plan)?;
-    resolve_problem(problem, &groups)
+    let (groups, rings) = resolve_plan(plan)?;
+    resolve_problem(problem, &groups, &rings)
 }
 
-fn resolve_plan(plan: &LayoutPlan) -> Result<BTreeSet<&str>> {
+/// The rings of a validated plan, by block index, in plan order.
+///
+/// Panics when the documents were not validated: every ring and every member
+/// must then have a block.
+pub(crate) fn enclosures(plan: &LayoutPlan, blocks: &BTreeMap<&str, usize>) -> Vec<Enclosure> {
+    plan.device_groups
+        .iter()
+        .filter(|group| !group.encloses.is_empty())
+        .map(|group| Enclosure {
+            ring: blocks[group.id.as_str()],
+            members: group
+                .encloses
+                .iter()
+                .map(|id| blocks[id.as_str()])
+                .collect(),
+        })
+        .collect()
+}
+
+/// Refuses a ringed plan on behalf of a stage that cannot keep a ring's
+/// constraints, naming the first ring.
+pub(crate) fn refuse_rings(plan: &LayoutPlan, stage: &str) -> Result<()> {
+    plan.device_groups
+        .iter()
+        .enumerate()
+        .find(|(_, group)| !group.encloses.is_empty())
+        .map_or(Ok(()), |(i, group)| {
+            In(Document::LayoutPlan).fail(
+                format!("device_groups[{i}].encloses"),
+                format!(
+                    "{stage} does not support enclosure (guard rings): ring \"{}\" encloses other groups",
+                    group.id
+                ),
+            )
+        })
+}
+
+/// A ring of the plan: its group id and the ids it `encloses`.
+type DeclaredRing<'a> = (&'a str, &'a [String]);
+
+/// The plan's group ids, and its rings with the ids they enclose.
+fn resolve_plan(plan: &LayoutPlan) -> Result<(BTreeSet<&str>, Vec<DeclaredRing<'_>>)> {
     let doc = In(Document::LayoutPlan);
     if let Some(schema) = &plan.schema {
         if schema != PLAN_SCHEMA {
@@ -167,22 +218,56 @@ fn resolve_plan(plan: &LayoutPlan) -> Result<BTreeSet<&str>> {
     let mut groups = BTreeSet::new();
     for (i, group) in plan.device_groups.iter().enumerate() {
         doc.unique(&mut groups, &group.id, || format!("device_groups[{i}].id"))?;
-        if !group.encloses.is_empty() {
-            return doc.fail(
-                format!("device_groups[{i}].encloses"),
-                format!(
-                    "group \"{}\" encloses other groups; enclosure (guard rings) is not supported",
-                    group.id
-                ),
-            );
-        }
     }
-    Ok(groups)
+    let at: BTreeMap<&str, usize> = plan
+        .device_groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (group.id.as_str(), i))
+        .collect();
+    let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut rings = Vec::new();
+    for (i, group) in plan.device_groups.iter().enumerate() {
+        if group.encloses.is_empty() {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        for (j, member) in group.encloses.iter().enumerate() {
+            let path = || format!("device_groups[{i}].encloses[{j}]");
+            match at.get(member.as_str()) {
+                None => return doc.fail(path(), format!("unknown device group \"{member}\"")),
+                Some(&m) if m == i => {
+                    return doc.fail(path(), format!("\"{member}\" encloses itself"));
+                }
+                Some(&m) if !plan.device_groups[m].encloses.is_empty() => {
+                    return doc.fail(
+                        path(),
+                        format!(
+                            "ring \"{member}\" encloses other groups; nested rings are not supported"
+                        ),
+                    );
+                }
+                _ => {}
+            }
+            if !seen.insert(member.as_str()) {
+                return doc.fail(path(), format!("duplicate \"{member}\""));
+            }
+            if let Some(ring) = owner.insert(member.as_str(), group.id.as_str()) {
+                return doc.fail(
+                    path(),
+                    format!("\"{member}\" is already enclosed by ring \"{ring}\""),
+                );
+            }
+        }
+        rings.push((group.id.as_str(), group.encloses.as_slice()));
+    }
+    Ok((groups, rings))
 }
 
 fn resolve_problem<'a>(
     problem: &'a Problem,
     groups: &BTreeSet<&str>,
+    rings: &[DeclaredRing<'_>],
 ) -> Result<BTreeMap<&'a str, usize>> {
     let doc = In(Document::Problem);
     if problem.schema != PROBLEM_SCHEMA {
@@ -247,6 +332,7 @@ fn resolve_problem<'a>(
             format!("no block for layout-plan device group \"{missing}\""),
         );
     }
+    let rings = resolve_rings(problem, &blocks, rings)?;
 
     doc.distance(problem.min_spacing, || "min_spacing".into())?;
     let mut spaced = BTreeSet::new();
@@ -255,6 +341,17 @@ fn resolve_problem<'a>(
         let b = doc.block(&blocks, &s.b, || format!("spacings[{i}].b"))?;
         if a == b {
             return doc.fail(format!("spacings[{i}].b"), "must differ from \"a\"");
+        }
+        for (ring, member) in [(a, b), (b, a)] {
+            if rings.is_ring[ring] && rings.home[member] == Some(ring) {
+                return doc.fail(
+                    format!("spacings[{i}]"),
+                    format!(
+                        "\"{}\" encloses \"{}\"; the ring's clearance governs their gap, not a pair spacing",
+                        problem.blocks[ring].id, problem.blocks[member].id
+                    ),
+                );
+            }
         }
         if !spaced.insert((a.min(b), a.max(b))) {
             return doc.fail(format!("spacings[{i}]"), "this pair already has a spacing");
@@ -269,11 +366,14 @@ fn resolve_problem<'a>(
             return doc.fail(format!("symmetry_axes[{i}]"), "constrains no block");
         }
         let mut used = BTreeSet::new();
+        // Which ring the axis lies in: the same for every member.
+        let mut within: Option<(Option<usize>, usize)> = None;
         for (j, pair) in axis.pairs.iter().enumerate() {
             let at = |field: &str| format!("symmetry_axes[{i}].pairs[{j}].{field}");
             for (field, id) in [("a", &pair.a), ("b", &pair.b)] {
-                doc.block(&blocks, id, || at(field))?;
+                let b = doc.block(&blocks, id, || at(field))?;
                 doc.unique(&mut used, id, || at(field))?;
+                same_ring(doc, &mut within, problem, &rings, b, || at(field))?;
             }
             // The pair selects one variant for both, so both offer the same ones.
             for (mine, others, field, named) in [
@@ -312,8 +412,9 @@ fn resolve_problem<'a>(
         }
         for (j, id) in axis.self_symmetric.iter().enumerate() {
             let at = || format!("symmetry_axes[{i}].self_symmetric[{j}]");
-            doc.block(&blocks, id, at)?;
+            let b = doc.block(&blocks, id, at)?;
             doc.unique(&mut used, id, at)?;
+            same_ring(doc, &mut within, problem, &rings, b, at)?;
         }
     }
 
@@ -386,6 +487,167 @@ fn resolve_problem<'a>(
     }
     resolve_routing(problem, &blocks, &nets)?;
     Ok(blocks)
+}
+
+/// Which ring each block lies in, and which blocks are rings.
+struct Rings {
+    /// The ring enclosing the block, by index; absent outside every ring.
+    home: Vec<Option<usize>>,
+    /// Whether the block draws a ring.
+    is_ring: Vec<bool>,
+}
+
+/// Validates each ring's frame geometry, and that `ring` and the plan's
+/// `encloses` agree.
+fn resolve_rings(
+    problem: &Problem,
+    blocks: &BTreeMap<&str, usize>,
+    rings: &[DeclaredRing<'_>],
+) -> Result<Rings> {
+    let doc = In(Document::Problem);
+    let mut found = Rings {
+        home: vec![None; problem.blocks.len()],
+        is_ring: vec![false; problem.blocks.len()],
+    };
+    for &(id, members) in rings {
+        // Every plan group has a block, checked above.
+        let i = blocks[id];
+        found.is_ring[i] = true;
+        let block = &problem.blocks[i];
+        let at = |field: &str| format!("blocks[{i}].ring.{field}");
+        if !block.variants.is_empty() {
+            return doc.fail(
+                format!("blocks[{i}].ring"),
+                "a ring is rigid: it has bbox and no variants",
+            );
+        }
+        let Some(ring) = &block.ring else {
+            return doc.fail(
+                format!("blocks[{i}]"),
+                "needs ring: the layout plan says this group encloses other groups",
+            );
+        };
+        let bbox = block.bbox.expect("rigid, so validated to have a bbox");
+        doc.range(ring.wall, 1, MAX_COORDINATE, || at("wall"))?;
+        doc.distance(ring.clearance, || at("clearance"))?;
+        let (w, h) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
+        if w <= 2 * ring.wall || h <= 2 * ring.wall {
+            return doc.fail(
+                at("wall"),
+                format!("leaves no cavity inside a {w} × {h} bbox"),
+            );
+        }
+        let kept = ring.wall + ring.clearance;
+        if w <= 2 * kept || h <= 2 * kept {
+            return doc.fail(
+                at("clearance"),
+                format!(
+                    "leaves no room for a member inside the {} × {} cavity with a wall of {}",
+                    w - 2 * ring.wall,
+                    h - 2 * ring.wall,
+                    ring.wall
+                ),
+            );
+        }
+        if ring.openings.len() > MAX_RING_OPENINGS {
+            return doc.fail(
+                at("openings"),
+                format!("at most {MAX_RING_OPENINGS} openings"),
+            );
+        }
+        for (j, opening) in ring.openings.iter().enumerate() {
+            let at = |field: &str| format!("blocks[{i}].ring.openings[{j}].{field}");
+            doc.coordinate(opening.start, || at("start"))?;
+            doc.coordinate(opening.end, || at("end"))?;
+            if opening.start >= opening.end {
+                return doc.fail(at("end"), "needs to be greater than start");
+            }
+            let (low, high) = match opening.side {
+                Wall::Left | Wall::Right => (bbox.y0, bbox.y1),
+                Wall::Bottom | Wall::Top => (bbox.x0, bbox.x1),
+            };
+            if opening.start <= low || opening.end >= high {
+                return doc.fail(
+                    at("start"),
+                    format!(
+                        "the opening on the {} wall must lie strictly within {} < start and end < {}, so the corners stay solid",
+                        opening.side.name(),
+                        low,
+                        high
+                    ),
+                );
+            }
+            for (k, other) in ring.openings[..j].iter().enumerate() {
+                if other.side == opening.side
+                    && other.start < opening.end
+                    && opening.start < other.end
+                {
+                    return doc.fail(
+                        at("start"),
+                        format!("overlaps openings[{k}] on the {} wall", opening.side.name()),
+                    );
+                }
+            }
+        }
+        for member in members {
+            found.home[blocks[member.as_str()]] = Some(i);
+        }
+    }
+    for (i, block) in problem.blocks.iter().enumerate() {
+        if block.ring.is_some() && !found.is_ring[i] {
+            return doc.fail(
+                format!("blocks[{i}].ring"),
+                "the layout plan's group encloses nothing; a ring needs a nonempty encloses",
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// A member of a symmetry axis: not a ring itself, and inside the same ring
+/// as every other member of the axis. `within` holds the ring of the first
+/// member and that member.
+fn same_ring(
+    doc: In,
+    within: &mut Option<(Option<usize>, usize)>,
+    problem: &Problem,
+    rings: &Rings,
+    block: usize,
+    path: impl Fn() -> String,
+) -> Result<()> {
+    if rings.is_ring[block] {
+        return doc.fail(
+            path(),
+            format!(
+                "ring \"{}\" cannot be mirrored or centred on a symmetry axis",
+                problem.blocks[block].id
+            ),
+        );
+    }
+    let home = rings.home[block];
+    let describe = |ring: Option<usize>| {
+        ring.map_or_else(
+            || "lies outside every ring".to_owned(),
+            |r| format!("is enclosed by ring \"{}\"", problem.blocks[r].id),
+        )
+    };
+    if let Some((first, named)) = *within {
+        if first != home {
+            return doc.fail(
+                path(),
+                format!(
+                    "\"{}\" {} but \"{}\", on the same axis, {}; a symmetry axis lies wholly inside one ring or wholly outside every ring",
+                    problem.blocks[block].id,
+                    describe(home),
+                    problem.blocks[named].id,
+                    describe(first)
+                ),
+            );
+        }
+    } else {
+        *within = Some((home, block));
+    }
+    Ok(())
 }
 
 /// Validates the routing setup against the layers, blocks, nets and axes.
