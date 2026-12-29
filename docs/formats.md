@@ -302,6 +302,8 @@ other variant-bearing blocks, are selected by the search:
 `analog-pcell compact` takes a problem and a placement the checker accepts and
 prints a placement of the same topology whose bounding box has the least width
 and the least height. A placement that breaks a constraint is not compacted.
+With `--routes <file>` (in the library, `compact_routes`) it stretches the
+placement's routes with it: see [Compacting routes](#compacting-routes).
 
 ### What is held fixed
 
@@ -349,6 +351,7 @@ The same inputs give the same bytes.
 | `max_cases`, `max_terms` | 64 and 512, the listing limits of a certificate's `cases` and a case's `terms`. |
 | `slack[]` | `{id, x, y}` per block in the problem's order. |
 | `slack_count`, `max_slack_entries` | Number of blocks, and the listing limit, 64. |
+| `routes` | Only with routes: what became of them, below. |
 
 **Slack** is how far a block's low edge can move on an axis over all legal
 positions that have the least extent and the reported low edge of the box.
@@ -386,6 +389,43 @@ twice the position of a symmetry axis.
 An equality gives two inequalities: `sense: at_least` reads it as `>=`, and
 `at_most` negates both sides.
 
+With routes, a certificate has terms of further kinds. Their `blocks` is empty
+and `shapes` names what they relate, by its place in the documents:
+`pins[n][m]` (pin `m` of the problem's net `n`), `nets[i].segments[j]` and its
+`.start` and `.end`, `nets[i].vias[j]` (of the routes), `blocks[i]` and
+`keep_outs[i]` (of the problem). A route coordinate is a further variable,
+`{"kind": "route", "id": point}`, named by the first point that keeps it, pins
+before segments before vias; a point kept with a pin has the pin's block's
+`p` plus the pin's offset instead. Below, `lo` and `hi` are a shape's edges on
+the certificate's axis, `c` a point's coordinate, and each inequality is
+rounded up to whole units of its variables.
+
+| `kind` | `shapes`, other fields | Inequality |
+| --- | --- | --- |
+| `route_span_low` | `[s]` | `lo(s) - L >= 0` |
+| `route_span_high` | `[s]` | `R - hi(s) >= 0` |
+| `route_clearance` | `[a, b]`, `gap` | `lo(b) - hi(a)` is at least `gap`, or half a unit between nets with a `gap` of 0 |
+| `route_contact` | `[a, b]` | `hi(a) - lo(b)` stays positive, or at least 0 where the input only abuts |
+| `route_order` | `[p, q]` | `c(q) - c(p) >= 1`, or 0 where the input has them equal |
+| `route_outline` | `[s]`, `side` | `low`: `lo(s) >= o0`; `high`: `hi(s) <= o1` |
+| `route_attach` | `[pin, pin]`, `sense` | The two pins stay level |
+| `route_mirror` | `[p, q]`, `constraint`, `sense` | Across the axis: `c(p) + c(q) = t`. Along it: `c(p) = c(q)` |
+| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the block's low edge |
+| `route_range` | `[p]`, `side` | The coordinate of a segment end or via, wherever a block carries it, stays within the document limits |
+
+`anchor` then takes the input's low edge of blocks, wires and vias.
+`verify_compaction_routes` checks a report with routes: it rebuilds these
+terms too (a `route_mirror` only between the segment ends or vias that the
+mirrored routes match, never between pins), requires every block to keep its
+orientation and variant and every matched end or via to stay the image of the
+same one, and checks that the returned routes
+are the input's wires and vias, pass the route check, keep everything under
+[What is kept](#compacting-routes), give the stated lengths and pairs, and with
+the blocks have the stated extents, boxes and area reduction. For a `redraw`
+report it still checks the input routes, and that `corner_contact` is stated
+exactly when they have one; it cannot confirm `check_failed`.
+`verify_compaction` rejects a report with compacted routes.
+
 A **case** is `{splits, proves, bound, term_count, terms}`. Multiply each
 term, and each split, by its coefficient and add them:
 
@@ -398,18 +438,20 @@ Usually there is one case with no splits. Integer positions can require more
 than rounding: a self-symmetric block of odd width puts its axis on a half
 unit, which can force a mirrored gap one unit wider than its spacing. The
 proof then divides on integer bounds. A **split** is `{variable, sense, value,
-coefficient}` and states `p - L` of a block, or `t - 2L` of an axis, is
-`at_most` or `at_least` `value`. The cases form a tree that covers every
-integer: cases sharing earlier splits divide next on one variable into
-`<= v` and `>= v + 1`.
+coefficient}` and states that a block's `p - L`, a route point's `c - L`,
+or an axis's `t - 2L` is `at_most` or `at_least` `value`. The cases form
+a tree that covers every integer. At each fork they divide on one variable
+into `<= v` and `>= v + 1`.
 
 `truncated` is true when `case_count` exceeds `max_cases` or some
 `term_count` exceeds `max_terms`; such a certificate proves nothing.
 `verify_compaction` in the library checks a report against its inputs. It
 rebuilds every inequality from the documents, sums each case in integers,
-checks that the cases cover, and checks that the placement is legal and has
-the stated extents. It shares no code with the solver. It does not check
-`slack` or `wirelength_after`.
+checks that the cases cover, and checks the returned placement against the
+stated extents and the placement rules. For each pair of blocks and each
+block paired with a keep-out, the required gap must hold on the side chosen
+in the input, including sides absent from the certificate. It shares no code
+with the solver. It does not check `slack` or `wirelength_after`.
 
 ### Limits
 
@@ -417,7 +459,76 @@ At most 64 blocks, 128 nets and 512 pins on nets. A larger problem is an input
 error. A search that reaches 4096 branch nodes on one solve, or arithmetic
 that leaves 128 bits, is an error with no placement.
 
-Routed wires are not compacted, and no channel is sized from them.
+Without routes, wires play no part: any routes drawn for the input placement
+are stale for the output. There is no channel object, and none is sized.
+
+### Compacting routes
+
+The problem needs `routing`, and the routes must pass the
+[route check](#route-check-analog-pcellroute_check1). Routes with a defect are
+not compacted: the library returns `CompactError::RouteViolations`, and the
+command prints the route check report and exits 1. Routes that cannot be
+checked are an input error. In both cases there is no placement. At most 256
+segments and via entries together are taken.
+
+The routes are **stretched, not redrawn or rerouted**. Every net, segment and
+via entry stays, with its layer, width and via count; only coordinates move.
+No jog is added and no wire changes layer.
+
+**What is kept.** These define the routes' topology, and the certificates are
+minimal only for it:
+
+- A **point** is a pin of a net, a segment's start or end, or a via. Points of
+  one net at one position stay together. A segment's ends stay level. A point
+  on a segment's centre line, on its layer, stays on it, between its ends. So
+  a coordinate at a pin rides on the pin's block, and a straight wire between
+  two pins holds their blocks level.
+- A segment keeps a length of at least 1.
+- Shapes of one net that are in contact stay in contact.
+- A wire or via keeps **one** side of each shape it must stay away from:
+  another net's wires, vias and pins on its layer (by the spacing, and by at
+  least half a unit when the spacing is 0, as touching is a short), a block
+  that obstructs its layer (by the spacing; a via at the block's own pin is
+  exempt) and a keep-out. The side is chosen as for two blocks.
+- A via that only that exemption lets be so near a block stays on the pin: it
+  keeps its position relative to the block, on both axes.
+- Wires and vias stay inside the outline.
+- A pair of `routing.pairs` whose input routes mirror each other stays
+  mirrored about its axis. A pair that does not is not made to.
+
+**Extent.** With routes compacted, `bbox_before`, `bbox_after`,
+`area_reduction_fraction` and both certificates cover the blocks **and** every
+wire and via square, rounded out to whole units. Pins are not counted.
+`slack` also respects the routes. `wirelength_*` stays the half-perimeter
+wirelength of the blocks' pins.
+
+**Which routes are returned.** After step 2 of
+[Which placement is returned](#which-placement-is-returned), the total length
+of the segments is made least; and after step 4 each route coordinate takes,
+in turn, its least value. A wire that nothing needs long, such as a dangling
+stub, shrinks to length 1.
+
+**`routes`** has one of two forms, told apart by `status`:
+
+| `status` | Fields | Meaning |
+| --- | --- | --- |
+| `compacted` | `routes`, `net_count`, `max_nets`, `nets`, `pair_count`, `max_pairs`, `pairs` | `routes` is an `analog-pcell.routes/1` document in the input's order that passes the route check for `placement`. |
+| `redraw` | `reason` | The routes must be redrawn: none are returned, and every other field is what `compact` gives without routes. The command exits 1. |
+
+`reason` is `corner_contact`, when two shapes that must stay apart are held
+apart by neither x nor y alone (as at a corner with a spacing of 0), or
+`check_failed`, when the stretched routes did not pass the route check.
+
+`nets` lists, per routed net, `{name, length_before, length_after}`, each
+length a list of `{layer, length}`; at most `max_nets`, 128. `pairs` lists
+each `routing.pairs` entry with both nets routed, as `{a, b, axis,
+mirrored_before, mirrored_after}`; at most `max_pairs`, 64. Lengths that
+change alter resistance, and with it the mismatch of a pair that is not
+mirrored.
+
+**The grid.** Returned coordinates and pins need not be nodes of the routing
+grid, and the grid need not mirror about a moved axis. `route` may therefore
+refuse the compacted placement, and `check_routes` does not require either.
 
 ## Routing
 

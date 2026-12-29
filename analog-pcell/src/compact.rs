@@ -13,9 +13,14 @@
 //! constraint, so each axis is solved alone and their order does not matter.
 //! The certificate is checked by `compact_verify`, which shares no code with
 //! this module. `docs/formats.md` defines the report.
+//!
+//! Routes, when given, add their coordinates and their own rows: see
+//! `routes`.
 
 mod ilp;
+mod routes;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Serialize;
@@ -24,11 +29,16 @@ use crate::check::{check, Report as CheckReport};
 use crate::error::{Document, InputError};
 use crate::geometry::{orient, orient_point};
 use crate::model::{
-    Axis, AxisPosition, Edge, LayoutPlan, PlacedBlock, Placement, Problem, Rect, MAX_COORDINATE,
+    Axis, AxisPosition, Edge, LayoutPlan, PlacedBlock, Placement, Problem, Rect, Routes,
+    MAX_COORDINATE,
 };
 use crate::pattern::Fraction;
+use crate::route::Length;
+use crate::route_check::{check_routes, Report as RouteCheckReport};
 use crate::validate::{resolve, Resolved};
 use ilp::{Fail, Frame, Leaf, Rat, Row};
+use routes::{mirror_match, Base, Wires};
+pub use routes::{RedrawReason, RouteCompaction, RouteNet, RoutePair, MAX_COMPACT_ROUTE_SHAPES};
 
 /// Schema identifier of the report.
 pub const COMPACT_SCHEMA: &str = "analog-pcell.compact/1";
@@ -73,6 +83,27 @@ pub enum TermKind {
     Proximity,
     /// `L` is the input's; only when nothing fixes the placement in the plane.
     Anchor,
+    /// A wire or via is inside the box: `low(s) - L >= 0`.
+    RouteSpanLow,
+    /// `R - high(s) >= 0`.
+    RouteSpanHigh,
+    /// `low(b) - high(a) >= gap` for `shapes = [a, b]`.
+    RouteClearance,
+    /// Shapes of one net stay in contact: `high(a) - low(b)` stays.
+    RouteContact,
+    /// Points of one wire keep their order along it.
+    RouteOrder,
+    /// A wire or via stays inside the outline.
+    RouteOutline,
+    /// Two pins joined by a straight wire stay level.
+    RouteAttach,
+    /// Points of a mirrored pair of routes stay mirrored.
+    RouteMirror,
+    /// A via that only the exemption at a block's pin lets be so near the
+    /// block stays on that pin.
+    RouteExempt,
+    /// A route coordinate stays within the document's coordinate range.
+    RouteRange,
 }
 
 /// Which half of an equality a term is.
@@ -105,6 +136,10 @@ pub struct Term {
     pub constraint: Option<String>,
     /// The blocks involved, in the order the kind states.
     pub blocks: Vec<String>,
+    /// For a route term, the shapes or points involved, named by their place
+    /// in the documents.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<String>,
     /// For an equality.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sense: Option<Sense>,
@@ -129,6 +164,9 @@ pub enum Variable {
     Block(String),
     /// A symmetry axis's doubled position, `t`.
     Axis(String),
+    /// A route coordinate on the certificate's axis, named by the first point
+    /// that keeps it.
+    Route(String),
     /// `L`.
     Low,
     /// `R`.
@@ -229,6 +267,10 @@ pub struct Report {
     pub max_slack_entries: usize,
     /// Per block, in problem order.
     pub slack: Vec<Slack>,
+    /// What became of the routes; absent when none were given. When they are
+    /// compacted, the boxes and certificates include the wires and vias.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routes: Option<RouteCompaction>,
 }
 
 /// Why nothing was compacted.
@@ -238,6 +280,8 @@ pub enum CompactError {
     Input(InputError),
     /// The input placement breaks a constraint.
     Violations(Box<CheckReport>),
+    /// The input routes break a routing rule.
+    RouteViolations(Box<RouteCheckReport>),
     /// The exact search reached its bound.
     SearchLimit,
     /// The exact arithmetic left 128 bits.
@@ -253,6 +297,9 @@ impl fmt::Display for CompactError {
                 "the placement breaks {} constraints",
                 report.violation_count
             ),
+            CompactError::RouteViolations(report) => {
+                write!(f, "the routes have {} defects", report.defect_count)
+            }
             CompactError::SearchLimit => f.write_str("the exact search reached its bound"),
             CompactError::Overflow => f.write_str("the exact arithmetic overflowed"),
         }
@@ -329,6 +376,7 @@ fn term(kind: TermKind, constraint: Option<&str>, blocks: &[&str], minimum: i64)
         kind,
         constraint: constraint.map(str::to_owned),
         blocks: blocks.iter().map(|&b| b.to_owned()).collect(),
+        shapes: Vec::new(),
         sense: None,
         side: None,
         gap: None,
@@ -360,6 +408,7 @@ struct Model<'a> {
     problem: &'a Problem,
     resolved: Resolved<'a>,
     boxes: Vec<Boxed>,
+    wires: Option<Wires>,
 }
 
 /// What one axis solves to.
@@ -369,6 +418,8 @@ struct Solved {
     axes: Vec<(usize, i64)>,
     slack: Vec<i64>,
     certificate: Certificate,
+    /// Values of the free route variables, by the node that names each.
+    free: BTreeMap<usize, i64>,
 }
 
 impl Model<'_> {
@@ -376,10 +427,21 @@ impl Model<'_> {
         &self.problem.blocks[i].id
     }
 
+    /// The input's box on axis `k`, of the blocks and any wires and vias.
     fn hull(&self, k: usize) -> (i64, i64) {
         let low = self.boxes.iter().map(|b| b.low[k]).min().unwrap_or(0);
         let high = self.boxes.iter().map(|b| b.low[k] + b.size[k]).max();
-        (low, high.unwrap_or(0))
+        let high = high.unwrap_or(0);
+        let wires = self
+            .wires
+            .as_ref()
+            .and_then(|w| w.hull(k, &|b| self.boxes[b].low[k], &|n| w.value(n, k)));
+        wires.map_or((low, high), |w| (low.min(w.0), high.max(w.1)))
+    }
+
+    /// The free route variables of axis `k`.
+    fn free(&self, k: usize) -> &[usize] {
+        self.wires.as_ref().map_or(&[], |w| &w.free[k])
     }
 
     /// The symmetry axes whose position is a coordinate on axis `k`.
@@ -412,13 +474,18 @@ impl Model<'_> {
         let n = self.boxes.len();
         let across: Vec<usize> = self.across(k).collect();
         let first = across.len();
-        let (l, r) = (first + n, first + n + 1);
+        let free = self.free(k);
+        let l = first + n + free.len();
+        let r = l + 1;
         let var = |i: usize| first + i;
         let mut variables: Vec<Variable> = across
             .iter()
             .map(|&a| Variable::Axis(self.problem.symmetry_axes[a].id.clone()))
             .collect();
         variables.extend((0..n).map(|i| Variable::Block(self.id(i).to_owned())));
+        if let Some(w) = &self.wires {
+            variables.extend(free.iter().map(|&f| Variable::Route(w.name(f).to_owned())));
+        }
         variables.extend([Variable::Low, Variable::High]);
         let mut s = System {
             rows: Vec::new(),
@@ -487,6 +554,14 @@ impl Model<'_> {
             }
         }
         self.bounds(k, &mut s, &across);
+        if let Some(w) = &self.wires {
+            let of = |base: Base| match base {
+                Base::Block(b) => first + b,
+                Base::Free(node) => first + n + free.binary_search(&node).expect("a free node"),
+                Base::Fixed => unreachable!("a constant has no variable"),
+            };
+            w.rows(k, &mut s, &of, (l, r), &across, self.pinned(k));
+        }
         s
     }
 
@@ -578,7 +653,7 @@ impl Model<'_> {
     /// Keep-outs, the outline, and what holds the placement in the plane.
     fn bounds(&self, k: usize, s: &mut System, across: &[usize]) {
         let first = across.len();
-        let l = first + self.boxes.len();
+        let l = first + self.boxes.len() + self.free(k).len();
         for keep_out in &self.problem.keep_outs {
             let rect = keep_out.rect;
             let low = [rect.x0, rect.y0];
@@ -657,11 +732,14 @@ impl Model<'_> {
                     truncated: false,
                     cases: Vec::new(),
                 },
+                free: BTreeMap::new(),
             });
         }
         let across: Vec<usize> = self.across(k).collect();
         let first = across.len();
-        let (l, r) = (first + n, first + n + 1);
+        let free_nodes = self.free(k);
+        let l = first + n + free_nodes.len();
+        let r = l + 1;
         let nets = self.problem.nets.len();
         let high_of_net = |m: usize| r + 1 + 2 * m;
         // The distance of `L` from the input's, last.
@@ -676,6 +754,11 @@ impl Model<'_> {
         }
         for (i, b) in self.boxes.iter().enumerate() {
             x[first + i] = b.low[k];
+        }
+        if let Some(w) = &self.wires {
+            for (i, &node) in free_nodes.iter().enumerate() {
+                x[first + n + i] = w.value(node, k);
+            }
         }
         x[l] = input_low;
         x[r] = input_high;
@@ -718,6 +801,31 @@ impl Model<'_> {
             x = shortest.x;
             let bound: Vec<_> = (r + 1..moved).map(|v| (v, -cost[v])).collect();
             s.row(&bound, -shortest.value);
+        }
+
+        // Then the shortest wires.
+        if let Some(w) = &self.wires {
+            let of = |base: Base| match base {
+                Base::Block(b) => Some(first + b),
+                Base::Free(node) => free_nodes.binary_search(&node).ok().map(|i| first + n + i),
+                Base::Fixed => None,
+            };
+            let mut cost = vec![0i64; count];
+            for (from, to) in w.lengths(k) {
+                if let (Some(from), Some(to)) = (of(from), of(to)) {
+                    cost[to] += 1;
+                    cost[from] -= 1;
+                }
+            }
+            if cost.iter().any(|&c| c != 0) {
+                let shortest = ilp::minimize(&s.rows, &cost, &x, &frame)?;
+                x = shortest.x;
+                let bound: Vec<_> = (0..count)
+                    .filter(|&v| cost[v] != 0)
+                    .map(|v| (v, -cost[v]))
+                    .collect();
+                s.row(&bound, -shortest.value);
+            }
         }
 
         if self.pinned(k) {
@@ -763,12 +871,36 @@ impl Model<'_> {
             let value = x[first + i];
             s.fix(first + i, value);
         }
+        // Then each route coordinate in turn, likewise. An axis with a
+        // block on it is settled by now.
+        let mut settled = vec![false; count];
+        settled[first..first + n].fill(true);
+        settled[l] = true;
+        for (p, &a) in across.iter().enumerate() {
+            let axis = &self.problem.symmetry_axes[a];
+            settled[p] = !axis.pairs.is_empty() || !axis.self_symmetric.is_empty();
+        }
+        for v in first + n..l {
+            if !held_low(&s.rows, v, &x, &settled) {
+                let mut cost = vec![0i64; count];
+                cost[v] = 1;
+                x = ilp::minimize(&s.rows, &cost, &x, &frame)?.x;
+            }
+            let value = x[v];
+            s.fix(v, value);
+            settled[v] = true;
+        }
 
         Ok(Solved {
             low: x[first..first + n].to_vec(),
             axes: across.iter().copied().zip(x[..first].to_vec()).collect(),
             slack,
             certificate,
+            free: free_nodes
+                .iter()
+                .copied()
+                .zip(x[first + n..l].to_vec())
+                .collect(),
         })
     }
 
@@ -797,6 +929,21 @@ impl Model<'_> {
         }
         i64::try_from(total).map_err(|_| CompactError::Overflow)
     }
+}
+
+/// Whether a row that is tight at `x`, over `v` and settled variables only,
+/// already keeps `v` from being less.
+fn held_low(rows: &[Row], v: usize, x: &[i64], settled: &[bool]) -> bool {
+    rows.iter().any(|row| {
+        row.coeffs.iter().any(|&(u, c)| u == v && c > 0)
+            && row.coeffs.iter().all(|&(u, _)| u == v || settled[u])
+            && row
+                .coeffs
+                .iter()
+                .map(|&(u, c)| i128::from(c) * i128::from(x[u]))
+                .sum::<i128>()
+                == i128::from(row.rhs)
+    })
 }
 
 fn fraction(r: Rat) -> Fraction {
@@ -918,11 +1065,58 @@ pub fn compact(
     plan: &LayoutPlan,
     placement: &Placement,
 ) -> Result<Report, CompactError> {
+    judge(problem, plan, placement)?;
+    run(problem, plan, placement, None)
+}
+
+/// As [`compact`], stretching the routes of the placement with it. Wires and
+/// vias count toward the box and hold it open where they must.
+///
+/// The routes must pass [`check_routes`]. The report's `routes` holds either
+/// routes that pass it for the returned placement, or says that they must be
+/// redrawn, and then the rest of the report is that of [`compact`].
+pub fn compact_routes(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+    routes: &Routes,
+) -> Result<Report, CompactError> {
+    judge(problem, plan, placement)?;
+    // Counted first: the route check expands every via row.
+    let shapes: usize = routes
+        .nets
+        .iter()
+        .map(|r| r.segments.len() + r.vias.len())
+        .sum();
+    if shapes > MAX_COMPACT_ROUTE_SHAPES {
+        return Err(CompactError::Input(InputError::new(
+            Document::Routes,
+            "nets",
+            format!("compact takes {MAX_COMPACT_ROUTE_SHAPES} segments and vias"),
+        )));
+    }
+    let judged = check_routes(problem, plan, placement, routes)?;
+    if !judged.satisfied {
+        return Err(CompactError::RouteViolations(Box::new(judged)));
+    }
+    run(problem, plan, placement, Some(routes))
+}
+
+fn judge(problem: &Problem, plan: &LayoutPlan, placement: &Placement) -> Result<(), CompactError> {
     let judged = check(problem, plan, placement)?;
     if !judged.satisfied {
         return Err(CompactError::Violations(Box::new(judged)));
     }
-    within_limits(problem)?;
+    Ok(within_limits(problem)?)
+}
+
+/// Compacts documents already judged.
+fn run(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+    routes: Option<&Routes>,
+) -> Result<Report, CompactError> {
     let resolved = resolve(problem, plan, placement)?;
     let boxes = resolved
         .shapes
@@ -936,11 +1130,17 @@ pub fn compact(
                 offset: [r.x0, r.y0],
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let wires = match routes.map(|r| Wires::new(problem, &resolved, &boxes, r)) {
+        Some(Ok(wires)) => Some(wires),
+        Some(Err(reason)) => return redraw(problem, plan, placement, reason),
+        None => None,
+    };
     let model = Model {
         problem,
         resolved,
         boxes,
+        wires,
     };
     let solved = [model.solve(0)?, model.solve(1)?];
 
@@ -979,7 +1179,23 @@ pub fn compact(
         "compaction broke a constraint"
     );
 
-    let bbox = |low: [&[i64]; 2]| {
+    // The routes at the solved positions, when there are any.
+    let drawn = model.wires.as_ref().zip(routes).map(|(w, input)| {
+        let value = |base: Base, k: usize| match base {
+            Base::Block(b) => solved[k].low[b],
+            Base::Free(n) => solved[k].free[&n],
+            Base::Fixed => 0,
+        };
+        (w, input, w.redraw(input, &value))
+    });
+    if let Some((_, _, out)) = &drawn {
+        let sound = check_routes(problem, plan, &output, out).is_ok_and(|r| r.satisfied);
+        if !sound {
+            return redraw(problem, plan, placement, RedrawReason::CheckFailed);
+        }
+    }
+
+    let bbox = |low: [&[i64]; 2], wires: [Option<(i64, i64)>; 2]| {
         let end = |k: usize| {
             let min = low[k].iter().copied().min().unwrap_or(0);
             let max = low[k]
@@ -987,7 +1203,8 @@ pub fn compact(
                 .zip(&model.boxes)
                 .map(|(&p, b)| p + b.size[k])
                 .max();
-            (min, max.unwrap_or(0))
+            let max = max.unwrap_or(0);
+            wires[k].map_or((min, max), |w| (min.min(w.0), max.max(w.1)))
         };
         let (x, y) = (end(0), end(1));
         Rect {
@@ -1000,7 +1217,15 @@ pub fn compact(
     let input: [Vec<i64>; 2] = [0, 1].map(|k| model.boxes.iter().map(|b| b.low[k]).collect());
     let before = [input[0].as_slice(), input[1].as_slice()];
     let after = [solved[0].low.as_slice(), solved[1].low.as_slice()];
-    let (bbox_before, bbox_after) = (bbox(before), bbox(after));
+    let wired = |low: [&[i64]; 2], free: &dyn Fn(&Wires, usize, usize) -> i64| {
+        [0, 1].map(|k| {
+            let w = model.wires.as_ref()?;
+            w.hull(k, &|b| low[k][b], &|n| free(w, n, k))
+        })
+    };
+    let bbox_before = bbox(before, wired(before, &|w, n, k| w.value(n, k)));
+    let bbox_after = bbox(after, wired(after, &|_, n, k| solved[k].free[&n]));
+    let routes = drawn.map(|(_, input, out)| compacted(problem, placement, &output, input, out));
     let slack: Vec<Slack> = (0..model.boxes.len())
         .take(MAX_SLACK_ENTRIES)
         .map(|i| Slack {
@@ -1028,5 +1253,82 @@ pub fn compact(
         slack_count: model.boxes.len() as u64,
         max_slack_entries: MAX_SLACK_ENTRIES,
         slack,
+        routes,
     })
+}
+
+/// The blocks alone, with a report that the routes must be redrawn.
+fn redraw(
+    problem: &Problem,
+    plan: &LayoutPlan,
+    placement: &Placement,
+    reason: RedrawReason,
+) -> Result<Report, CompactError> {
+    let mut report = run(problem, plan, placement, None)?;
+    report.routes = Some(RouteCompaction::Redraw { reason });
+    Ok(report)
+}
+
+fn compacted(
+    problem: &Problem,
+    input: &Placement,
+    output: &Placement,
+    before: &Routes,
+    after: Routes,
+) -> RouteCompaction {
+    let routing = problem.routing.as_ref().expect("the routes were checked");
+    let lengths = |routes: &Routes, i: usize| -> Vec<Length> {
+        routing
+            .layers
+            .iter()
+            .map(|layer| Length {
+                layer: layer.id.clone(),
+                length: routes.nets[i]
+                    .segments
+                    .iter()
+                    .filter(|s| s.layer == layer.id)
+                    .map(|s| (s.x1 - s.x0) + (s.y1 - s.y0))
+                    .sum(),
+            })
+            .collect()
+    };
+    let nets: Vec<RouteNet> = (0..before.nets.len())
+        .map(|i| RouteNet {
+            name: before.nets[i].name.clone(),
+            length_before: lengths(before, i),
+            length_after: lengths(&after, i),
+        })
+        .collect();
+    let mirrored = |routes: &Routes, placement: &Placement, a: usize, b: usize, id: &str| {
+        let axis = problem.symmetry_axes.iter().find(|x| x.id == id);
+        let at = placement.axes.iter().find(|x| x.id == id);
+        axis.zip(at).is_some_and(|(axis, at)| {
+            let (a, b) = (&routes.nets[a], &routes.nets[b]);
+            mirror_match(routing, a, b, axis.axis, at.twice_position).is_some()
+        })
+    };
+    let pairs: Vec<RoutePair> = routing
+        .pairs
+        .iter()
+        .filter_map(|pair| {
+            let route = |n: &str| before.nets.iter().position(|r| r.name == n);
+            let (a, b) = (route(&pair.a)?, route(&pair.b)?);
+            Some(RoutePair {
+                a: pair.a.clone(),
+                b: pair.b.clone(),
+                axis: pair.axis.clone(),
+                mirrored_before: mirrored(before, input, a, b, &pair.axis),
+                mirrored_after: mirrored(&after, output, a, b, &pair.axis),
+            })
+        })
+        .collect();
+    RouteCompaction::Compacted {
+        net_count: nets.len() as u64,
+        max_nets: MAX_COMPACT_NETS,
+        nets,
+        pair_count: pairs.len() as u64,
+        max_pairs: MAX_COMPACT_NETS / 2,
+        pairs,
+        routes: after,
+    }
 }
