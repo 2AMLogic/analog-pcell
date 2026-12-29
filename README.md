@@ -105,8 +105,9 @@ axes and nets from one document,
 differ only in what the process changes. A further case,
 [`routed-pair`](fixtures/routed-pair/), goes from `place` and `route`
 through `emit --routes` to the same three `klt` stages, so the planner's
-routes are the ones drawn, and [`routed-ota`](fixtures/routed-ota/) does the
-same for the `sky130` five-transistor OTA.
+routes are the ones drawn, and [`routed-ota`](fixtures/routed-ota/) and
+[`routed-ota-gf180mcu`](fixtures/routed-ota-gf180mcu/) do the same for the
+five-transistor OTA on `sky130` and `gf180mcu`.
 
 ## Correctness
 
