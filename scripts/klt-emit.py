@@ -53,7 +53,7 @@ what `klt` drew compared with the routes shape by shape, since a path can move
 and keep its length. `fixtures/routed-ota` is the circuit of
 `fixtures/placed-ota` and shares its axes and nets, as
 `fixtures/routed-ota-gf180mcu` does for `fixtures/placed-ota-gf180mcu`,
-without that case's tap ties, and `fixtures/routed-ota-sg13g2` for
+tap ties included, and `fixtures/routed-ota-sg13g2` for
 `fixtures/placed-ota-sg13g2`.
 
 Commands

@@ -1,0 +1,24 @@
+[
+  {
+    "name": "m3-body-on-vss",
+    "device": "M3",
+    "body": "VSS",
+    "status": "mismatch",
+    "error_count": 4,
+    "category_error_counts": {
+      "device.unmatched": 1,
+      "hints.rejected": 3
+    }
+  },
+  {
+    "name": "m1-body-on-vdd",
+    "device": "M1",
+    "body": "VDD",
+    "status": "mismatch",
+    "error_count": 5,
+    "category_error_counts": {
+      "device.unmatched": 1,
+      "hints.rejected": 4
+    }
+  }
+]

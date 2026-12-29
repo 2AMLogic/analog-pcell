@@ -109,8 +109,9 @@ through `emit --routes` to the same three `klt` stages, so the planner's
 routes are the ones drawn, and [`routed-ota`](fixtures/routed-ota/),
 [`routed-ota-gf180mcu`](fixtures/routed-ota-gf180mcu/) and
 [`routed-ota-sg13g2`](fixtures/routed-ota-sg13g2/) do the same for the
-five-transistor OTA on `sky130`, `gf180mcu` and `sg13g2`; the `gf180mcu` and
-`sg13g2` ones do not tie the wells and substrate.
+five-transistor OTA on `sky130`, `gf180mcu` and `sg13g2`; the `gf180mcu` one
+ties the wells and substrate with the planner's routes, and the `sg13g2` one
+does not tie them.
 
 ## Correctness
 
