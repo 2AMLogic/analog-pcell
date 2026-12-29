@@ -10,6 +10,43 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #59**: Model via landing pads wider than the wire in the router and route checker
+- **PR #58**: Try other net orders when an unpaired net finds no route
+- **PR #55**: route: pin-aligned non-uniform track grid
+- **PR #49**: Compact routed wires along with blocks (compact --routes)
+- **Issue #56** (closed): Model via landing pads wider than the wire in the router and the route checker
+- **Issue #57** (closed): Try other net orders when an unpaired net finds no route
+- **Issue #53** (closed): Support pin-aligned non-uniform orthogonal track grids in analog-pcell route
+- **Issue #47** (closed): Compact routed wires and channels along with blocks (analog-pcell compact --routes)
+
+### 2026-12-28
+
+- **PR #54**: Route unpaired nets in analog-pcell route (routing.route_unpaired)
+- **PR #48**: feat: compact a legal placement and certify what holds its width and height
+- **PR #45**: feat: hand the planner's routes to klt gen-compose as waypoints
+- **PR #44**: feat: place, emit and verify the OTA on sg13g2
+- **PR #43**: feat: choose wire width and via count from each net's current in the router
+- **PR #42**: feat: place, emit and verify the OTA on gf180mcu
+- **PR #35**: refactor: reuse the pattern fraction reducer for placement reports
+- **Issue #52** (closed): Route unpaired nets in analog-pcell route so emit --routes covers complete circuits
+- **Issue #11** (closed): Add 1-D/2-D constraint-graph compaction and X/Y critical-area-path attribution (analog-pcell compact)
+- **Issue #38** (closed): Hand the planner's own routes to klt gen-compose as waypoints
+- **Issue #40** (closed): Place, emit and verify the five-transistor OTA on sg13g2
+- **Issue #39** (closed): Choose wire width from each net's current in the matched-net router
+- **Issue #37** (closed): Place, emit and verify the five-transistor OTA on gf180mcu
+- **Issue #34** (closed): Reuse the pattern fraction reducer for placement reports
+
+### 2026-12-27
+
+- **PR #32**: feat: verify the placed OTA with pin-anchored LVS
+- **PR #29**: Assign pair orientations directly in the placer and remove its unused mirror cases
+- **PR #27**: Emit a klt gen-compose request from a checked placement
+- **Issue #31** (closed): Run `klt lvs` on the placed amplifier case and commit the result
+- **Issue #28** (closed): Assign pair orientations directly in the placer and remove its unused mirror cases
+- **Issue #25** (closed): Emit a `klt gen-compose` request from a checked placement
+
 ### 2026-12-26
 
 - **PR #24**: Select block variants in the placer and judge placements by the selected shape
