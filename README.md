@@ -102,12 +102,14 @@ whose block footprints are committed under
 `klt gen-compose`, `klt drc` and `klt lvs`. The three take their symmetry
 axes and nets from one document,
 [`fixtures/placed-ota.shared.json`](fixtures/placed-ota.shared.json), and
-differ only in what the process changes. A further case,
+differ only in what the process changes, including, on `gf180mcu`, the tap
+pads that tie the wells and substrate. A further case,
 [`routed-pair`](fixtures/routed-pair/), goes from `place` and `route`
 through `emit --routes` to the same three `klt` stages, so the planner's
 routes are the ones drawn, and [`routed-ota`](fixtures/routed-ota/) and
 [`routed-ota-gf180mcu`](fixtures/routed-ota-gf180mcu/) do the same for the
-five-transistor OTA on `sky130` and `gf180mcu`.
+five-transistor OTA on `sky130` and `gf180mcu`; the `gf180mcu` one does not
+yet tie the wells and substrate.
 
 ## Correctness
 
