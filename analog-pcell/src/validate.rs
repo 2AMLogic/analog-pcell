@@ -437,6 +437,13 @@ fn resolve_routing(
         }
     }
     doc.range(routing.via.size, 1, narrowest, || "routing.via.size".into())?;
+    for (i, layer) in routing.layers.iter().enumerate() {
+        if let Some(pad) = layer.via_pad {
+            doc.range(pad, routing.via.size, MAX_COORDINATE, || {
+                format!("routing.layers[{i}].via_pad")
+            })?;
+        }
+    }
     doc.distance(routing.via.resistance, || "routing.via.resistance".into())?;
     if let Some(max) = routing.via.max_current {
         doc.range(max, 1, MAX_COORDINATE, || "routing.via.max_current".into())?;

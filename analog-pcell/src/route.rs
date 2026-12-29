@@ -1101,7 +1101,7 @@ impl Grid {
                 ..t[..edges].partition_point(|&c| 2 * c < hi)
         };
         let ([dx, dy], bit) = match footprint.via {
-            Some(spans) => (spans, VIA),
+            Some(spans) => (spans[layer], VIA),
             None => ([width, width], NODE),
         };
         let columns = across(&self.xs, r[0], r[2], dx);
@@ -1171,12 +1171,23 @@ impl Obstacles {
     }
 }
 
-/// A wire's width on each layer and, on pin tracks, the dimensions of a
-/// layer change. An east or north step ends flush at both node centers.
+/// Whether moves are judged at their drawn dimensions against the drawn
+/// copper of every net: on pin tracks, and on the uniform grid as soon as a
+/// layer states a landing pad, which the pitch need not hold.
+fn drawn_rules(routing: &Routing) -> bool {
+    routing.grid.pin_tracks || has_pads(routing)
+}
+
+fn has_pads(routing: &Routing) -> bool {
+    routing.layers.iter().any(|l| l.via_pad.is_some())
+}
+
+/// A wire's width on each layer and, under [`drawn_rules`], the dimensions
+/// of a layer change on each layer. An east or north step ends flush at both node centers.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Footprint {
     wire: [i64; 2],
-    via: Option<[i64; 2]>,
+    via: Option<[[i64; 2]; 2]>,
 }
 
 /// Every net's sizing, and the distinct footprints the router draws.
@@ -1194,6 +1205,8 @@ struct Sizing {
     width: [i64; 2],
     /// Via squares at each layer change.
     count: usize,
+    /// Side of the landing pad on each layer; the via's own when unstated.
+    pad: [i64; 2],
     /// The width stated on each layer's segments: `Some` when it differs
     /// from the layer's own.
     drawn: [Option<i64>; 2],
@@ -1223,6 +1236,7 @@ impl Sizing {
             per_unit: [sheet(0) * 1000 * w1 * n, sheet(1) * 1000 * w0 * n],
             via: routing.via.resistance as u128 * 1000 * w0 * w1,
             scale: w0 * w1 * n,
+            pad: [0, 1].map(|l| routing.layers[l].via_pad.unwrap_or(routing.via.size)),
             width,
             count,
         }
@@ -1232,10 +1246,7 @@ impl Sizing {
         let size = routing.via.size;
         Footprint {
             wire: self.width,
-            via: routing
-                .grid
-                .pin_tracks
-                .then_some([size * self.count as i64, size]),
+            via: drawn_rules(routing).then(|| self.pad.map(|pad| via_span(size, pad, self.count))),
         }
     }
 
@@ -1367,7 +1378,7 @@ struct Board<'a> {
     axes: Vec<AxisInfo>,
     /// The tree of the net being routed, and the search's memory.
     working: Working,
-    /// With pin tracks, every net's pins and drawn wires and vias so far, as
+    /// Under [`drawn_rules`], every net's pins and drawn wires and vias so far, as
     /// `(net, layer, rectangle)`.
     copper: Vec<(usize, usize, Quad)>,
 }
@@ -1422,6 +1433,22 @@ impl<'a> Board<'a> {
                         );
                     }
                 };
+                // A pad may be wider than the widest wire, which is what
+                // keeps the nodes inside the outline.
+                if let Some(o) = problem.outline.filter(|_| has_pads(routing)) {
+                    let [x0, y0, x1, y1] = doubled(o);
+                    let far = i64::MAX / 4;
+                    for outside in [
+                        [-far, -far, x0, far],
+                        [x1, -far, far, far],
+                        [-far, -far, far, y0],
+                        [-far, y1, far, far],
+                    ] {
+                        for layer in 0..2 {
+                            mark(layer, outside, &[]);
+                        }
+                    }
+                }
                 for keep_out in &problem.keep_outs {
                     for layer in 0..2 {
                         mark(layer, doubled(keep_out.rect), &[]);
@@ -1472,7 +1499,7 @@ impl<'a> Board<'a> {
             .collect();
         let working = Working::new(grid.nodes);
         let mut copper = Vec::new();
-        if routing.grid.pin_tracks {
+        if drawn_rules(routing) {
             for (net, nodes) in pins.nets.iter().enumerate() {
                 for &v in nodes {
                     let (l, i, j) = grid.unflat(v);
@@ -1495,7 +1522,7 @@ impl<'a> Board<'a> {
         }
     }
 
-    /// With pin tracks, the net's obstacle bits: the fixed ones, and every
+    /// Under [`drawn_rules`], the net's obstacle bits: the fixed ones, and every
     /// wire step or via row that would touch another net's copper along an
     /// edge or come closer than the spacing. Against a mirrored set the
     /// images of all copper but the partner's count too, and the wire must
@@ -1571,14 +1598,14 @@ impl<'a> Board<'a> {
             self.routing.layers[1].id.as_str(),
         ];
         let sizing = self.gauges.sizing[net];
-        let pinned = self.routing.grid.pin_tracks;
+        let exact = drawn_rules(self.routing);
         let obstacles = match set {
             Set::Real => &self.real,
             Set::Mirrored { slot, .. } => &self.mirrored[slot],
         };
         let footprint = sizing.footprint(self.routing);
         let fixed = obstacles.bits(footprint);
-        let cleared = pinned.then(|| self.clearance(net, set, footprint, fixed));
+        let cleared = exact.then(|| self.clearance(net, set, footprint, fixed));
         let fixed = cleared.as_deref().unwrap_or(fixed);
         // The net's own geometry: its pins, then each accepted path.
         let mut own: Vec<Shape> = self
@@ -1608,7 +1635,7 @@ impl<'a> Board<'a> {
                 };
                 let path = search(&self.grid, &sizing, bits, &mut self.working, net, ranges, v)
                     .ok_or_else(no_route)?;
-                if !pinned {
+                if !exact {
                     break path;
                 }
                 let drawn = shapes(&self.grid, &sizing, self.routing.via.size, &path);
@@ -1641,7 +1668,7 @@ impl<'a> Board<'a> {
     }
 
     /// Gives the net's nodes to it, in every set: really, and as mirror images.
-    /// With pin tracks its drawn rectangles become copper to keep clear of.
+    /// Under [`drawn_rules`] its drawn rectangles become copper to keep clear of.
     fn reserve(&mut self, used: &[usize], route: &Route, net: usize) {
         for &v in used {
             self.real.owner[v] = net as i32;
@@ -1657,7 +1684,7 @@ impl<'a> Board<'a> {
                 }
             }
         }
-        if !self.routing.grid.pin_tracks {
+        if !drawn_rules(self.routing) {
             return;
         }
         for s in &route.segments {
@@ -1667,8 +1694,10 @@ impl<'a> Board<'a> {
             self.copper.push((net, l, r));
         }
         for v in &route.vias {
-            let r = via_row(v.x, v.y, self.routing.via.size, v.count);
-            self.copper.extend([(net, 0, r), (net, 1, r)]);
+            for (l, pad) in self.gauges.sizing[net].pad.into_iter().enumerate() {
+                let r = via_row(v.x, v.y, self.routing.via.size, pad, v.count);
+                self.copper.push((net, l, r));
+            }
         }
     }
 
@@ -1717,10 +1746,16 @@ fn square(x: i64, y: i64, side: i64) -> Quad {
     [2 * x - side, 2 * y - side, 2 * x + side, 2 * y + side]
 }
 
-/// The row of `count` via squares along x about a point, doubled.
-fn via_row(x: i64, y: i64, size: i64, count: usize) -> Quad {
-    let half = size * count as i64;
-    [2 * x - half, 2 * y - size, 2 * x + half, 2 * y + size]
+/// Width and height of the pads of a row of `count` vias of side `size`
+/// along x: the union of a `pad` square about each.
+fn via_span(size: i64, pad: i64, count: usize) -> [i64; 2] {
+    [size * (count as i64 - 1) + pad, pad]
+}
+
+/// The pad of a via row about a point on one layer, doubled.
+fn via_row(x: i64, y: i64, size: i64, pad: i64, count: usize) -> Quad {
+    let [dx, dy] = via_span(size, pad, count);
+    [2 * x - dx, 2 * y - dy, 2 * x + dx, 2 * y + dy]
 }
 
 /// Collinear runs, each given by its two ends in increasing flat-index
@@ -1748,8 +1783,8 @@ fn shapes(grid: &Grid, sizing: &Sizing, via: i64, path: &[usize]) -> Vec<(Shape,
         let (l1, i1, j1) = grid.unflat(run[1]);
         let (x0, y0) = (grid.cx(i0), grid.cy(j0));
         if l0 != l1 {
-            let r = via_row(x0, y0, via, sizing.count);
             for layer in 0..2 {
+                let r = via_row(x0, y0, via, sizing.pad[layer], sizing.count);
                 drawn.push((Shape::via(layer, r), run));
             }
         } else {

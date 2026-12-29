@@ -30,13 +30,13 @@ variant and the pins. The three OTA cases share their symmetry axes and nets
 through `fixtures/placed-ota.shared.json`, which
 `scripts/shared-constraints.py` keeps each `problem.json` equal to.
 
-A case whose problem declares `routing.pairs` is routed between `place` and
-`emit`: `analog-pcell route` wires every pair, `emit --routes` hands the
+A case whose problem declares `routing.pairs` or `routing.route_unpaired` is
+routed between `place` and `emit`: `analog-pcell route` wires those nets, `emit --routes` hands the
 routes to `klt gen-compose` as the paths it draws, and the script judges the
 drawn result: every leg `klt` reports for a named path is `routed`, and the
 two nets of a pair the router reports as `mirrored` have the same
 `route_length_um` to within one database unit. `fixtures/routed-pair` is
-such a case. A path there runs from pin centre to pin centre and klt adds
+such a case, and so is `fixtures/routed-tail`, which has no pair. A path there runs from pin centre to pin centre and klt adds
 no stub length to it, so the lengths agree to floating-point roundoff.
 
 Commands
@@ -90,12 +90,13 @@ COPIED = ("plan.json", "problem.json", "compose-setup.json", "drc-request.json",
 
 
 def routed_case(problem):
-    """Whether the problem declares net pairs for the router."""
-    return bool((problem.get("routing") or {}).get("pairs"))
+    """Whether the problem asks the router for any net: a pair, or every unpaired one."""
+    routing = problem.get("routing") or {}
+    return bool(routing.get("pairs") or routing.get("route_unpaired"))
 
 
 def route(binary, work, say):
-    """Route every pair of the problem and save the routes document emit reads."""
+    """Route the problem's nets and save the routes document emit reads."""
     report = run_planner(binary, ["route", "--problem", "problem.json", "--placement", "placement.json"], work)
     outcome = report["outcome"]
     if outcome.get("status") != "routed":
@@ -370,11 +371,12 @@ def command_selftest(args):
         differences = case.differences(recorded_route, fresh_route, "", "committed", "fresh")
         report(not differences, "a fresh route report equals the committed one", "\n        ".join(differences))
         pairs = fresh_route["outcome"]["pairs"]
-        report(any(pair["mirrored"] for pair in pairs), "the router mirrors at least one pair", ", ".join(f"{p['a']}/{p['b']}: {p['mirrored']}" for p in pairs))
-        for what, change in (
-            ("a leg klt did not draw", lambda: case.replaced(committed, "nets.0.legs.0.routed", False)),
-            ("a mirrored pair of unequal length", lambda: case.replaced(committed, "nets.1.route_length_um", committed["nets"][1]["route_length_um"] + 10 * committed["dbu_um"])),
-        ):
+        changes = [("a leg klt did not draw", lambda: case.replaced(committed, "nets.0.legs.0.routed", False))]
+        # A case of unpaired nets only has no mirror to judge.
+        if (problem.get("routing") or {}).get("pairs"):
+            report(any(pair["mirrored"] for pair in pairs), "the router mirrors at least one pair", ", ".join(f"{p['a']}/{p['b']}: {p['mirrored']}" for p in pairs))
+            changes.append(("a mirrored pair of unequal length", lambda: case.replaced(committed, "nets.1.route_length_um", committed["nets"][1]["route_length_um"] + 10 * committed["dbu_um"])))
+        for what, change in changes:
             found = route_problems(fresh_route, change())
             report(bool(found), f"route_problems names {what}", "\n        ".join(found))
     report(

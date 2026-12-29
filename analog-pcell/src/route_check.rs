@@ -6,7 +6,8 @@
 //! join its pins; different nets must neither touch nor come closer than the
 //! layer's spacing; and a drawn shape must stay clear of keep-outs, of the
 //! blocks that draw on its layer, and inside the outline. A wire is as wide
-//! as its net's current needs, and so is every layer change in vias.
+//! as its net's current needs, and so is every layer change in vias. A layer
+//! change draws its landing pad on each layer, `via_pad` wide when stated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,16 +150,12 @@ fn square(x: i64, y: i64, side: i64) -> Quad {
     [2 * x - side, 2 * y - side, 2 * x + side, 2 * y + side]
 }
 
-/// The `k`-th of `count` squares of side `side` in a row along x about a
-/// point, counted from the west.
-fn row(x: i64, y: i64, side: i64, count: usize, k: usize) -> Quad {
-    let offset = (2 * k as i64 + 1 - count as i64) * side;
-    [
-        2 * x + offset - side,
-        2 * y - side,
-        2 * x + offset + side,
-        2 * y + side,
-    ]
+/// The landing pads of `count` via squares of side `size` in a row along x
+/// about a point, on a layer whose pad has side `pad`, doubled: the union of
+/// a `pad` square about each via, which is one rectangle.
+fn row(x: i64, y: i64, size: i64, pad: i64, count: usize) -> Quad {
+    let long = size * (count as i64 - 1) + pad;
+    [2 * x - long, 2 * y - pad, 2 * x + long, 2 * y + pad]
 }
 
 enum Contact {
@@ -203,7 +200,7 @@ struct Shape {
     layer: usize,
     r: Quad,
     kind: Kind,
-    /// Centre of the layer change a via square belongs to.
+    /// Centre of the layer change a via's pad belongs to.
     at: Option<(i64, i64)>,
 }
 
@@ -340,7 +337,18 @@ pub fn check_routes(
         }
     }
     let mut routed: Vec<usize> = Vec::new();
-    // The two squares of each via, which the sweep never pairs: they are on
+    // A stated pad makes a layer change one rectangle per layer. Without any,
+    // each via is judged as a square of its own, so that one row can report
+    // both a short and a spacing.
+    let padded = routing.layers.iter().any(|l| l.via_pad.is_some());
+    let pads: Vec<i64> = routing
+        .layers
+        .iter()
+        .map(|l| l.via_pad.unwrap_or(routing.via.size))
+        .collect();
+    // The layer whose pad holds the other's, for counting a via's area once.
+    let outer = usize::from(pads[1] > pads[0]);
+    // The two pads of each layer change, which the sweep never pairs: they are on
     // different layers.
     let mut via_pairs: Vec<(usize, usize)> = Vec::new();
     // The narrowest wire of each net on each layer, and the fewest via
@@ -369,13 +377,23 @@ pub fn check_routes(
         }
         for v in &route.vias {
             fewest[net] = fewest[net].min(v.count);
-            for k in 0..v.count {
+            let squares = if padded { 1 } else { v.count };
+            for k in 0..squares {
                 let first = shapes.len();
-                for layer in 0..routing.layers.len() {
+                for (layer, &pad) in pads.iter().enumerate() {
+                    let size = routing.via.size;
+                    let r = if padded {
+                        row(v.x, v.y, size, pad, v.count)
+                    } else {
+                        // The `k`-th square of the row, from the west.
+                        let east = (2 * k as i64 + 1 - v.count as i64) * size;
+                        let [x0, y0, x1, y1] = square(v.x, v.y, size);
+                        [x0 + east, y0, x1 + east, y1]
+                    };
                     shapes.push(Shape {
                         net,
                         layer,
-                        r: row(v.x, v.y, routing.via.size, v.count, k),
+                        r,
                         kind: Kind::Via,
                         at: Some((v.x, v.y)),
                     });
@@ -474,8 +492,8 @@ pub fn check_routes(
     if let Some(outline) = &problem.outline {
         let outline = doubled(outline);
         for s in &drawn {
-            // A via is counted once, on its lower layer.
-            if s.kind == Kind::Via && s.layer != 0 {
+            // A via is counted once, on the layer of its larger pad.
+            if s.kind == Kind::Via && s.layer != outer {
                 continue;
             }
             let out = area(s.r) - shared(s.r, outline);

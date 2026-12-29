@@ -1,0 +1,445 @@
+{
+  "schema_version": 3,
+  "engine": "klayout",
+  "top": "tail_placed",
+  "reference_top": "TAIL",
+  "parameter_tolerance": null,
+  "options": {
+    "combine_devices": false,
+    "combine_devices_per_circuit": null,
+    "combine_devices_max_attempts": 25,
+    "flatten_layout": false,
+    "flatten_reference": false,
+    "netgen_setup": null,
+    "parameter_tolerance": null,
+    "compare_parameters": null,
+    "power_connectivity": null,
+    "anchor_top_level_pins": true,
+    "strict_top_level_pin_count": false,
+    "compare_mos_flavour": false,
+    "ignore_mos_bulk": false,
+    "supply_nets": [
+      "GND",
+      "VCC",
+      "VDD",
+      "VGND",
+      "VPWR",
+      "VSS"
+    ],
+    "finfet_bulk": null,
+    "normalize_stacks": false
+  },
+  "hints_applied": null,
+  "constant_nets_applied": null,
+  "status": "match",
+  "power_connectivity": {
+    "status": "unchecked",
+    "reason": "reference.form is 'plain-element', whose reference netlist carries its own power/ground pins and nets -- they take part in the ordinary compare, so this check (which exists to cover the signal-only 'gate-level-verilog' form) does not apply",
+    "power_pins": [],
+    "power_pins_derivation": null,
+    "instance_count": 0,
+    "expected_nets": null,
+    "unchecked_expected_pins": [],
+    "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
+    "findings": [],
+    "finding_count": 0
+  },
+  "body_verification": {
+    "status": "unverified",
+    "reason": null,
+    "device_classes": [
+      "nfet"
+    ],
+    "device_count": 4,
+    "inspected_count": 4,
+    "findings": [
+      {
+        "class": "nfet",
+        "device_count": 4
+      }
+    ],
+    "finding_count": 1
+  },
+  "top_level_pin_anchoring": {
+    "enabled": true,
+    "anchored_pin_count": 8
+  },
+  "device_parameter_coverage": [
+    {
+      "class": "nfet",
+      "device_kind": "mos",
+      "layout_devices": 4,
+      "reference_devices": 4,
+      "compared": [
+        "L",
+        "W"
+      ],
+      "not_compared": [
+        {
+          "parameter": "AS",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "AD",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "PS",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "PD",
+          "reason": "secondary"
+        }
+      ]
+    }
+  ],
+  "mismatches_omitted": false,
+  "mismatch_count": 4,
+  "error_count": 0,
+  "category_counts": {
+    "device.body_unverified": 1,
+    "topology": 2,
+    "topology.top_level_pins_anchored": 1
+  },
+  "category_error_counts": {},
+  "counts": {
+    "nets": {
+      "layout": 8,
+      "reference": 8,
+      "matched": 8
+    },
+    "devices": {
+      "layout": 4,
+      "reference": 4,
+      "matched": 4
+    },
+    "pins": {
+      "layout": 8,
+      "reference": 8,
+      "matched": 8
+    }
+  },
+  "pin_set_difference": {
+    "deck_synthesized_layout_pins": [
+      "vsubs"
+    ],
+    "layout_only_pins": [],
+    "layout_only_pins_count": 0,
+    "layout_only_pins_truncated": false,
+    "reference_only_pins": [],
+    "reference_only_pins_count": 0,
+    "reference_only_pins_truncated": false
+  },
+  "ignored_layers": [
+    {
+      "layer": 95,
+      "datatype": 20,
+      "shapes": 4
+    }
+  ],
+  "warnings": [],
+  "device_classes": [
+    "nfet",
+    "pfet",
+    "pnp",
+    "sky130_fd_pr__model__cap_mim",
+    "sky130_fd_pr__model__cap_mim_m4",
+    "resistor",
+    "diode_pw2nd_05v5",
+    "diode_pw2nd_05v5_lvt",
+    "diode_pw2nd_05v5_nvt",
+    "diode_pw2nd_11v0",
+    "diode_pd2nw_05v5",
+    "diode_pd2nw_05v5_lvt",
+    "diode_pd2nw_05v5_hvt",
+    "diode_pd2nw_11v0"
+  ],
+  "environment": {
+    "engine": "klayout",
+    "engine_version": "0.30.14",
+    "netgen_binary": null,
+    "layout_sha256": "914e8df55409d169a84f978b5c1bf3662cb6e6aec90d666994f8963bf9363c53",
+    "reference_sha256": "0a33301f62d38af043a708064b0fdf4b85a9ad269a10fc921fe2b6c3355d6c6a",
+    "reference_netlist_closure": [
+      {
+        "path": null,
+        "scope": "external",
+        "sha256": "0a33301f62d38af043a708064b0fdf4b85a9ad269a10fc921fe2b6c3355d6c6a"
+      }
+    ],
+    "extracted_netlist": null
+  },
+  "provenance": {
+    "klt_version": "0.10.10",
+    "klt_git_commit": "a798840becfaaf58afc60767ee10e6721539611d",
+    "klt_reinstall_spec": "klayout-tools==0.10.10",
+    "klayout_version": "0.30.14",
+    "deck": {
+      "name": "sky130",
+      "content_hash": "sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257",
+      "released": true
+    },
+    "input": {
+      "content_hash": "sha256:914e8df55409d169a84f978b5c1bf3662cb6e6aec90d666994f8963bf9363c53",
+      "role": "layout"
+    }
+  },
+  "mismatches": [
+    {
+      "category": "device.body_unverified",
+      "severity": "warning",
+      "description": "4 NMOS device body terminal(s) were compared against the 'vsubs' deck-synthesized substrate net, not a real schematic net -- either no substrate-tap geometry is drawn, or the drawn tap's net carries no name label (a body resolves only to a *named* net; label the tap-connected conductor, e.g. VSS, to resolve it; see docs/cli/extract.md, \"Coverage\")",
+      "side": "layout",
+      "net": null,
+      "device": {
+        "layout": null,
+        "reference": null,
+        "class": "nfet"
+      },
+      "property": null,
+      "details": null,
+      "circuit": null,
+      "instance": null,
+      "subcircuit": null
+    },
+    {
+      "category": "topology",
+      "severity": "warning",
+      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'pfet'",
+      "side": "layout",
+      "net": null,
+      "device": {
+        "layout": null,
+        "reference": null,
+        "class": "pfet"
+      },
+      "property": null,
+      "details": null,
+      "circuit": null,
+      "instance": null,
+      "subcircuit": null
+    },
+    {
+      "category": "topology",
+      "severity": "warning",
+      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'pnp'",
+      "side": "layout",
+      "net": null,
+      "device": {
+        "layout": null,
+        "reference": null,
+        "class": "pnp"
+      },
+      "property": null,
+      "details": null,
+      "circuit": null,
+      "instance": null,
+      "subcircuit": null
+    },
+    {
+      "category": "topology.top_level_pins_anchored",
+      "severity": "warning",
+      "description": "8 top-level pin name(s) declared on both sides were anchored by name before comparing (options.anchor_top_level_pins): each one's layout net is asserted to match the reference net of the same-named pin, which the comparer's own topology-only net pairing does not otherwise require. Without it, two boundary nets with identical topology (e.g. two bits of a black-box macro's bus) are interchangeable and a swap between them compares clean -- see docs/cli/lvs.md, \"Top-level pin anchoring\"",
+      "side": "both",
+      "net": null,
+      "device": null,
+      "property": null,
+      "details": {
+        "pins": [
+          "OUTN",
+          "OUTP",
+          "TAIL",
+          "VBIAS",
+          "VINN",
+          "VINP",
+          "VSS",
+          "VSUBS"
+        ],
+        "pin_count": 8,
+        "pins_truncated": false
+      },
+      "circuit": null,
+      "instance": null,
+      "subcircuit": null
+    }
+  ],
+  "net_correspondence": [
+    {
+      "layout": "OUTN",
+      "layout_id": 3,
+      "layout_structural_id": "$4.d",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 44,
+        "bbox_um": {
+          "left": 4.95,
+          "bottom": -1.69,
+          "right": 5.12,
+          "top": -1.52
+        }
+      },
+      "reference": "OUTN",
+      "reference_id": 5,
+      "reference_structural_id": "2.d",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "OUTP",
+      "layout_id": 0,
+      "layout_structural_id": "$1.s",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 44,
+        "bbox_um": {
+          "left": -1.75,
+          "bottom": -1.69,
+          "right": -1.58,
+          "top": -1.52
+        }
+      },
+      "reference": "OUTP",
+      "reference_id": 4,
+      "reference_structural_id": "1.d",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "TAIL",
+      "layout_id": 1,
+      "layout_structural_id": "$1.d,$2.s,$3.d,$4.s",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 44,
+        "bbox_um": {
+          "left": -1.08,
+          "bottom": -1.69,
+          "right": -0.91,
+          "top": -1.52
+        }
+      },
+      "reference": "TAIL",
+      "reference_id": 6,
+      "reference_structural_id": "1.s,2.s,5.d,6.d",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "VBIAS",
+      "layout_id": 5,
+      "layout_structural_id": "$2.g,$3.g",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 20,
+        "bbox_um": {
+          "left": 0.47,
+          "bottom": -1.21,
+          "right": 0.89,
+          "top": -0.39
+        }
+      },
+      "reference": "VBIAS",
+      "reference_id": 2,
+      "reference_structural_id": "5.g,6.g",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "VINN",
+      "layout_id": 6,
+      "layout_structural_id": "$4.g",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 20,
+        "bbox_um": {
+          "left": 4.49,
+          "bottom": -1.21,
+          "right": 4.91,
+          "top": -0.39
+        }
+      },
+      "reference": "VINN",
+      "reference_id": 1,
+      "reference_structural_id": "2.g",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "VINP",
+      "layout_id": 4,
+      "layout_structural_id": "$1.g",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 20,
+        "bbox_um": {
+          "left": -1.54,
+          "bottom": -1.21,
+          "right": -1.12,
+          "top": -0.39
+        }
+      },
+      "reference": "VINP",
+      "reference_id": 0,
+      "reference_structural_id": "1.g",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "VSS",
+      "layout_id": 2,
+      "layout_structural_id": "$2.d,$3.s",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": {
+        "cell": "tail_placed",
+        "layer": 66,
+        "datatype": 44,
+        "bbox_um": {
+          "left": 0.93,
+          "bottom": -1.69,
+          "right": 1.1,
+          "top": -1.52
+        }
+      },
+      "reference": "VSS",
+      "reference_id": 3,
+      "reference_structural_id": "5.s,6.s",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    },
+    {
+      "layout": "vsubs",
+      "layout_id": 7,
+      "layout_structural_id": "$1.b,$2.b,$3.b,$4.b",
+      "layout_circuit": "tail_placed",
+      "layout_anchor": null,
+      "reference": "VSUBS",
+      "reference_id": 7,
+      "reference_structural_id": "1.b,2.b,5.b,6.b",
+      "reference_circuit": "TAIL",
+      "reference_anchor": null,
+      "pin": true
+    }
+  ]
+}
