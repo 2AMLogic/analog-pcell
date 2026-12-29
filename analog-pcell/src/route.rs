@@ -20,8 +20,11 @@
 //! With `routing.grid.pin_tracks` the tracks are no longer evenly spaced: the
 //! lattice is joined by every net pin's coordinates and closed under
 //! reflection about the paired axes. Tracks may then be arbitrarily close, so
-//! clearance between nets is taken from the drawn rectangles of both, and each
-//! path is checked against its own net's geometry before it is kept.
+//! clearance between nets is taken from the drawn rectangles of both, each
+//! path is checked against its own net's geometry before it is kept, and so
+//! is the square a drawn path fills where one of its wires bends: a bend
+//! whose square an obstacle holds is forbidden for that pin's search, as the
+//! square of every accepted bend is copper to the nets routed after it.
 //!
 //! For each pair, `a` is routed on its side of the axis against the obstacles
 //! and their mirror images, and `b` is the exact mirror image of the result.
@@ -1198,7 +1201,8 @@ impl Grid {
     }
 
     /// Blocks moves whose drawn rectangle overlaps `r` on this layer.
-    /// The uniform grid also reserves a wire-width square at each node.
+    /// The uniform grid also reserves a wire-width square at each node; under
+    /// [`drawn_rules`] that square is marked [`CORNER`] instead, for the cleanup.
     fn mark(&self, bits: &mut [u8], layer: usize, footprint: Footprint, r: Quad, exempt: &[usize]) {
         let width = footprint.wire[layer];
         let across = |t: &[i64], lo: i64, hi: i64, span: i64| {
@@ -1213,14 +1217,20 @@ impl Grid {
             Some(spans) => (spans[layer], VIA),
             None => ([width, width], NODE),
         };
-        let columns = across(&self.xs, r[0], r[2], dx);
-        for j in across(&self.ys, r[1], r[3], dy) {
-            for i in columns.clone() {
-                let v = self.flat(layer, i, j);
-                if !exempt.contains(&v) {
-                    bits[v] |= bit;
+        let mut nodes = |dx: i64, dy: i64, bit| {
+            let columns = across(&self.xs, r[0], r[2], dx);
+            for j in across(&self.ys, r[1], r[3], dy) {
+                for i in columns.clone() {
+                    let v = self.flat(layer, i, j);
+                    if !exempt.contains(&v) {
+                        bits[v] |= bit;
+                    }
                 }
             }
+        };
+        nodes(dx, dy, bit);
+        if footprint.via.is_some() {
+            nodes(width, width, CORNER);
         }
         // An east edge spans columns i and i + 1; a north edge rows j and j + 1.
         let east = along(&self.xs, r[0], r[2]);
@@ -1247,6 +1257,10 @@ const EAST: u8 = 2;
 const NORTH: u8 = 4;
 /// A layer change is blocked if either layer has this bit at its center.
 const VIA: u8 = 8;
+/// The square a wire draws about a node comes within an obstacle's reach.
+/// The search may pass straight through such a node; a bend there is refused
+/// by the cleanup, as a straight wire covers the square.
+const CORNER: u8 = 16;
 const FREE: i32 = -1;
 /// Owner of a node reserved for a mirror image that nothing drew.
 const PHANTOM: i32 = -2;
@@ -1774,8 +1788,10 @@ impl<'a> Board<'a> {
                 }
                 let drawn = shapes(&self.grid, &sizing, self.routing.via.size, &path);
                 let new: Vec<Shape> = drawn.iter().map(|d| d.0).collect();
-                let Some((bad, at)) = route_clean::first_breach(&own, &new, self.grid.spacing)
-                else {
+                let breach = route_clean::first_breach(&own, &new, self.grid.spacing)
+                    .map(|(bad, at)| (drawn[bad].1, at))
+                    .or_else(|| self.corner_breach(&path, &route.segments, &sizing, bits.fixed));
+                let Some((run, at)) = breach else {
                     own.extend(new);
                     break path;
                 };
@@ -1784,7 +1800,7 @@ impl<'a> Board<'a> {
                     return Err(no_route());
                 }
                 let bits = forbidden.get_or_insert_with(|| fixed.to_vec());
-                self.grid.forbid_step(bits, drawn[bad].1, at);
+                self.grid.forbid_step(bits, run, at);
             };
             for &u in &path {
                 if !self.working.tree.own[u] {
@@ -1822,8 +1838,84 @@ impl<'a> Board<'a> {
             .collect()
     }
 
+    /// The first square a bend of `path` draws where an obstacle holds it,
+    /// with the step of the path nearest that square. A wire of the path that
+    /// meets a wire of its net, among `prior` or earlier in the path, at right
+    /// angles on one layer draws a square there unless one wire alone covers
+    /// it ([`meeting`]); the node at the meeting point is then judged by
+    /// [`CORNER`], which every obstacle of the search's `bits` sets.
+    fn corner_breach(
+        &self,
+        path: &[usize],
+        prior: &[Segment],
+        sizing: &Sizing,
+        bits: &[u8],
+    ) -> Option<([usize; 2], [i64; 2])> {
+        // (layer, horizontal, width, rectangle, run): the path's wires, then the net's.
+        let wires: Vec<(usize, bool, i64, Quad, [usize; 2])> = runs(path)
+            .filter_map(|run| {
+                let (l0, i0, j0) = self.grid.unflat(run[0]);
+                let (l1, i1, j1) = self.grid.unflat(run[1]);
+                (l0 == l1).then(|| {
+                    let r = wire_rect(
+                        self.grid.cx(i0),
+                        self.grid.cy(j0),
+                        self.grid.cx(i1),
+                        self.grid.cy(j1),
+                        sizing.width[l0],
+                    );
+                    (l0, j0 == j1, sizing.width[l0], r, run)
+                })
+            })
+            .collect();
+        let old: Vec<(usize, bool, i64, Quad)> = prior
+            .iter()
+            .map(|s| {
+                let l = self.layer(&s.layer);
+                (
+                    l,
+                    s.y0 == s.y1,
+                    sizing.width[l],
+                    wire_rect(s.x0, s.y0, s.x1, s.y1, sizing.width[l]),
+                )
+            })
+            .collect();
+        for (n, &(l, horizontal, w, r, run)) in wires.iter().enumerate() {
+            let earlier = old
+                .iter()
+                .map(|&(m, h, ow, other)| (m, h, ow, other))
+                .chain(
+                    wires[..n]
+                        .iter()
+                        .map(|&(m, h, ow, other, _)| (m, h, ow, other)),
+                );
+            for (m, h, ow, other) in earlier {
+                if l != m || horizontal == h {
+                    continue;
+                }
+                let Some(at) = (if horizontal {
+                    meeting((w, r), (ow, other))
+                } else {
+                    meeting((ow, other), (w, r))
+                }) else {
+                    continue;
+                };
+                let (Some(col), Some(row)) =
+                    (self.grid.column(at[0] / 2), self.grid.row(at[1] / 2))
+                else {
+                    continue;
+                };
+                if bits[self.grid.flat(l, col, row)] & CORNER != 0 {
+                    return Some((run, at));
+                }
+            }
+        }
+        None
+    }
+
     /// Gives the net's nodes to it, in every set: really, and as mirror images.
-    /// Under [`drawn_rules`] its drawn rectangles become copper to keep clear of.
+    /// Under [`drawn_rules`] its drawn rectangles become copper to keep clear of,
+    /// the squares of its bends ([`corners`](Self::corners)) with them.
     fn reserve(&mut self, used: &[usize], route: &Route, net: usize) {
         for &v in used {
             self.real.owner[v] = net as i32;
@@ -1848,12 +1940,51 @@ impl<'a> Board<'a> {
             let r = wire_rect(s.x0, s.y0, s.x1, s.y1, w);
             self.copper.push((net, l, r));
         }
+        for (l, r) in self.corners(route, &self.gauges.sizing[net].width) {
+            self.copper.push((net, l, r));
+        }
         for v in &route.vias {
             for (l, pad) in self.gauges.sizing[net].pad.into_iter().enumerate() {
                 let r = via_row(v.x, v.y, self.routing.via.size, pad, v.count);
                 self.copper.push((net, l, r));
             }
         }
+    }
+
+    /// The squares the net's wires draw where a horizontal and a vertical one
+    /// meet on a layer and neither covers the square alone ([`meeting`]), as
+    /// the route checker draws them. They are copper like the wires.
+    fn corners(&self, route: &Route, width: &[i64; 2]) -> Vec<(usize, Quad)> {
+        let wires: Vec<(usize, bool, i64, Quad)> = route
+            .segments
+            .iter()
+            .map(|s| {
+                let l = self.layer(&s.layer);
+                (
+                    l,
+                    s.y0 == s.y1,
+                    width[l],
+                    wire_rect(s.x0, s.y0, s.x1, s.y1, width[l]),
+                )
+            })
+            .collect();
+        let mut squares = BTreeSet::new();
+        for (n, &(l, horizontal, w, r)) in wires.iter().enumerate() {
+            for &(m, h, ow, other) in &wires[..n] {
+                if l != m || horizontal == h {
+                    continue;
+                }
+                let Some([x, y]) = (if horizontal {
+                    meeting((w, r), (ow, other))
+                } else {
+                    meeting((ow, other), (w, r))
+                }) else {
+                    continue;
+                };
+                squares.insert((l, [x - w, y - w, x + w, y + w]));
+            }
+        }
+        squares.into_iter().collect()
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -2006,6 +2137,22 @@ fn wire_rect(x0: i64, y0: i64, x1: i64, y1: i64, width: i64) -> Quad {
     } else {
         [2 * x0 - width, 2 * y0, 2 * x0 + width, 2 * y1]
     }
+}
+
+/// Where a horizontal and a vertical wire, each `(width, rectangle)`, meet
+/// so that neither alone covers the square a drawn path fills about the
+/// meeting point: that point, doubled.
+fn meeting(horizontal: (i64, Quad), vertical: (i64, Quad)) -> Option<[i64; 2]> {
+    let (w, h) = horizontal;
+    let (vw, v) = vertical;
+    let ((hx0, hy, hx1), (vx, vy0, vy1)) = ((h[0], h[1] + w, h[2]), (v[0] + vw, v[1], v[3]));
+    (hx0 <= vx
+        && vx <= hx1
+        && vy0 <= hy
+        && hy <= vy1
+        && !(hx0 <= vx - vw && vx + vw <= hx1)
+        && !(vy0 <= hy - w && hy + w <= vy1))
+        .then_some([vx, hy])
 }
 
 /// The mirror image of a doubled rectangle about an axis.
@@ -2236,5 +2383,18 @@ mod tests {
         grid.forbid_step(&mut bits, run, at);
         assert_eq!(bits[middle - 1], EAST);
         assert_eq!(bits.iter().filter(|&&b| b != 0).count(), 1);
+    }
+
+    #[test]
+    fn a_meeting_is_a_square_unless_one_arm_covers_it() {
+        // A wire 10 wide from (0, 0) to (50, 0), doubled.
+        let horizontal = (10, [0, -10, 100, 10]);
+        // Ending at the horizontal's line, 5 past its end: the bend's bare quadrant.
+        assert_eq!(meeting(horizontal, (10, [90, 0, 110, 60])), Some([100, 0]));
+        // Through it, or landing where the horizontal runs a half width past on both sides.
+        assert_eq!(meeting(horizontal, (10, [90, -60, 110, 60])), None);
+        assert_eq!(meeting(horizontal, (10, [50, 0, 70, 60])), None);
+        // Two wires in a line never meet.
+        assert_eq!(meeting(horizontal, horizontal), None);
     }
 }

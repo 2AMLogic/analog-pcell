@@ -10,6 +10,9 @@
 //! opening is a gap in one wall. A wire is as wide
 //! as its net's current needs, and so is every layer change in vias. A layer
 //! change draws its landing pad on each layer, `via_pad` wide when stated.
+//! Where a horizontal and a vertical wire of one net meet on a layer, the drawn
+//! path fills the square about the meeting point; a wire's arms alone leave one
+//! quadrant of it bare, so that square is a shape of its own ([`corners`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +20,7 @@ use serde::Serialize;
 
 use crate::error::{Document, InputError};
 use crate::model::{
-    LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Ring, Routes, Wall,
+    LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Ring, Routes, Segment, Wall,
 };
 use crate::validate::{self, Widths};
 
@@ -201,6 +204,57 @@ fn square(x: i64, y: i64, side: i64) -> Quad {
 fn row(x: i64, y: i64, size: i64, pad: i64, count: usize) -> Quad {
     let long = size * (count as i64 - 1) + pad;
     [2 * x - long, 2 * y - pad, 2 * x + long, 2 * y + pad]
+}
+
+/// The square a drawn path fills where a horizontal and a vertical wire of one
+/// net meet on one layer, doubled: `vertical.width` by `horizontal.width`
+/// about the meeting point, as `klt` draws it. The wires' arms end flush at
+/// their own ends, so a square that one arm alone covers adds no metal and is
+/// left out; what remains is a quadrant the arms do not draw. The squares come
+/// in sorted order, each once.
+fn corners(
+    segments: &[Segment],
+    widths: &[i64],
+    layer_of: &dyn Fn(&str) -> usize,
+) -> Vec<(usize, Quad)> {
+    // (layer, horizontal, width, rectangle), the rectangle as the sweep sees it.
+    let wires: Vec<(usize, bool, i64, Quad)> = segments
+        .iter()
+        .map(|s| {
+            let layer = layer_of(&s.layer);
+            let w = s.width.unwrap_or(widths[layer]);
+            let horizontal = s.y0 == s.y1;
+            let r = if horizontal {
+                [2 * s.x0, 2 * s.y0 - w, 2 * s.x1, 2 * s.y0 + w]
+            } else {
+                [2 * s.x0 - w, 2 * s.y0, 2 * s.x0 + w, 2 * s.y1]
+            };
+            (layer, horizontal, w, r)
+        })
+        .collect();
+    let mut squares = BTreeSet::new();
+    for &(l, horizontal, w, h) in &wires {
+        if !horizontal {
+            continue;
+        }
+        let (hx0, hy, hx1) = (h[0], h[1] + w, h[2]);
+        for &(m, vertical, vw, v) in &wires {
+            if l != m || vertical {
+                continue;
+            }
+            let (vx, vy0, vy1) = (v[0] + vw, v[1], v[3]);
+            // The vertical's x lies along the horizontal, the horizontal's y along the vertical.
+            if !(hx0 <= vx && vx <= hx1 && vy0 <= hy && hy <= vy1) {
+                continue;
+            }
+            let by_horizontal = hx0 <= vx - vw && vx + vw <= hx1;
+            let by_vertical = vy0 <= hy - w && hy + w <= vy1;
+            if !by_horizontal && !by_vertical {
+                squares.insert((l, [vx - vw, hy - w, vx + vw, hy + w]));
+            }
+        }
+    }
+    squares.into_iter().collect()
 }
 
 enum Contact {
@@ -419,6 +473,17 @@ pub fn check_routes(
             } else {
                 [2 * s.x0 - w, 2 * s.y0, 2 * s.x0 + w, 2 * s.y1]
             };
+            shapes.push(Shape {
+                net,
+                layer,
+                r,
+                kind: Kind::Wire,
+                at: None,
+            });
+        }
+        for (layer, r) in corners(&route.segments, &widths, &|id: &str| {
+            layer_of(id).expect("validated")
+        }) {
             shapes.push(Shape {
                 net,
                 layer,

@@ -20,11 +20,12 @@ The comparison is of covered area, layer by layer, so it does not depend on how
 a tree is cut into paths, on a trunk two paths both draw, or on a via `klt`
 draws once per path at a shared pin. What the routes ask for is each wire at
 its width, the square `klt` fills where a horizontal and a vertical wire of a
-net meet, a landing pad on both layers at each layer change and the cuts. Each
-end of a drawn path must also be a pin or a layer change of one net.
+net meet, a landing pad on both layers at each layer change and the cuts.
+Both ends of a drawn path must be terminals of one net on its layer.
 """
 
 import struct
+import sys
 
 BOUNDARY, PATH, SREF, AREF, TEXT = 0x08, 0x09, 0x0A, 0x0B, 0x0C
 UNITS, STRNAME, ENDEL, LAYER, DATATYPE, WIDTH, XY, PATHTYPE = 0x03, 0x06, 0x11, 0x0D, 0x0E, 0x0F, 0x10, 0x21
@@ -226,33 +227,144 @@ def differences(problem, placement, routes, drawn, layers):
             for net in sorted(nets) or ["(none)"]:
                 messages.append(f"net {net}: klt gen-compose drew metal outside its route on {layer}")
 
-    pins = {}
+    terminals = {}
     routed = {net["name"] for net in routes["nets"]}
     for net in problem["nets"]:
         if net["name"] not in routed:
             continue
         for pin in net["pins"]:
             point, layer = placed_pin(problem, placement, pin["block"], pin["pin"])
-            pins[point] = net["name"]
+            terminals[layers[layer], point] = net["name"]
             at = (2 * point[0], 2 * point[1])
             if not any(
                 on == layers[layer] and r[0] <= at[0] <= r[2] and r[1] <= at[1] <= r[3] for on, r in have
             ):
                 messages.append(f"net {net['name']}: nothing drawn on {layer} at pin {pin['block']}.{pin['pin']}")
-    # klt draws one element per layer, so a path may also end where its net changes layer.
-    positions = dict(pins)
+    # A via terminates the path on each side of a layer change.
     for net in routes["nets"]:
         for via in net.get("vias") or []:
-            positions[(via["x"], via["y"])] = net["name"]
+            point = (via["x"], via["y"])
+            for layer in problem["routing"]["layers"]:
+                terminals[layers[layer["id"]], point] = net["name"]
     for path in drawn["paths"]:
-        ends = [positions.get(tuple(path["points"][index])) for index in (0, -1)]
+        ends = [terminals.get((path["layer"], tuple(path["points"][index]))) for index in (0, -1)]
         if None not in ends and ends[0] == ends[1]:
             continue
-        # A path off its pins is named after the pins it does reach, else after the routes it runs over.
+        # A path off its net's pins and layer changes is named after the ones it does reach, else after the routes it runs over.
         shapes = [r for _, r in drawn_shapes({"paths": [path], "boxes": []})]
         names = {n for n in ends if n} or {
             net for on, r, net in wanted if on == path["layer"] and any(overlap(shape, r) for shape in shapes)
         }
         for net in sorted(names) or ["(none)"]:
-            messages.append(f"net {net}: a drawn path from {path['points'][0]} to {path['points'][-1]} does not join two of its pins")
+            messages.append(f"net {net}: a drawn path from {path['points'][0]} to {path['points'][-1]} does not join two of its pins or layer changes")
     return messages
+
+
+def synthetic():
+    """A route that changes layer twice away from its pins, drawn as one path per layer."""
+    problem = {
+        "dbu_nm": 1,
+        "blocks": [{"id": "b", "bbox": {"x0": -200, "y0": -100, "x1": 200, "y1": 100}, "pins": [
+            {"name": "p", "x": -100, "y": 0, "layer": "L1"}, {"name": "q", "x": 100, "y": 0, "layer": "L1"},
+            {"name": "r", "x": 0, "y": 80, "layer": "L1"},
+        ]}],
+        "nets": [{"name": "n", "pins": [{"block": "b", "pin": "p"}, {"block": "b", "pin": "q"}]}],
+        "routing": {"layers": [{"id": "L1", "width": 20}, {"id": "L2", "width": 20}], "via": {"size": 10}},
+    }
+    placement = {"schema": "analog-pcell.placement/1", "dbu_nm": 1, "blocks": [{"id": "b", "x": 0, "y": 0, "orientation": "none"}]}
+    routes = {"nets": [{"name": "n", "segments": [
+        {"layer": "L1", "x0": -100, "y0": 0, "x1": -40, "y1": 0},
+        {"layer": "L2", "x0": -40, "y0": 0, "x1": 40, "y1": 0},
+        {"layer": "L1", "x0": 40, "y0": 0, "x1": 100, "y1": 0},
+    ], "vias": [{"x": -40, "y": 0}, {"x": 40, "y": 0}]}]}
+    path = lambda layer, a, b: {"layer": layer, "width": 20, "points": [a, b]}
+    pad = lambda layer, x: {"layer": layer, "x0": x - 5, "y0": -5, "x1": x + 5, "y1": 5}
+    drawn = {
+        "dbu_nm": 1,
+        "paths": [path("1/0", [-100, 0], [-40, 0]), path("2/0", [-40, 0], [40, 0]), path("1/0", [40, 0], [100, 0])],
+        "boxes": [pad(layer, x) for x in (-40, 40) for layer in ("1/0", "2/0", "1/2")],
+    }
+    return problem, placement, routes, drawn, {"L1": "1/0", "L2": "2/0", "via": "1/2"}
+
+
+def selftest():
+    """The split-path rule and the messages that name a net, without `klt`."""
+    failures = 0
+    passed = 0
+
+    def report(ok, description, detail=""):
+        nonlocal failures, passed
+        if ok:
+            passed += 1
+            print(f"ok      {description}")
+        else:
+            failures += 1
+            print(f"FAILED  {description}" + (f"\n        {detail}" if detail else ""), file=sys.stderr)
+
+    problem, placement, routes, drawn, layers = synthetic()
+    judge = lambda record, net_routes=routes: differences(problem, placement, net_routes, record, layers)
+    pad = lambda layer, x: {"layer": layer, "x0": x - 5, "y0": -5, "x1": x + 5, "y1": 5}
+    path = lambda layer, a, b: {"layer": layer, "width": 20, "points": [a, b]}
+    off = "does not join two of its pins or layer changes"
+
+    found = judge(drawn)
+    report(not found, "a route drawn as one path per layer, meeting at its layer changes, is accepted", "\n        ".join(found))
+
+    paths = list(drawn["paths"])
+    paths[1] = dict(paths[1], points=[[x + 10, y + 10] for x, y in paths[1]["points"]])
+    found = judge(dict(drawn, paths=paths))
+    report(
+        len(found) >= 2 and any(m.startswith("net n: ") and off in m and "[-30, 10] to [50, 10]" in m for m in found)
+        and all(m.startswith("net n:") for m in found),
+        "a split path moved off its layer changes is named after its net, as is the metal it left",
+        "\n        ".join(found),
+    )
+
+    found = judge(dict(drawn, paths=paths[:1] + paths[2:]))
+    report(
+        found == [f"net n: klt gen-compose left part of its route undrawn on 2/0"],
+        "a missing path names its net and the layer left bare",
+        "\n        ".join(found),
+    )
+
+    found = judge(dict(drawn, boxes=drawn["boxes"] + [dict(pad("1/0", 110), x0=80, x1=140)]))
+    report(found == ["net n: klt gen-compose drew metal outside its route on 1/0"], "extra metal over a net's route names the net", "\n        ".join(found))
+
+    found = judge(dict(drawn, paths=drawn["paths"][1:]))
+    report("net n: nothing drawn on L1 at pin b.p" in found and all(m.startswith("net n:") for m in found), "a pin with nothing drawn on it names the net", "\n        ".join(found))
+
+    # A path from one net's layer change to another net's pin joins no two terminals of one net.
+    problem["nets"].append({"name": "m", "pins": [{"block": "b", "pin": "r"}]})
+    stray = dict(drawn, paths=drawn["paths"] + [path("1/0", [-40, 0], [0, 80])])
+    found = judge(stray, {"nets": routes["nets"] + [{"name": "m", "segments": [], "vias": []}]})
+    report(
+        all(f"net {name}: a drawn path from [-40, 0] to [0, 80] {off}" in found for name in ("m", "n"))
+        and all(m.startswith(("net n:", "net m:")) for m in found),
+        "a path between one net's layer change and another net's pin is refused, naming both",
+        "\n        ".join(found),
+    )
+
+    # Directly above n's pin p on L1, m starts a separate wire on L2.
+    problem, placement, routes, drawn, layers = synthetic()
+    problem["blocks"][0]["pins"].extend([
+        {"name": "s", "x": -100, "y": 0, "layer": "L2"},
+        {"name": "t", "x": -100, "y": 80, "layer": "L2"},
+    ])
+    problem["nets"].append({"name": "m", "pins": [{"block": "b", "pin": p} for p in ("s", "t")]})
+    routes["nets"].append({"name": "m", "segments": [
+        {"layer": "L2", "x0": -100, "y0": 0, "x1": -100, "y1": 80},
+    ]})
+    drawn["paths"].append(path("2/0", [-100, 0], [-100, 80]))
+    found = differences(problem, placement, routes, drawn, layers)
+    report(
+        not found,
+        "pins of different nets at the same coordinates on separate layers both terminate their paths",
+        "\n        ".join(found),
+    )
+
+    print(f"{passed} passed, {failures} failed")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(selftest())

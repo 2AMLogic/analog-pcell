@@ -228,7 +228,7 @@
         }
       ],
       "routed": true,
-      "route_length_um": 14.84,
+      "route_length_um": 12.32,
       "status": "routed",
       "landed_on_block": true,
       "legs": [
@@ -244,7 +244,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 14.84,
+          "route_length_um": 12.32,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -272,7 +272,7 @@
         }
       ],
       "routed": true,
-      "route_length_um": 70.08000000000001,
+      "route_length_um": 69.00000000000001,
       "status": "routed",
       "landed_on_block": true,
       "legs": [
@@ -288,7 +288,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 20.18,
+          "route_length_um": 19.82,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -305,7 +305,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 22.230000000000004,
+          "route_length_um": 21.870000000000005,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true
@@ -322,7 +322,7 @@
             }
           ],
           "routed": true,
-          "route_length_um": 27.670000000000005,
+          "route_length_um": 27.310000000000006,
           "reason": null,
           "channel_track": 0,
           "landed_on_block": true

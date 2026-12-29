@@ -737,12 +737,16 @@ Tracks may then be 1 dbu apart, so two rules replace adjacency:
 
 - *Between nets.* A wire of a net may neither overlap, nor share an edge
   with, nor come closer than the layer's `spacing` to any pin (a square of
-  the layer's width), wire or via of another net, each at its own width, with
-  the gap measured as the route checker does (the larger of the x and y
-  gaps). Wire ends stop at the node center. A layer change must clear
-  obstacles on both layers across the full row of vias, which extends along
-  x. Shared corners are allowed at `spacing: 0`. A mirrored route also keeps
-  half the `spacing` from its axis, so that it clears its image.
+  the layer's width), wire, via or bend square of another net, each at its
+  own width, with the gap measured as the route checker does (the larger of
+  the x and y gaps). Wire ends stop at the node center. A layer change must
+  clear obstacles on both layers across the full row of vias, which extends
+  along x. Shared corners are allowed at `spacing: 0`. A mirrored route also
+  keeps half the `spacing` from its axis, so that it clears its image. The
+  square a drawn path fills where a horizontal and a vertical wire of the net
+  meet is judged the same way: a path whose square at a bend would break the
+  rule is discarded, the step into the bend is forbidden for that pin's
+  search, and the search repeats, as under *Within a net* below.
 - *Within a net.* A path is kept only if it leaves no hole narrower than the
   layer's `spacing` between facing edges or corners of its net's pins, wires
   and vias, and no two via rows that partly overlap. A path that does is
@@ -1046,7 +1050,11 @@ wire and via square is a rectangle, a wire at its stated width and a via
 row as its landing pad on each layer (Routing, Landing pads), which without
 `via_pad` is the `count` squares; the rules apply to every net in the routes document,
 those of no pair included, and each net is sized by its own `current` or
-its pair's larger one. On one layer, two rectangles overlap, touch
+its pair's larger one. Where a horizontal and a vertical wire of one net
+meet on a layer, the square the drawn path fills about the meeting point is
+a rectangle of its own, as a wire: the arms end flush, so one quadrant of it
+is metal the arms do not draw. A square one wire alone covers adds nothing
+and is left out. On one layer, two rectangles overlap, touch
 along an edge of positive length, or are apart. A shared corner counts as
 apart with a gap of zero.
 
@@ -1066,7 +1074,9 @@ per net pair and layer for `short` and `spacing` and per net and target for
 the rest. `defects` lists at most `max_defects` entries; `defect_count`
 counts all of them. Pins take part in `short` and `spacing` against any
 wire or via, including the pins of nets in no pair; two pins alone are never
-compared, and a net without a route is not checked for an open.
+compared, and a net without a route is not checked for an open. A bend
+square lies within the bounding box of its two wires, so an outline that
+holds them holds it: it never adds to `outline`.
 
 
 ## Patterns
