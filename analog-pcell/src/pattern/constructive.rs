@@ -62,17 +62,15 @@ pub(super) fn build(rows: usize, columns: usize, counts: &[usize]) -> Vec<u8> {
     };
     let mut cells = vec![devices as u8; rows * columns];
     let mut pairs = symmetric_pairs(rows, columns);
-    let mut remaining = counts.to_vec();
 
-    let mut singles: Vec<usize> = (0..devices).filter(|&s| remaining[s] % 2 == 1).collect();
+    let mut singles: Vec<usize> = (0..devices).filter(|&s| counts[s] % 2 == 1).collect();
     singles.sort_unstable_by_key(|&s| (counts[s], s));
-    if remaining[devices] % 2 == 1 {
+    if counts[devices] % 2 == 1 {
         singles.push(devices);
     }
     if rows % 2 == 1 && columns % 2 == 1 {
         if let Some(s) = singles.first().copied() {
             cells[index(rows, columns, rows / 2, columns / 2)] = s as u8;
-            remaining[s] -= 1;
             singles.remove(0);
         }
     }
@@ -80,13 +78,13 @@ pub(super) fn build(rows: usize, columns: usize, counts: &[usize]) -> Vec<u8> {
         if let Some(&(_, near, far)) = pairs.first() {
             for (&s, cell) in split.iter().zip([near, far]) {
                 cells[cell] = s as u8;
-                remaining[s] -= 1;
             }
             pairs.remove(0);
         }
     }
 
-    let slots: Vec<usize> = remaining.iter().map(|&r| r / 2).collect();
+    // A single is at most the odd unit of its count, so halving drops it.
+    let slots: Vec<usize> = counts.iter().map(|&count| count / 2).collect();
     let total = slots.iter().sum::<usize>() as i64;
     let mut filled = vec![0usize; devices + 1];
     let mut facing = vec![0; devices + 1];
