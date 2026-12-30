@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::model::{Layer, Net, Point, Route};
 
-use super::{grid, Leg, PortRef, RouteProblem, Waypoint};
+use super::{grid, Connection, Leg, PortRef, RouteProblem, Waypoint};
 
 /// A vertex of the tree: a point on a routing layer.
 type Node = (i64, i64, usize);
@@ -28,18 +28,6 @@ enum Step {
     Wire(usize, i64),
     /// One layer change.
     Via,
-}
-
-/// What the request carries for one route.
-pub(super) struct Planned {
-    /// The plane a net of one path starts on.
-    pub layer_role: Option<String>,
-    /// The width of that path, in micrometres.
-    pub width_um: Option<f64>,
-    /// The points that path is forced through.
-    pub waypoints_um: Vec<Waypoint>,
-    /// The named legs of a net of several paths.
-    pub legs: Vec<Leg>,
 }
 
 /// One path of the tree, from the pin nearer the root to the pin it joins to.
@@ -63,7 +51,7 @@ pub(super) fn plan(
     roles: &[String],
     grids: &[(String, f64)],
     dbu_nm: i64,
-) -> Result<Planned, RouteProblem> {
+) -> Result<Connection, RouteProblem> {
     let spot = |v: Node| Point { x: v.0, y: v.1 };
     let layer_of = |id: &str| layers.iter().position(|l| l.id == id).expect("validated");
     for via in &route.vias {
@@ -315,18 +303,13 @@ pub(super) fn plan(
             waypoints_um: waypoints,
         });
     }
-    let [leg] = legs.as_slice() else {
-        return Ok(Planned {
-            layer_role: None,
-            width_um: None,
-            waypoints_um: Vec::new(),
-            legs,
-        });
-    };
-    Ok(Planned {
-        layer_role: Some(leg.layer_role.clone()),
-        width_um: Some(leg.width_um),
-        waypoints_um: leg.waypoints_um.clone(),
-        legs: Vec::new(),
-    })
+    let mut connection = Connection::plain(&net.name, (0..net.pins.len()).map(pin).collect());
+    if let [leg] = legs.as_slice() {
+        connection.layer_role = Some(leg.layer_role.clone());
+        connection.width_um = Some(leg.width_um);
+        connection.waypoints_um = leg.waypoints_um.clone();
+    } else {
+        connection.legs = legs;
+    }
+    Ok(connection)
 }

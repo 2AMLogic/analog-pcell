@@ -1184,7 +1184,7 @@ pub fn emit(
                         )
                     })
                     .collect();
-                let planned = paths::plan(
+                let connection = paths::plan(
                     net,
                     route,
                     &pins,
@@ -1197,21 +1197,15 @@ pub fn emit(
                     net: net.name.clone(),
                     problem,
                 })?;
-                let mut connection = Connection::plain(&net.name, port_refs(net));
-                if let (Some(role), Some(width)) = (&planned.layer_role, planned.width_um) {
-                    connection.layer_role = Some(role.clone());
-                    connection.width_um = Some(width);
-                    connection.waypoints_um = planned.waypoints_um;
-                    if first.is_none() {
-                        first = Some((role.clone(), width));
-                    }
-                } else {
-                    for leg in &planned.legs {
-                        if first.is_none() {
-                            first = Some((leg.layer_role.clone(), leg.width_um));
-                        }
-                    }
-                    connection.legs = planned.legs;
+                if first.is_none() {
+                    first = connection
+                        .layer_role
+                        .clone()
+                        .zip(connection.width_um)
+                        .or_else(|| {
+                            let leg = connection.legs.first()?;
+                            Some((leg.layer_role.clone(), leg.width_um))
+                        });
                 }
                 connections.push(connection);
             }
