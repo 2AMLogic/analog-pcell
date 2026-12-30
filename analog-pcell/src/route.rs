@@ -406,7 +406,6 @@ pub fn route(
     let mut nets: Vec<NetReport> = Vec::new();
     let mut pairs: Vec<PairReport> = Vec::new();
     let mut routes: Vec<Route> = Vec::new();
-    let mut done: Vec<String> = Vec::new();
     for pair in &routing.pairs {
         let (ia, ib) = (net_of(problem, &pair.a), net_of(problem, &pair.b));
         let slot = axes.slot(problem, &pair.axis);
@@ -458,8 +457,6 @@ pub fn route(
                             asymmetry: None,
                             resistance_mismatch_uohm: 0,
                         });
-                        done.push(pair.a.clone());
-                        done.push(pair.b.clone());
                         independent = false;
                     }
                     Err(cause) if matches!(cause, Cause::DocumentLimit { .. }) => {
@@ -477,17 +474,15 @@ pub fn route(
             let (route_a, used_a) =
                 match board.route_net(ia, Set::Real, (Range::all(), Range::all())) {
                     Ok(found) => found,
-                    Err(cause) => return failed(with_after(cause, &done)),
+                    Err(cause) => return failed(with_after(cause, &routes, None)),
                 };
             board.reserve(&used_a, &route_a, ia);
-            done.push(pair.a.clone());
             let (route_b, used_b) =
                 match board.route_net(ib, Set::Real, (Range::all(), Range::all())) {
                     Ok(found) => found,
-                    Err(cause) => return failed(with_after(cause, &done)),
+                    Err(cause) => return failed(with_after(cause, &routes, Some(&route_a))),
                 };
             board.reserve(&used_b, &route_b, ib);
-            done.push(pair.b.clone());
             let (ea, eb) = (
                 board.resistance(ia, &route_a),
                 board.resistance(ib, &route_b),
@@ -520,8 +515,7 @@ pub fn route(
             });
         }
     }
-    // The board and the history as the pairs left them: every attempt
-    // starts there.
+    // The board as the pairs left it: every attempt starts there.
     let after_pairs = routing.max_order_attempts.map(|_| board.snapshot());
     let mut order = unpaired.clone();
     let mut attempts = 0;
@@ -532,18 +526,16 @@ pub fn route(
     loop {
         attempts += 1;
         let (mut nets, mut routes) = (nets.clone(), routes.clone());
-        let mut done = done.clone();
         let mut stopped = None;
         for (k, &n) in order.iter().enumerate() {
             let (route, used) = match board.route_net(n, Set::Real, (Range::all(), Range::all())) {
                 Ok(found) => found,
                 Err(cause) => {
-                    stopped = Some((k, with_after(cause, &done)));
+                    stopped = Some((k, with_after(cause, &routes, None)));
                     break;
                 }
             };
             board.reserve(&used, &route, n);
-            done.push(problem.nets[n].name.clone());
             let exact = board.resistance(n, &route);
             nets.push(net_report(
                 routing,
@@ -642,8 +634,9 @@ fn first_live(nets: &[usize], dead: &BTreeSet<Vec<usize>>) -> Option<Vec<usize>>
     extend(&mut order, nets, dead).then_some(order)
 }
 
-/// Gives a no-route failure the nets that were routed before it.
-fn with_after(cause: Cause, done: &[String]) -> Cause {
+/// Gives a no-route failure the nets that were routed before it: those of
+/// `routes`, in order, then `last`, a net routed but not yet listed there.
+fn with_after(cause: Cause, routes: &[Route], last: Option<&Route>) -> Cause {
     match cause {
         Cause::NoRoute {
             net,
@@ -652,7 +645,7 @@ fn with_after(cause: Cause, done: &[String]) -> Cause {
             ..
         } => Cause::NoRoute {
             net,
-            after: done.to_vec(),
+            after: routes.iter().chain(last).map(|r| r.name.clone()).collect(),
             rings,
             ring_count,
         },
