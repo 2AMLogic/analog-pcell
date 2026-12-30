@@ -41,22 +41,6 @@
 //! assert_eq!(report.measurements.offset.numerator, 0);
 //! # Ok::<(), analog_pcell::InputError>(())
 //! ```
-
-//! Two devices of two units each cross-couple in a square array, with every
-//! centroid exactly at the centre:
-//!
-//! ```
-//! # use analog_pcell::{pattern, PatternOptions, PatternRequest, Search};
-//! let request = PatternRequest::from_json(
-//!     r#"{"schema": "analog-pcell.pattern_request/1",
-//!         "devices": [{"id": "a", "units": 2}, {"id": "b", "units": 2}],
-//!         "rows": {"min": 2, "max": 2}}"#,
-//! )?;
-//! let report = pattern(&request, &PatternOptions { search: Search::Auto })?;
-//! assert_eq!(report.pattern.matrix, ["AB", "BA"]);
-//! assert_eq!(report.measurements.offset.numerator, 0);
-//! # Ok::<(), analog_pcell::InputError>(())
-//! ```
 //!
 //! A checked placement becomes a `klt gen-compose` request, whose origins are
 //! the placement's in micrometres:
