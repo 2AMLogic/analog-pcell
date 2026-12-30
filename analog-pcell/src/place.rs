@@ -339,13 +339,13 @@ struct Island {
 
 /// One shape a block may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Footprint {
+struct Footprint<'a> {
     bbox: Rect,
     /// The pins, by name in the order of the block's first shape, so that
     /// a net's pin has one index whatever shape is selected.
-    pins: Vec<Pin>,
-    /// The index of the variant in `block.variants`; absent for a rigid block.
-    variant: Option<usize>,
+    pins: Vec<&'a Pin>,
+    /// The variant that supplies this shape, absent for a rigid block.
+    variant_id: Option<&'a str>,
 }
 
 /// The problem as the placer sees it.
@@ -355,7 +355,7 @@ struct Model<'a> {
     /// variants, each of them; for a pair, only the shapes both blocks offer
     /// at one width and height, in the order of `a`'s variants. A pair's two
     /// lists are parallel, so one index selects a shape of each.
-    shapes: Vec<Vec<Footprint>>,
+    shapes: Vec<Vec<Footprint<'a>>>,
     /// Each pair with variants, in axis then pair order, then each other
     /// block with variants in block order. Its blocks share one index into
     /// their shapes. Empty for a rigid problem.
@@ -558,24 +558,22 @@ fn next_permutation(p: &mut [usize]) -> bool {
     true
 }
 
-/// The shapes of a block, each with the index of the variant it is. The pins
-/// follow the first shape's order by name: a pin the first shape has and
-/// another lacks is on no net, and keeps the first's coordinates, which are
-/// never read.
-fn footprints(block: &Block) -> Vec<Footprint> {
+/// The shapes of a block, with pins in the first shape's order by name.
+/// If a later shape lacks a pin, validation guarantees it is unused, so its
+/// slot can refer to the first shape's pin.
+fn footprints(block: &Block) -> Vec<Footprint<'_>> {
     if let Some(bbox) = block.bbox {
         return vec![Footprint {
             bbox,
-            pins: block.pins.clone(),
-            variant: None,
+            pins: block.pins.iter().collect(),
+            variant_id: None,
         }];
     }
     let first = &block.variants[0].pins;
     block
         .variants
         .iter()
-        .enumerate()
-        .map(|(v, variant)| Footprint {
+        .map(|variant| Footprint {
             bbox: variant.bbox,
             pins: first
                 .iter()
@@ -585,25 +583,17 @@ fn footprints(block: &Block) -> Vec<Footprint> {
                         .iter()
                         .find(|q| q.name == pin.name)
                         .unwrap_or(pin)
-                        .clone()
                 })
                 .collect(),
-            variant: Some(v),
+            variant_id: Some(variant.variant_id.as_str()),
         })
         .collect()
-}
-
-/// The variant a shape selects, by id; equal for two rigid shapes.
-fn variant_of<'a>(problem: &'a Problem, block: usize, shape: &Footprint) -> Option<&'a str> {
-    shape
-        .variant
-        .map(|v| problem.blocks[block].variants[v].variant_id.as_str())
 }
 
 impl<'a> Model<'a> {
     fn new(problem: &'a Problem, plan: &LayoutPlan, index: &BTreeMap<&str, usize>) -> Self {
         let of = |id: &str| index[id];
-        let mut shapes: Vec<Vec<Footprint>> = problem.blocks.iter().map(footprints).collect();
+        let mut shapes: Vec<_> = problem.blocks.iter().map(footprints).collect();
         let mut mismatched = None;
         // A pair mirrors one shape onto the other, so it keeps the shapes both
         // blocks offer at one width and height, in the order of `a`'s. None
@@ -611,22 +601,20 @@ impl<'a> Model<'a> {
         for (k, axis) in problem.symmetry_axes.iter().enumerate() {
             for pair in &axis.pairs {
                 let (a, b) = (of(&pair.a), of(&pair.b));
-                let size = |f: &Footprint| (width(f.bbox), height(f.bbox));
-                let shared: Vec<(Footprint, Footprint)> = shapes[a]
+                let size = |f: &Footprint<'_>| (width(f.bbox), height(f.bbox));
+                let (mine, yours): (Vec<_>, Vec<_>) = shapes[a]
                     .iter()
                     .filter_map(|fa| {
-                        let fb = shapes[b].iter().find(|fb| {
-                            variant_of(problem, b, fb) == variant_of(problem, a, fa)
-                                && size(fb) == size(fa)
-                        })?;
+                        let fb = shapes[b]
+                            .iter()
+                            .find(|fb| fb.variant_id == fa.variant_id && size(fb) == size(fa))?;
                         Some((fa.clone(), fb.clone()))
                     })
-                    .collect();
-                if shared.is_empty() {
+                    .unzip();
+                if mine.is_empty() {
                     mismatched = mismatched.or(Some((k, a, b)));
                     continue;
                 }
-                let (mine, yours): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
                 shapes[a] = mine;
                 shapes[b] = yours;
             }
@@ -1300,7 +1288,7 @@ fn wirelength(
         .map(|net| {
             let mut box_of = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
             for &(b, k) in net {
-                let pin = &model.shapes[b][state.chosen[b]].pins[k];
+                let pin = model.shapes[b][state.chosen[b]].pins[k];
                 let (ox, oy) = orient_point(pin.x, pin.y, facings[b]);
                 let (x, y) = (ox + origins[b].0, oy + origins[b].1);
                 box_of = (
@@ -1569,8 +1557,8 @@ fn document(model: &Model, state: &State, found: &Evaluation) -> Placement {
             y: found.origins[b].1 + found.at.1,
             orientation: found.facings[b],
             variant_id: model.shapes[b][state.chosen[b]]
-                .variant
-                .map(|v| model.problem.blocks[b].variants[v].variant_id.clone()),
+                .variant_id
+                .map(str::to_owned),
         })
         .collect();
     let axes: Vec<AxisPosition> = found
