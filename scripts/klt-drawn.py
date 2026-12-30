@@ -190,17 +190,17 @@ def placed_pin(problem, placement, block_id, pin_name):
 
 
 def uncovered(wanted, have):
-    """For rectangles of one layer: the elementary cells of `wanted` that `have` leaves bare, by index."""
+    """For rectangles of one layer: the indices of those in `wanted` that `have` does not fully cover."""
     xs = sorted({r[i] for r in wanted + have for i in (0, 2)})
     ys = sorted({r[i] for r in wanted + have for i in (1, 3)})
     column, row = {x: i for i, x in enumerate(xs)}, {y: i for i, y in enumerate(ys)}
 
     def cells(rectangle):
         x0, y0, x1, y1 = rectangle
-        return {(i, j) for i in range(column[x0], column[x1]) for j in range(row[y0], row[y1])}
+        return ((i, j) for i in range(column[x0], column[x1]) for j in range(row[y0], row[y1]))
 
-    covered = set().union(*(cells(r) for r in have)) if have else set()
-    return {index: cells(r) - covered for index, r in enumerate(wanted)}
+    covered = {cell for r in have for cell in cells(r)}
+    return [index for index, r in enumerate(wanted) if any(cell not in covered for cell in cells(r))]
 
 
 def overlap(a, b):
@@ -218,10 +218,10 @@ def differences(problem, placement, routes, drawn, layers):
         asked = [(r, net) for at, r, net in wanted if at == layer]
         made = [r for at, r in have if at == layer]
         missing = uncovered([r for r, _ in asked], made)
-        for net in sorted({asked[index][1] for index, cells in missing.items() if cells}):
+        for net in sorted({asked[index][1] for index in missing}):
             messages.append(f"net {net}: klt gen-compose left part of its route undrawn on {layer}")
         extra = uncovered(made, [r for r, _ in asked])
-        stray = [made[index] for index, cells in extra.items() if cells]
+        stray = [made[index] for index in extra]
         if stray:
             nets = {net for shape in stray for r, net in asked if overlap(shape, r)}
             for net in sorted(nets) or ["(none)"]:
