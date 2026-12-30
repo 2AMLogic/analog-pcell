@@ -10,8 +10,42 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-30
+
+- **PR #89**: route: derive the failure history from completed routes
+- **PR #86**: pattern: compute constructive pair quotas from the original counts
+- **PR #87**: fixtures: return rectangle indices from the drawn-route coverage check
+- **PR #85**: emit: return a Connection from the path planner and remove Planned
+- **PR #83**: Share the raster gap checker across routing tests
+- **PR #84**: Borrow pin records and variant IDs in the placer
+- **PR #82**: Remove the duplicate pattern example from the crate docs
+- **Issue #41** (closed): Derive the router’s failure history from completed routes
+- **Issue #50** (closed): Compute constructive pair quotas directly from the original counts
+- **Issue #67** (closed): Return rectangle indices from the drawn-route coverage check
+- **Issue #46** (closed): Return a Connection from the emit path planner and remove the duplicate Planned struct
+- **Issue #72** (closed): Share one copy of the raster gap oracle and case support between the two route test files
+- **Issue #51** (closed): Borrow pin records and variant IDs in the placer
+- **Issue #60** (closed): Remove the duplicated pattern example from the crate documentation
+
 ### 2026-12-29
 
+- **PR #80**: fixtures: tie and route the well and substrate taps in routed-ota-gf180mcu
+- **PR #78**: route: judge the square a bend draws, and accept paths split at a layer change (#75)
+- **PR #77**: fixtures: draw the sg13g2 five-transistor OTA with the planner's routes
+- **PR #76**: fixtures: draw the gf180mcu five-transistor OTA with the planner's routes
+- **PR #74**: fixtures: tie the wells and substrate of the gf180mcu OTA
+- **PR #68**: route, check_routes: route through guard-ring openings
+- **PR #66**: Place matched groups inside a guard ring: support encloses in the checker and the placer
+- **PR #65**: fixtures: draw the sky130 five-transistor OTA with the planner's own routes
+- **Issue #79** (closed): fixtures: tie and route the well and substrate taps in routed-ota-gf180mcu
+- **Issue #75** (closed): Route check misses the metal square at wire bends; drawn-path check rejects splits at mid-wire layer changes
+- **Issue #71** (closed): Draw the sg13g2 five-transistor OTA with the planner's own routes and pass DRC and LVS
+- **Issue #70** (closed): Draw the gf180mcu five-transistor OTA with the planner's own routes and pass DRC and LVS
+- **Issue #69** (closed): Tie the wells and substrate of the gf180mcu OTA so LVS checks the bodies
+- **Issue #73** (closed): Route, emit, and shape-verify the five-transistor OTA with planner routes on gf180mcu and sg13g2
+- **Issue #63** (closed): Route and independently check wires through guard-ring openings
+- **Issue #62** (closed): Place matched groups inside a guard ring: support encloses in the checker and the placer
+- **Issue #61** (closed): Draw the five-transistor OTA with the planner's own routes on sky130 and pass DRC and LVS
 - **PR #59**: Model via landing pads wider than the wire in the router and route checker
 - **PR #58**: Try other net orders when an unpaired net finds no route
 - **PR #55**: route: pin-aligned non-uniform track grid

@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T10:36:35Z (snapshot; compare against live labels)_
+_Generated: 2026-12-30T13:59:41Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#61**: Draw the five-transistor OTA with the planner's own routes on sky130 and pass DRC and LVS
+_None._
 
 ## Ready
 
@@ -43,8 +43,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#61**: Draw the five-transistor OTA with the planner's own routes on sky130 and pass DRC and LVS
-- **#62**: Place matched groups inside a guard ring: support encloses in the checker and the placer
+_None._
 
 ## PRs Awaiting Review
 
@@ -62,18 +61,12 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#61**: Draw the five-transistor OTA with the planner's own routes on sky130 and pass DRC and LVS *(curated)*
-- **#62**: Place matched groups inside a guard ring: support encloses in the checker and the placer *(curated)*
-- **#63**: Route and independently check wires through guard-ring openings *(curated)* *(held)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
 - **#36**: Remove the unread footprint record from the hand-placed OTA case *(hermit)* *(held)*
-- **#41**: Derive the router’s failure history from completed routes *(hermit)*
-- **#46**: Return a Connection from the emit path planner and remove the duplicate Planned struct *(hermit)*
-- **#50**: Compute constructive pair quotas directly from the original counts *(hermit)*
-- **#51**: Borrow pin records and variant IDs in the placer *(hermit)*
-- **#60**: Remove the duplicated pattern example from the crate documentation *(hermit)*
+- **#88**: Reuse checked output geometry for routed compaction extents *(hermit)*
 
 ## Epics
 
@@ -85,13 +78,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 0 |
+| In Progress (`loom:building`) | 0 |
+| Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 3 |
-| Architect / Hermit proposals | 6 |
+| Curated | 0 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
