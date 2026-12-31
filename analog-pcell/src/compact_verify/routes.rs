@@ -840,8 +840,13 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    /// Judges the returned routes and what the report says of them.
-    pub(super) fn returned(&self, plan: &LayoutPlan, report: &Report) -> Outcome<()> {
+    /// Checks the returned routes against the input and report, and returns their geometry.
+    pub(super) fn returned(
+        &self,
+        plan: &LayoutPlan,
+        report: &'a Report,
+        out_boxes: &[Rect],
+    ) -> Outcome<Self> {
         let Some(RouteCompaction::Compacted {
             routes,
             net_count,
@@ -876,13 +881,7 @@ impl<'a> Geometry<'a> {
             "the returned routes break routing rules".to_owned()
         })?;
 
-        let out = Geometry::new(
-            self.problem,
-            plan,
-            &report.placement,
-            routes,
-            &super::footprints(self.problem, plan, &report.placement)?,
-        )?;
+        let out = Geometry::new(self.problem, plan, &report.placement, routes, out_boxes)?;
         self.keeps(&out)?;
 
         let total = |route: &Route, layer: &str| {
@@ -956,6 +955,6 @@ impl<'a> Geometry<'a> {
             stated == expected && *pair_count == pairs.len() as u64,
             || "the stated pairs are wrong".to_owned(),
         )?;
-        Ok(())
+        Ok(out)
     }
 }

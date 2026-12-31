@@ -696,6 +696,9 @@ fn the_verifier_rejects_tampered_route_terms_and_routes() {
             other => panic!("{other:?}"),
         }
     }
+    // Shorten the wire until it disconnects from its pin.
+    let error = broken(&|r| returned(r).nets[2].segments[0].y1 -= 10);
+    assert_eq!(error, "the returned routes break routing rules");
     broken(&|r| returned(r).nets[2].segments[0].y1 += 1);
     broken(&|r| returned(r).nets[0].segments[0].x0 += 1);
     broken(&|r| returned(r).nets[0].vias.clear());
