@@ -10,6 +10,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #91**: refactor: reuse checked route geometry for compaction extents
+- **Issue #88** (closed): Reuse checked output geometry for routed compaction extents
+
 ### 2026-12-30
 
 - **PR #89**: route: derive the failure history from completed routes
@@ -26,6 +31,7 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 - **Issue #72** (closed): Share one copy of the raster gap oracle and case support between the two route test files
 - **Issue #51** (closed): Borrow pin records and variant IDs in the placer
 - **Issue #60** (closed): Remove the duplicated pattern example from the crate documentation
+- **Issue #36** (closed): Remove the unread footprint record from the hand-placed OTA case
 
 ### 2026-12-29
 
