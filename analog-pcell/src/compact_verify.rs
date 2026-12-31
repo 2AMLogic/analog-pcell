@@ -684,23 +684,13 @@ fn verify(
     let wires = routes
         .map(|r| Geometry::new(problem, plan, input, r, &boxes))
         .transpose()?;
-    // The returned routes, rebuilt for their extent.
-    let mut drawn = None;
     let out_boxes = footprints(problem, plan, &report.placement)?;
     let spacings = Spacings::new(problem);
     check_block_sides(problem, &spacings, &boxes, &out_boxes)?;
-    if let Some(wires) = &wires {
-        wires.returned(plan, report)?;
-        if let Some(RouteCompaction::Compacted { routes, .. }) = &report.routes {
-            drawn = Some(Geometry::new(
-                problem,
-                plan,
-                &report.placement,
-                routes,
-                &out_boxes,
-            )?);
-        }
-    }
+    let drawn = wires
+        .as_ref()
+        .map(|w| w.returned(plan, report, &out_boxes))
+        .transpose()?;
     // The input's and the output's extents, per axis.
     let mut extents = [[(0, 0); 2]; 2];
     for (axis, stated) in [&report.width, &report.height].into_iter().enumerate() {
