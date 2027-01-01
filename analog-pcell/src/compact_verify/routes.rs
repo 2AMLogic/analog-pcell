@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use super::{require, Inequality, Outcome, RectSide};
 use crate::compact::{Report, RouteCompaction, Sense, Side, Term, TermKind, Variable};
 use crate::model::{
-    Axis, LayoutPlan, Orientation, Placement, Problem, Rect, Route, Routes, Routing, MAX_COORDINATE,
+    Axis, LayoutPlan, Orientation, PlacedBlock, Placement, Problem, Rect, Ring, Route, Routes,
+    Routing, Wall, MAX_COORDINATE,
 };
 use crate::route_check::check_routes;
 use crate::validate::resolve;
@@ -92,8 +93,84 @@ pub(super) struct Geometry<'a> {
     segments: Vec<[usize; 2]>,
     /// Pin squares of every block: `(x, y, layer)` in the input.
     block_pins: Vec<Vec<(i64, i64, usize)>>,
+    /// The box of every block in the input.
+    boxes: Vec<Rect>,
     /// Input positions of the symmetry axes, doubled.
     axes: Vec<i64>,
+}
+
+/// The placed rectangle of a block-frame rectangle: oriented about the
+/// block's local origin, then moved to the block's position.
+fn place(r: &Rect, at: &PlacedBlock) -> Rect {
+    let [ax, ay] = turned(r.x0, r.y0, at.orientation);
+    let [bx, by] = turned(r.x1, r.y1, at.orientation);
+    Rect {
+        x0: ax.min(bx) + at.x,
+        y0: ay.min(by) + at.y,
+        x1: ax.max(bx) + at.x,
+        y1: ay.max(by) + at.y,
+    }
+}
+
+/// The solid stretches of a placed ring's walls, in the order the format
+/// states: the left wall, the right, the bottom, then the top, each from the
+/// low end of the `bbox` to its high end in the block's own frame, with the
+/// openings of that wall cut out. Every wall spans the whole side, so the
+/// four of them share the corners.
+fn wall_pieces(bbox: &Rect, ring: &Ring, at: &PlacedBlock) -> Vec<Rect> {
+    let mut pieces = Vec::new();
+    for side in [Wall::Left, Wall::Right, Wall::Bottom, Wall::Top] {
+        let along_y = matches!(side, Wall::Left | Wall::Right);
+        let span = if along_y {
+            (bbox.y0, bbox.y1)
+        } else {
+            (bbox.x0, bbox.x1)
+        };
+        // The solid stretches are what the openings leave of the span.
+        let mut cut: Vec<(i64, i64)> = ring
+            .openings
+            .iter()
+            .filter(|o| o.side == side)
+            .map(|o| (o.start, o.end))
+            .collect();
+        cut.sort_unstable();
+        let mut solid = Vec::new();
+        let mut at_end = span.0;
+        for (start, end) in cut {
+            if at_end < start {
+                solid.push((at_end, start));
+            }
+            at_end = at_end.max(end);
+        }
+        if at_end < span.1 {
+            solid.push((at_end, span.1));
+        }
+        for (from, to) in solid {
+            let strip = match side {
+                Wall::Left => (bbox.x0, bbox.x0 + ring.wall),
+                Wall::Right => (bbox.x1 - ring.wall, bbox.x1),
+                Wall::Bottom => (bbox.y0, bbox.y0 + ring.wall),
+                Wall::Top => (bbox.y1 - ring.wall, bbox.y1),
+            };
+            let local = if along_y {
+                Rect {
+                    x0: strip.0,
+                    y0: from,
+                    x1: strip.1,
+                    y1: to,
+                }
+            } else {
+                Rect {
+                    x0: from,
+                    y0: strip.0,
+                    x1: to,
+                    y1: strip.1,
+                }
+            };
+            pieces.push(place(&local, at));
+        }
+    }
+    pieces
 }
 
 fn turned(x: i64, y: i64, o: Orientation) -> [i64; 2] {
@@ -326,6 +403,7 @@ impl<'a> Geometry<'a> {
             shapes: BTreeMap::new(),
             segments,
             block_pins,
+            boxes: boxes.to_vec(),
             axes: resolved.axes.clone(),
         };
         let pins: usize = problem.nets.iter().map(|n| n.pins.len()).sum();
@@ -400,12 +478,30 @@ impl<'a> Geometry<'a> {
                 offset: 2 * size,
                 input: 2 * (low + size),
             };
-            solid(
-                format!("blocks[{b}]"),
-                Some(b),
-                [edge(r.x0, 0), edge(r.y0, 0)],
-                [edge(r.x0, r.x1 - r.x0), edge(r.y0, r.y1 - r.y0)],
-            );
+            // A rectangle of the block, by its offsets from the block's box.
+            let piece = |p: &Rect| {
+                (
+                    [edge(r.x0, p.x0 - r.x0), edge(r.y0, p.y0 - r.y0)],
+                    [edge(r.x0, p.x1 - r.x0), edge(r.y0, p.y1 - r.y0)],
+                )
+            };
+            match &problem.blocks[b].ring {
+                // A ring is solid in its walls alone.
+                Some(ring) => {
+                    let at = resolved.placed[b];
+                    for (j, p) in wall_pieces(resolved.shapes[b].bbox, ring, at)
+                        .iter()
+                        .enumerate()
+                    {
+                        let (low, high) = piece(p);
+                        solid(format!("blocks[{b}].walls[{j}]"), Some(b), low, high);
+                    }
+                }
+                None => {
+                    let (low, high) = piece(r);
+                    solid(format!("blocks[{b}]"), Some(b), low, high);
+                }
+            }
         }
         for (i, k) in problem.keep_outs.iter().enumerate() {
             let r = k.rect;
@@ -501,7 +597,8 @@ impl<'a> Geometry<'a> {
 
     /// Where point `p` is from the low edge of `block` on axis `k`, in the input.
     fn offset_in(&self, p: usize, block: usize, k: usize) -> i64 {
-        self.points[p].input[k] - self.shapes[&format!("blocks[{block}]")].low[k].input / 2
+        let box_of = self.boxes[block];
+        self.points[p].input[k] - [box_of.x0, box_of.y0][k]
     }
 
     /// Whether `p` is on segment `[s, e]`, which runs along axis `along`.
@@ -811,9 +908,7 @@ impl<'a> Geometry<'a> {
             (K::RouteExempt, [a, b]) => {
                 let via = shape(a)?;
                 let p = point(a)?;
-                let block = (0..self.problem.blocks.len())
-                    .find(|i| *b == format!("blocks[{i}]"))
-                    .ok_or_else(what)?;
+                let block = shape(b)?.block.ok_or_else(what)?;
                 require(self.exempt(via, block), what)?;
                 let at = self.centre(p, k);
                 let (v, own) = (

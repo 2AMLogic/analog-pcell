@@ -16,6 +16,11 @@
 //!
 //! Routes, when given, add their coordinates and their own rows: see
 //! `routes`.
+//!
+//! A guard ring adds rows of its own: its members stay inside its cavity less
+//! the clearance, a symmetry axis of theirs stays across the cavity, and a
+//! keep-out the cavity holds stays there. A block the ring does not enclose
+//! keeps one side of the whole outer rectangle, as any pair does.
 
 mod ilp;
 mod routes;
@@ -81,6 +86,15 @@ pub enum TermKind {
     Alignment,
     /// `p(a) - p(b) >= -(s(a) + max_gap)` for `blocks = [a, b]`.
     Proximity,
+    /// A ring keeps a block it encloses inside its cavity, less the
+    /// clearance: `blocks = [member]`, `constraint` the ring's id.
+    RingMember,
+    /// A ring keeps the symmetry axis of its members across its cavity:
+    /// `blocks = [ring]`, `constraint` the axis's id.
+    RingAxis,
+    /// A ring's walls keep a keep-out its cavity holds inside it:
+    /// `blocks = [ring]`, `constraint` the keep-out's id.
+    RingCavity,
     /// `L` is the input's; only when nothing fixes the placement in the plane.
     Anchor,
     /// A wire or via is inside the box: `low(s) - L >= 0`.
@@ -333,6 +347,67 @@ struct Boxed {
     offset: [i64; 2],
 }
 
+/// One ring of the plan: the block that draws it, what its walls leave and
+/// the blocks it encloses.
+struct Ring {
+    /// The block that draws the ring.
+    block: usize,
+    /// Thickness of each of the four walls.
+    wall: i64,
+    /// `wall + clearance`: how far inside the outer rectangle a member stays.
+    kept: i64,
+    /// The enclosed blocks, in the plan's `encloses` order.
+    members: Vec<usize>,
+}
+
+/// The plan's rings and which one each block belongs to.
+struct Rings {
+    /// In the plan's order.
+    rings: Vec<Ring>,
+    /// The ring a block belongs to: a member its ring's, a ring its own, and
+    /// a block outside every ring none.
+    home: Vec<Option<usize>>,
+}
+
+impl Rings {
+    fn new(problem: &Problem, plan: &LayoutPlan, resolved: &Resolved<'_>) -> Rings {
+        let mut rings = Rings {
+            rings: Vec::new(),
+            home: vec![None; problem.blocks.len()],
+        };
+        for e in validate::enclosures(plan, &resolved.blocks) {
+            let ring = problem.blocks[e.ring]
+                .ring
+                .as_ref()
+                .expect("validated: a ring has its frame");
+            let k = rings.rings.len();
+            rings.home[e.ring] = Some(k);
+            for &m in &e.members {
+                rings.home[m] = Some(k);
+            }
+            rings.rings.push(Ring {
+                block: e.ring,
+                wall: ring.wall,
+                kept: ring.wall + ring.clearance,
+                members: e.members,
+            });
+        }
+        rings
+    }
+
+    /// The ring `b` draws, when it draws one.
+    fn drawn_by(&self, b: usize) -> Option<&Ring> {
+        self.home[b]
+            .map(|k| &self.rings[k])
+            .filter(|ring| ring.block == b)
+    }
+
+    /// Whether `ring` draws a ring and `other` is a block it encloses.
+    fn encloses(&self, ring: usize, other: usize) -> bool {
+        ring != other && self.drawn_by(ring).is_some() && self.home[ring] == self.home[other]
+    }
+}
+
 /// The rows of one axis, and the term of each that may enter a certificate.
 struct System {
     rows: Vec<Row>,
@@ -408,6 +483,7 @@ struct Model<'a> {
     problem: &'a Problem,
     resolved: Resolved<'a>,
     boxes: Vec<Boxed>,
+    rings: Rings,
     wires: Option<Wires>,
 }
 
@@ -508,6 +584,7 @@ impl Model<'_> {
         }
         self.clearances(k, &mut s, first);
         self.symmetry(k, &mut s, &across);
+        self.enclosure(k, &mut s, &across);
 
         let index = |id: &str| self.resolved.blocks[id];
         for group in &self.problem.proximity_groups {
@@ -579,8 +656,12 @@ impl Model<'_> {
         let mut least: Vec<Option<i64>> = vec![None; n * n];
         for i in 0..n {
             for j in i + 1..n {
+                // A ring and the block it encloses are held by the frame.
+                if self.rings.encloses(i, j) || self.rings.encloses(j, i) {
+                    continue;
+                }
                 let (a, b) = (&self.boxes[i], &self.boxes[j]);
-                let gap = spacing[i * n + j];
+                let gap = self.least_gap(&spacing, i, j);
                 let (axis, i_low) = relation((&a.low, &a.size), (&b.low, &b.size), gap);
                 if axis == k {
                     let (low, high) = if i_low { (i, j) } else { (j, i) };
@@ -606,8 +687,76 @@ impl Model<'_> {
                         &[self.id(a), self.id(b)],
                         minimum,
                     );
-                    t.gap = Some(spacing[a * n + b]);
+                    t.gap = Some(self.least_gap(&spacing, a, b));
                     s.term(&[(first + b, 1), (first + a, -1)], minimum, t);
+                }
+            }
+        }
+    }
+
+    /// The gap a pair of blocks keeps. A ring and a block it does not
+    /// enclose may not even touch, so theirs is at least 1.
+    fn least_gap(&self, spacing: &[i64], a: usize, b: usize) -> i64 {
+        let n = self.boxes.len();
+        let gap = spacing[a * n + b];
+        if self.rings.drawn_by(a).is_some() || self.rings.drawn_by(b).is_some() {
+            gap.max(1)
+        } else {
+            gap
+        }
+    }
+
+    /// Whether `ring` encloses the members of `axis`. Validation puts every
+    /// member of an axis in the same ring, so the first one settles it.
+    fn holds_axis(&self, ring: &Ring, axis: &crate::model::SymmetryAxis) -> bool {
+        let first = match axis.pairs.first() {
+            Some(pair) => pair.a.as_str(),
+            None => axis.self_symmetric[0].as_str(),
+        };
+        ring.members.contains(&self.resolved.blocks[first])
+    }
+
+    /// Whether the ring's cavity holds the rectangle in the input, so that
+    /// its walls keep it there instead of staying on one side of it.
+    fn in_cavity(&self, ring: &Ring, rect: Rect) -> bool {
+        let g = self.boxes[ring.block];
+        (0..2).all(|k| {
+            let low = [rect.x0, rect.y0][k];
+            let high = [rect.x1, rect.y1][k];
+            g.low[k] + ring.wall <= low && high <= g.low[k] + g.size[k] - ring.wall
+        })
+    }
+
+    /// A ring's members stay inside its cavity less the clearance, and a
+    /// symmetry axis of theirs stays across the cavity.
+    fn enclosure(&self, k: usize, s: &mut System, across: &[usize]) {
+        let first = across.len();
+        let size = |i: usize| self.boxes[i].size[k];
+        for ring in &self.rings.rings {
+            let g = ring.block;
+            let id = self.id(g);
+            for &m in &ring.members {
+                // p(m) - p(g) >= kept, and p(g) - p(m) >= s(m) + kept - s(g).
+                for (side, sign, minimum) in [
+                    (Side::Low, 1, ring.kept),
+                    (Side::High, -1, size(m) + ring.kept - size(g)),
+                ] {
+                    let t = sided(TermKind::RingMember, side, Some(id), self.id(m), minimum);
+                    s.term(&[(first + m, sign), (first + g, -sign)], minimum, t);
+                }
+            }
+            for (p, &a) in across.iter().enumerate() {
+                let axis = &self.problem.symmetry_axes[a];
+                if !self.holds_axis(ring, axis) {
+                    continue;
+                }
+                // t - 2 p(g) >= 2 wall, and 2 p(g) - t >= 2 wall - 2 s(g).
+                for (side, sign, minimum) in [
+                    (Side::Low, 1, 2 * ring.wall),
+                    (Side::High, -1, 2 * (ring.wall - size(g))),
+                ] {
+                    let t = sided(TermKind::RingAxis, side, Some(&axis.id), id, minimum);
+                    s.term(&[(p, sign), (first + g, -2 * sign)], minimum, t);
                 }
             }
         }
@@ -659,6 +808,24 @@ impl Model<'_> {
             let low = [rect.x0, rect.y0];
             let size = [rect.x1 - rect.x0, rect.y1 - rect.y0];
             for (i, b) in self.boxes.iter().enumerate() {
+                if let Some(ring) = self.rings.drawn_by(i).filter(|r| self.in_cavity(r, rect)) {
+                    // p(g) + wall <= k0, and p(g) + s(g) - wall >= k1.
+                    let (k0, k1) = ([rect.x0, rect.y0][k], [rect.x1, rect.y1][k]);
+                    for (side, sign, minimum) in [
+                        (Side::High, -1, ring.wall - k0),
+                        (Side::Low, 1, k1 + ring.wall - b.size[k]),
+                    ] {
+                        let t = sided(
+                            TermKind::RingCavity,
+                            side,
+                            Some(&keep_out.id),
+                            self.id(i),
+                            minimum,
+                        );
+                        s.term(&[(first + i, sign)], minimum, t);
+                    }
+                    continue;
+                }
                 let (axis, block_low) = relation((&b.low, &b.size), (&low, &size), 0);
                 if axis != k {
                     continue;
@@ -1059,8 +1226,8 @@ fn reduction(before: Rect, after: Rect) -> Result<Fraction, CompactError> {
 /// height its topology allows, then shortens its nets within that box.
 ///
 /// Orientations, variants and the side of every other block and keep-out
-/// that each block is on are kept. The result satisfies [`check`]. A plan
-/// with a ring is refused: compaction does not model a ring's walls.
+/// that each block is on are kept, as is every enclosure of a guard ring.
+/// The result satisfies [`check`].
 pub fn compact(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -1075,8 +1242,9 @@ pub fn compact(
 ///
 /// The routes must pass [`check_routes`]. The report's `routes` holds either
 /// routes that pass it for the returned placement, or says that they must be
-/// redrawn, and then the rest of the report is that of [`compact`]. A plan
-/// with a ring is refused, as for [`compact`].
+/// redrawn, and then the rest of the report is that of [`compact`]. A wire
+/// keeps one side of each solid stretch of a guard ring's walls, so it may
+/// stay in the cavity or pass through an opening.
 pub fn compact_routes(
     problem: &Problem,
     plan: &LayoutPlan,
@@ -1109,8 +1277,6 @@ fn judge(problem: &Problem, plan: &LayoutPlan, placement: &Placement) -> Result<
     if !judged.satisfied {
         return Err(CompactError::Violations(Box::new(judged)));
     }
-    // The rows state a ring's walls and its members' room in no way.
-    validate::refuse_rings(plan, "compaction")?;
     Ok(within_limits(problem)?)
 }
 
@@ -1140,10 +1306,12 @@ fn run(
         Some(Err(reason)) => return redraw(problem, plan, placement, reason),
         None => None,
     };
+    let rings = Rings::new(problem, plan, &resolved);
     let model = Model {
         problem,
         resolved,
         boxes,
+        rings,
         wires,
     };
     let solved = [model.solve(0)?, model.solve(1)?];

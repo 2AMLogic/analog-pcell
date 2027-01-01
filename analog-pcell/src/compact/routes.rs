@@ -162,8 +162,9 @@ struct Want {
 pub(super) struct Wires {
     shapes: Vec<Shape>,
     drawn: Vec<usize>,
-    /// The shape of each block.
-    obstacles: Vec<usize>,
+    /// The solid shapes of each block: its box, or the stretches of a ring's
+    /// walls that its openings leave.
+    obstacles: Vec<Vec<usize>>,
     wants: Vec<Want>,
     /// Nodes that name a free variable, per axis.
     pub(super) free: [Vec<usize>; 2],
@@ -618,16 +619,38 @@ impl Wires {
         }
         self.drawn = all.iter().filter(|d| d.wire).map(|d| d.shape).collect();
 
-        let obstacles: Vec<usize> = (0..boxes.len())
-            .map(|b| {
-                let edge = |offset: i64| End {
-                    base: Base::Block(b),
-                    offset,
-                };
-                let high = [0, 1].map(|k| edge(2 * boxes[b].size[k]));
-                self.shape(format!("blocks[{b}]"), [edge(0); 2], high)
-            })
-            .collect();
+        let mut obstacles: Vec<Vec<usize>> = Vec::with_capacity(boxes.len());
+        for (b, block) in problem.blocks.iter().enumerate() {
+            let edge = |offset: i64| End {
+                base: Base::Block(b),
+                offset,
+            };
+            let mut pieces = Vec::new();
+            match &block.ring {
+                // A ring is solid in its walls alone: the cavity is free and
+                // an opening is a gap, as the route checker reads them.
+                Some(ring) => {
+                    let solid = crate::route_check::walls(
+                        resolved.shapes[b].bbox,
+                        ring,
+                        resolved.placed[b],
+                    );
+                    for (j, quad) in solid.iter().enumerate() {
+                        let at = |i: usize| edge(quad[i] - 2 * boxes[b].low[i % 2]);
+                        pieces.push(self.shape(
+                            format!("blocks[{b}].walls[{j}]"),
+                            [at(0), at(1)],
+                            [at(2), at(3)],
+                        ));
+                    }
+                }
+                None => {
+                    let high = [0, 1].map(|k| edge(2 * boxes[b].size[k]));
+                    pieces.push(self.shape(format!("blocks[{b}]"), [edge(0); 2], high));
+                }
+            }
+            obstacles.push(pieces);
+        }
         let keep_outs: Vec<usize> = problem
             .keep_outs
             .iter()
@@ -680,8 +703,6 @@ impl Wires {
             }
         }
 
-        self.obstacles = obstacles.clone();
-
         for d in all.iter().filter(|d| d.wire) {
             for (b, block) in problem.blocks.iter().enumerate() {
                 let obstructs = block.obstructs.as_ref().expect("validated");
@@ -709,13 +730,16 @@ impl Wires {
                     self.exempt.push((node, b, offset));
                 }
                 if let Some((need, gap)) = kept {
-                    self.apart(boxes, d.shape, obstacles[b], need, gap)?;
+                    for &solid in &obstacles[b] {
+                        self.apart(boxes, d.shape, solid, need, gap)?;
+                    }
                 }
             }
             for &k in &keep_outs {
                 self.apart(boxes, d.shape, k, 0, 0)?;
             }
         }
+        self.obstacles = obstacles;
         Ok(())
     }
 
@@ -1010,7 +1034,10 @@ impl Wires {
             if own == via {
                 continue;
             }
-            let names = [node, self.obstacles[block]];
+            let Some(&solid) = self.obstacles[block].first() else {
+                continue;
+            };
+            let names = [node, solid];
             system.equality(
                 &[(own, 1), (via, -1)],
                 at.offset / 2 - offset[k],

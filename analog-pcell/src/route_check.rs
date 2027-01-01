@@ -124,7 +124,7 @@ pub struct Report {
 }
 
 /// A rectangle in doubled coordinates: `(x0, y0, x1, y1)`.
-type Quad = [i64; 4];
+pub(crate) type Quad = [i64; 4];
 
 /// Orients a point about the local origin.
 fn orient_point(x: i64, y: i64, o: Orientation) -> (i64, i64) {
@@ -153,8 +153,10 @@ fn doubled(r: &Rect) -> Quad {
 }
 
 /// The solid rectangles of a placed ring: on each wall, what lies before,
-/// between and after its openings. The walls share the corners.
-fn walls(bbox: &Rect, ring: &Ring, at: &PlacedBlock) -> Vec<Quad> {
+/// between and after its openings. The walls share the corners. They come in
+/// the documented order: the left wall, the right, the bottom and the top,
+/// each from its low end to its high end in the block's own frame.
+pub(crate) fn walls(bbox: &Rect, ring: &Ring, at: &PlacedBlock) -> Vec<Quad> {
     let mut solid = Vec::new();
     for side in [Wall::Left, Wall::Right, Wall::Bottom, Wall::Top] {
         let (from, to) = match side {

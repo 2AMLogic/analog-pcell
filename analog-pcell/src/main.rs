@@ -34,7 +34,8 @@ with each net's route, widths, lengths and resistance, each pair's
 mismatch, and the route checker's verdict on the routes.
 compact prints a JSON report of the placement shrunk to the least width and
 height its topology allows, with a certificate of what holds each, each
-block's slack, and the wirelength before and after. With --routes it stretches
+block's slack, and the wirelength before and after. The topology includes
+every guard ring's enclosure. With --routes it stretches
 the routes with the placement, or says that they must be redrawn.
 pattern prints a JSON report of the unit-cell pattern it made for the
 ratioed devices of the request: the array, the search that filled it, and
@@ -45,11 +46,12 @@ for a placement the checker accepts, to the output file. With --routes it
 also hands the planner's routes to klt as the paths it draws, after the
 route checker has found them sound.
 A layout-plan group whose encloses is nonempty is a guard ring around the
-groups it names, drawn by the ring field of that group's block. check and
-place judge it by its frame: the members inside the cavity, their clearance
-to the walls, and no other block in the ring's rectangle. route takes the
-walls as its obstacle, so wires may use the cavity and the openings. compact
-and emit refuse a ringed plan, naming the ring, as they cannot keep its walls.
+groups it names, drawn by the ring field of that group's block. check, place
+and compact judge it by its frame: the members inside the cavity, their
+clearance to the walls, a keep-out the cavity holds still in it, and at least
+1 between the ring and every block it does not enclose. route, and compact
+with --routes, take the walls as their obstacle, so wires may use the cavity
+and the openings. emit refuses a ringed plan, naming the ring.
 The layout plan is read from the path the problem names, relative to it.
 Exit status: 0 satisfied, placed, routed without a defect or a pattern,
 or a request written, 1 violations (also an input compact refuses), no placement,

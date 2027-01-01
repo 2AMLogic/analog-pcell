@@ -7,8 +7,9 @@
 //! certifies what holds its size, with the verifier of that certificate, a generator of unit-cell patterns for ratioed devices
 //! with the measurements that rank them, and the writer of a `klt gen-compose`
 //! request from a checked placement. A guard ring around the groups a plan
-//! says it `encloses` is checked, placed and routed through its openings; the
-//! compactor and the emitter refuse it, as they cannot keep its walls. The documents and every measurement are
+//! says it `encloses` is checked, placed, routed through its openings and
+//! compacted with its frame kept; the emitter refuses it, because a
+//! `klt gen-compose` request cannot state an enclosure. The documents and every measurement are
 //! defined in `docs/formats.md` and `docs/klt-contract.md` in the repository.
 //!
 //! ```
