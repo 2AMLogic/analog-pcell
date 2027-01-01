@@ -13,7 +13,8 @@ use crate::compact::{
     TermKind, Variable, MAX_COMPACT_ROUTE_SHAPES,
 };
 use crate::model::{
-    Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, MAX_COORDINATE,
+    Axis, Edge, LayoutPlan, Orientation, Placement, Problem, Rect, Routes, SymmetryAxis,
+    MAX_COORDINATE,
 };
 use crate::pattern::Fraction;
 use crate::validate::{self, resolve, Resolved};
@@ -72,6 +73,101 @@ fn footprint(resolved: &Resolved<'_>, placement: &Placement, problem: &Problem, 
         y0: y0 + at.y,
         x1: x1 + at.x,
         y1: y1 + at.y,
+    }
+}
+
+/// Shrinks a rectangle by `by` on every side.
+fn inset(r: Rect, by: i64) -> Rect {
+    Rect {
+        x0: r.x0 + by,
+        y0: r.y0 + by,
+        x1: r.x1 - by,
+        y1: r.y1 - by,
+    }
+}
+
+/// Whether `inner` lies inside `outer`, touching allowed.
+fn holds(outer: Rect, inner: Rect) -> bool {
+    outer.x0 <= inner.x0 && inner.x1 <= outer.x1 && outer.y0 <= inner.y0 && inner.y1 <= outer.y1
+}
+
+/// One ring of the plan, read from the documents by this module.
+struct Ring<'a> {
+    /// The ring's id.
+    id: &'a str,
+    /// The block that draws it.
+    block: usize,
+    /// Thickness of each of the four walls.
+    wall: i64,
+    /// `wall + clearance`: how far inside the outer rectangle a member stays.
+    kept: i64,
+    /// The enclosed blocks, in the plan's `encloses` order.
+    members: Vec<usize>,
+}
+
+/// The plan's rings and which one each block belongs to.
+struct Rings<'a> {
+    /// In the plan's order.
+    rings: Vec<Ring<'a>>,
+    /// The ring a block belongs to: a member its ring's, a ring its own.
+    home: Vec<Option<usize>>,
+}
+
+impl<'a> Rings<'a> {
+    fn new(problem: &'a Problem, plan: &LayoutPlan, resolved: &Resolved<'_>) -> Rings<'a> {
+        let mut rings = Rings {
+            rings: Vec::new(),
+            home: vec![None; problem.blocks.len()],
+        };
+        for e in validate::enclosures(plan, &resolved.blocks) {
+            let block = &problem.blocks[e.ring];
+            let ring = block
+                .ring
+                .as_ref()
+                .expect("validated: a ring has its frame");
+            let k = rings.rings.len();
+            rings.home[e.ring] = Some(k);
+            for &m in &e.members {
+                rings.home[m] = Some(k);
+            }
+            rings.rings.push(Ring {
+                id: block.id.as_str(),
+                block: e.ring,
+                wall: ring.wall,
+                kept: ring.wall + ring.clearance,
+                members: e.members,
+            });
+        }
+        rings
+    }
+
+    /// The ring `b` draws, when it draws one.
+    fn drawn_by(&self, b: usize) -> Option<&Ring<'a>> {
+        self.home[b]
+            .map(|k| &self.rings[k])
+            .filter(|ring| ring.block == b)
+    }
+
+    /// Whether `ring` draws a ring and `other` is a block it encloses.
+    fn encloses(&self, ring: usize, other: usize) -> bool {
+        ring != other && self.drawn_by(ring).is_some() && self.home[ring] == self.home[other]
+    }
+
+    fn by_id(&self, id: &str) -> Option<&Ring<'a>> {
+        self.rings.iter().find(|ring| ring.id == id)
+    }
+
+    /// Whether `ring` encloses the members of `axis`. Validation puts every
+    /// member of an axis in the same ring, so the first one settles it.
+    fn holds_axis(&self, ring: &Ring<'_>, axis: &SymmetryAxis, blocks: &Resolved<'_>) -> bool {
+        let first = match axis.pairs.first() {
+            Some(pair) => pair.a.as_str(),
+            None => axis.self_symmetric[0].as_str(),
+        };
+        blocks
+            .blocks
+            .get(first)
+            .is_some_and(|b| ring.members.contains(b))
     }
 }
 
@@ -138,27 +234,105 @@ impl<'a> Spacings<'a> {
     }
 }
 
-/// Check every chosen side, including those unused by either certificate.
+/// Check every chosen side and every enclosure, including those unused by
+/// either certificate. A ring and a block it encloses have no side: the ring
+/// holds it in. A ring and anything else may not even touch, so their gap is
+/// at least 1. A keep-out the ring's cavity holds stays in the cavity.
 fn check_block_sides(
     problem: &Problem,
     spacings: &Spacings<'_>,
+    rings: &Rings<'_>,
     input: &[Rect],
     out: &[Rect],
 ) -> Outcome<()> {
     for (i, &a) in input.iter().enumerate() {
         let id = &problem.blocks[i].id;
         for (j, &b) in input.iter().enumerate().skip(i + 1) {
+            if rings.encloses(i, j) || rings.encloses(j, i) {
+                continue;
+            }
             let other = &problem.blocks[j].id;
-            let gap = spacings.between(id, other);
+            let gap = pair_gap(spacings, rings, (i, id), (j, other));
             let side = RectSide::between(a, b);
             require(side.gap(out[i], out[j]) >= gap, || {
                 format!("blocks {id} and {other} lost their clearance of {gap} on the chosen side")
             })?;
         }
         for k in &problem.keep_outs {
+            let cavity = rings
+                .drawn_by(i)
+                .filter(|ring| holds(inset(a, ring.wall), k.rect));
+            if let Some(ring) = cavity {
+                require(holds(inset(out[i], ring.wall), k.rect), || {
+                    format!("keep-out {} left the cavity of ring {id}", k.id)
+                })?;
+                continue;
+            }
             let side = RectSide::between(a, k.rect);
             require(side.gap(out[i], k.rect) >= 0, || {
                 format!("block {id} changed sides of keep-out {}", k.id)
+            })?;
+        }
+    }
+    for ring in &rings.rings {
+        let inner = inset(out[ring.block], ring.kept);
+        for &m in &ring.members {
+            require(holds(inner, out[m]), || {
+                format!(
+                    "block {} left the ring \"{}\"",
+                    problem.blocks[m].id, ring.id
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// The gap a pair of blocks keeps: at least 1 where one of them is a ring,
+/// which may not even touch a block it does not enclose.
+fn pair_gap(
+    spacings: &Spacings<'_>,
+    rings: &Rings<'_>,
+    (i, a): (usize, &str),
+    (j, b): (usize, &str),
+) -> i64 {
+    let gap = spacings.between(a, b);
+    if rings.drawn_by(i).is_some() || rings.drawn_by(j).is_some() {
+        gap.max(1)
+    } else {
+        gap
+    }
+}
+
+/// Every symmetry axis a ring encloses lies across its cavity, in doubled
+/// coordinates.
+fn check_ring_axes(
+    problem: &Problem,
+    rings: &Rings<'_>,
+    resolved: &Resolved<'_>,
+    out: &[Rect],
+    placement: &Placement,
+) -> Outcome<()> {
+    for ring in &rings.rings {
+        let cavity = inset(out[ring.block], ring.wall);
+        for axis in &problem.symmetry_axes {
+            if !rings.holds_axis(ring, axis, resolved) {
+                continue;
+            }
+            let at = placement
+                .axes
+                .iter()
+                .find(|x| x.id == axis.id)
+                .ok_or_else(|| format!("no position for symmetry axis \"{}\"", axis.id))?;
+            let (low, high) = match axis.axis {
+                Axis::Vertical => (2 * cavity.x0, 2 * cavity.x1),
+                Axis::Horizontal => (2 * cavity.y0, 2 * cavity.y1),
+            };
+            require((low..=high).contains(&at.twice_position), || {
+                format!(
+                    "symmetry axis \"{}\" left the cavity of ring \"{}\"",
+                    axis.id, ring.id
+                )
             })?;
         }
     }
@@ -174,6 +348,8 @@ struct View<'a> {
     boxes: Vec<Rect>,
     /// 0 for x, 1 for y.
     axis: usize,
+    /// The plan's rings.
+    rings: &'a Rings<'a>,
     /// The input routes, when they were compacted.
     wires: Option<&'a Geometry<'a>>,
 }
@@ -275,9 +451,12 @@ impl View<'_> {
             }
             (K::Clearance, [a, b]) => {
                 let (i, j) = (self.block(a)?, self.block(b)?);
-                let gap = self.spacings.between(a, b);
+                let gap = pair_gap(self.spacings, self.rings, (i, a), (j, b));
                 require(
-                    i != j && t.gap == Some(gap) && self.held(self.boxes[i], self.boxes[j]),
+                    i != j
+                        && !(self.rings.encloses(i, j) || self.rings.encloses(j, i))
+                        && t.gap == Some(gap)
+                        && self.held(self.boxes[i], self.boxes[j]),
                     what,
                 )?;
                 plain(vec![(at(b), 1), (at(a), -1)], self.size(i) + gap)
@@ -291,6 +470,7 @@ impl View<'_> {
                     .find(|k| Some(k.id.as_str()) == named)
                     .ok_or_else(what)?;
                 let (block, rect) = (self.boxes[i], keep_out.rect);
+                require(!self.in_cavity(i, rect), what)?;
                 match t.side.ok_or_else(what)? {
                     Side::High => {
                         require(self.held(block, rect), what)?;
@@ -398,6 +578,50 @@ impl View<'_> {
                     -(self.size(i) + group.max_gap),
                 )
             }
+            (K::RingMember, [m]) => {
+                let i = self.block(m)?;
+                let ring = self.rings.by_id(named.ok_or_else(what)?).ok_or_else(what)?;
+                require(ring.members.contains(&i), what)?;
+                let (frame, member) = (at(ring.id), at(m));
+                match t.side.ok_or_else(what)? {
+                    Side::Low => plain(vec![(member, 1), (frame, -1)], ring.kept),
+                    Side::High => plain(
+                        vec![(frame, 1), (member, -1)],
+                        self.size(i) + ring.kept - self.size(ring.block),
+                    ),
+                }
+            }
+            (K::RingAxis, [g]) => {
+                let i = self.block(g)?;
+                let ring = self.rings.drawn_by(i).ok_or_else(what)?;
+                let axis = self.across(named.ok_or_else(what)?)?;
+                require(self.rings.holds_axis(ring, axis, &self.resolved), what)?;
+                let position = Variable::Axis(axis.id.clone());
+                match t.side.ok_or_else(what)? {
+                    Side::Low => plain(vec![(position, 1), (at(g), -2)], 2 * ring.wall),
+                    Side::High => plain(
+                        vec![(at(g), 2), (position, -1)],
+                        2 * (ring.wall - self.size(i)),
+                    ),
+                }
+            }
+            (K::RingCavity, [g]) => {
+                let i = self.block(g)?;
+                let ring = self.rings.drawn_by(i).ok_or_else(what)?;
+                let keep_out = self
+                    .problem
+                    .keep_outs
+                    .iter()
+                    .find(|k| Some(k.id.as_str()) == named)
+                    .ok_or_else(what)?;
+                let rect = keep_out.rect;
+                require(self.in_cavity(i, rect), what)?;
+                let high = [rect.x1, rect.y1][self.axis];
+                match t.side.ok_or_else(what)? {
+                    Side::High => plain(vec![(at(g), -1)], ring.wall - self.low(rect)),
+                    Side::Low => plain(vec![(at(g), 1)], high + ring.wall - self.size(i)),
+                }
+            }
             (
                 K::RouteSpanLow
                 | K::RouteSpanHigh
@@ -419,8 +643,15 @@ impl View<'_> {
         }
     }
 
+    /// Whether block `i` draws a ring whose cavity holds `rect` in the input.
+    fn in_cavity(&self, i: usize, rect: Rect) -> bool {
+        self.rings
+            .drawn_by(i)
+            .is_some_and(|ring| holds(inset(self.boxes[i], ring.wall), rect))
+    }
+
     /// The symmetry axis `id`, which must lie across this view's axis.
-    fn across(&self, id: &str) -> Outcome<&crate::model::SymmetryAxis> {
+    fn across(&self, id: &str) -> Outcome<&SymmetryAxis> {
         self.problem
             .symmetry_axes
             .iter()
@@ -602,7 +833,6 @@ pub fn verify_compaction(
     input: &Placement,
     report: &Report,
 ) -> Result<(), String> {
-    refuse_rings(plan)?;
     require(
         !matches!(report.routes, Some(RouteCompaction::Compacted { .. })),
         || "the report has routes, so it needs the input routes".to_owned(),
@@ -623,8 +853,6 @@ pub fn verify_compaction_routes(
     routes: &Routes,
     report: &Report,
 ) -> Result<(), String> {
-    // Before the route check, which accepts a ring.
-    refuse_rings(plan)?;
     let shapes: usize = routes
         .nets
         .iter()
@@ -650,11 +878,6 @@ pub fn verify_compaction_routes(
             verify(problem, plan, input, Some(routes), report)
         }
     }
-}
-
-/// A certificate has no term for a ring's walls or its members' room.
-fn refuse_rings(plan: &LayoutPlan) -> Result<(), String> {
-    validate::refuse_rings(plan, "compaction").map_err(|e| e.to_string())
 }
 
 fn verify(
@@ -686,7 +909,10 @@ fn verify(
         .transpose()?;
     let out_boxes = footprints(problem, plan, &report.placement)?;
     let spacings = Spacings::new(problem);
-    check_block_sides(problem, &spacings, &boxes, &out_boxes)?;
+    let resolved = resolve(problem, plan, input).map_err(|e| e.to_string())?;
+    let rings = Rings::new(problem, plan, &resolved);
+    check_block_sides(problem, &spacings, &rings, &boxes, &out_boxes)?;
+    check_ring_axes(problem, &rings, &resolved, &out_boxes, &report.placement)?;
     let drawn = wires
         .as_ref()
         .map(|w| w.returned(plan, report, &out_boxes))
@@ -700,6 +926,7 @@ fn verify(
             spacings: &spacings,
             boxes: boxes.clone(),
             axis,
+            rings: &rings,
             wires: wires.as_ref(),
         };
         let (mut low, mut high) = (i64::MAX, i64::MIN);

@@ -162,8 +162,6 @@ struct Want {
 pub(super) struct Wires {
     shapes: Vec<Shape>,
     drawn: Vec<usize>,
-    /// The shape of each block.
-    obstacles: Vec<usize>,
     wants: Vec<Want>,
     /// Nodes that name a free variable, per axis.
     pub(super) free: [Vec<usize>; 2],
@@ -449,7 +447,6 @@ impl Wires {
         let mut wires = Wires {
             shapes: Vec::new(),
             drawn: Vec::new(),
-            obstacles: Vec::new(),
             wants: Vec::new(),
             free,
             nodes,
@@ -517,6 +514,23 @@ impl Wires {
         across(a, b).min(across(b, a))
     }
 
+    /// The axis with more to spare between `a` and `b`, and the two with the
+    /// lower one first; none if they are `need` apart on neither axis.
+    fn side(&self, boxes: &[Boxed], a: usize, b: usize, need: i64) -> Option<(usize, [usize; 2])> {
+        let above = |lower: usize, upper: usize, k: usize| {
+            self.input(boxes, self.shapes[upper].low[k], k)
+                - self.input(boxes, self.shapes[lower].high[k], k)
+        };
+        let spare = |k: usize| above(a, b, k).max(above(b, a, k)) - need;
+        let k = usize::from(spare(1) > spare(0));
+        let shapes = if above(a, b, k) >= need {
+            [a, b]
+        } else {
+            [b, a]
+        };
+        (spare(k) >= 0).then_some((k, shapes))
+    }
+
     /// Holds `a` and `b` `need` apart, on the axis with more to spare.
     fn apart(
         &mut self,
@@ -526,20 +540,9 @@ impl Wires {
         need: i64,
         gap: i64,
     ) -> Result<(), RedrawReason> {
-        let above = |lower: usize, upper: usize, k: usize| {
-            self.input(boxes, self.shapes[upper].low[k], k)
-                - self.input(boxes, self.shapes[lower].high[k], k)
-        };
-        let spare = |k: usize| above(a, b, k).max(above(b, a, k)) - need;
-        let k = usize::from(spare(1) > spare(0));
-        if spare(k) < 0 {
-            return Err(RedrawReason::CornerContact);
-        }
-        let shapes = if above(a, b, k) >= need {
-            [a, b]
-        } else {
-            [b, a]
-        };
+        let (k, shapes) = self
+            .side(boxes, a, b, need)
+            .ok_or(RedrawReason::CornerContact)?;
         self.wants.push(Want {
             kind: TermKind::RouteClearance,
             shapes,
@@ -618,16 +621,40 @@ impl Wires {
         }
         self.drawn = all.iter().filter(|d| d.wire).map(|d| d.shape).collect();
 
-        let obstacles: Vec<usize> = (0..boxes.len())
-            .map(|b| {
-                let edge = |offset: i64| End {
-                    base: Base::Block(b),
-                    offset,
-                };
-                let high = [0, 1].map(|k| edge(2 * boxes[b].size[k]));
-                self.shape(format!("blocks[{b}]"), [edge(0); 2], high)
-            })
-            .collect();
+        // The solid shapes of each block: its box, or the stretches of a
+        // ring's walls that its openings leave.
+        let mut obstacles: Vec<Vec<usize>> = Vec::with_capacity(boxes.len());
+        for (b, block) in problem.blocks.iter().enumerate() {
+            let edge = |offset: i64| End {
+                base: Base::Block(b),
+                offset,
+            };
+            let mut pieces = Vec::new();
+            match &block.ring {
+                // A ring is solid in its walls alone: the cavity is free and
+                // an opening is a gap, as the route checker reads them.
+                Some(ring) => {
+                    let solid = crate::route_check::walls(
+                        resolved.shapes[b].bbox,
+                        ring,
+                        resolved.placed[b],
+                    );
+                    for (j, quad) in solid.iter().enumerate() {
+                        let at = |i: usize| edge(quad[i] - 2 * boxes[b].low[i % 2]);
+                        pieces.push(self.shape(
+                            format!("blocks[{b}].walls[{j}]"),
+                            [at(0), at(1)],
+                            [at(2), at(3)],
+                        ));
+                    }
+                }
+                None => {
+                    let high = [0, 1].map(|k| edge(2 * boxes[b].size[k]));
+                    pieces.push(self.shape(format!("blocks[{b}]"), [edge(0); 2], high));
+                }
+            }
+            obstacles.push(pieces);
+        }
         let keep_outs: Vec<usize> = problem
             .keep_outs
             .iter()
@@ -680,8 +707,6 @@ impl Wires {
             }
         }
 
-        self.obstacles = obstacles.clone();
-
         for d in all.iter().filter(|d| d.wire) {
             for (b, block) in problem.blocks.iter().enumerate() {
                 let obstructs = block.obstructs.as_ref().expect("validated");
@@ -700,16 +725,25 @@ impl Wires {
                 let shared =
                     || (0..2).filter(|&l| d.layers[l] && obstructs.contains(&routing.layers[l].id));
                 let need = |l: usize| (2 * spacing(l) - d.inset[l], spacing(l));
+                let mut held = shared().map(need).max();
                 let kept = shared().filter(|&l| !at_pin(l)).map(need).max();
                 // Where the exemption is what lets the via be this close, the
-                // via must stay on the pin.
-                if shared().map(need).max().map(|n| n.0) > kept.map(|n| n.0) {
+                // via must stay on the pin. One that is clear of all that is
+                // solid does not need it, and keeps its distance as any other.
+                let close = held.is_some_and(|(need, _)| {
+                    let apart = |&solid| self.side(boxes, d.shape, solid, need).is_some();
+                    !obstacles[b].iter().all(apart)
+                });
+                if close && held.map(|n| n.0) > kept.map(|n| n.0) {
                     let node = via.expect("only a via is exempt");
                     let offset = [0, 1].map(|k| self.nodes[node].input[k] - boxes[b].low[k]);
                     self.exempt.push((node, b, offset));
+                    held = kept;
                 }
-                if let Some((need, gap)) = kept {
-                    self.apart(boxes, d.shape, obstacles[b], need, gap)?;
+                if let Some((need, gap)) = held {
+                    for &solid in &obstacles[b] {
+                        self.apart(boxes, d.shape, solid, need, gap)?;
+                    }
                 }
             }
             for &k in &keep_outs {
@@ -1010,12 +1044,10 @@ impl Wires {
             if own == via {
                 continue;
             }
-            let names = [node, self.obstacles[block]];
-            system.equality(
-                &[(own, 1), (via, -1)],
-                at.offset / 2 - offset[k],
-                term(TermKind::RouteExempt, &names),
-            );
+            // The pin is the block's, so a ring is named whole, not by a wall.
+            let mut t = term(TermKind::RouteExempt, &[node]);
+            t.shapes.push(format!("blocks[{block}]"));
+            system.equality(&[(own, 1), (via, -1)], at.offset / 2 - offset[k], t);
         }
 
         if pinned {

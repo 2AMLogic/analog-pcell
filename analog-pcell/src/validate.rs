@@ -186,24 +186,6 @@ pub(crate) fn enclosures(plan: &LayoutPlan, blocks: &BTreeMap<&str, usize>) -> V
         .collect()
 }
 
-/// Refuses a ringed plan on behalf of a stage that cannot keep a ring's
-/// constraints, naming the first ring.
-pub(crate) fn refuse_rings(plan: &LayoutPlan, stage: &str) -> Result<()> {
-    plan.device_groups
-        .iter()
-        .enumerate()
-        .find(|(_, group)| !group.encloses.is_empty())
-        .map_or(Ok(()), |(i, group)| {
-            In(Document::LayoutPlan).fail(
-                format!("device_groups[{i}].encloses"),
-                format!(
-                    "{stage} does not support enclosure (guard rings): ring \"{}\" encloses other groups",
-                    group.id
-                ),
-            )
-        })
-}
-
 /// A ring of the plan: its group id and the ids it `encloses`.
 type DeclaredRing<'a> = (&'a str, &'a [String]);
 

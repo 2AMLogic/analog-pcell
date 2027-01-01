@@ -440,13 +440,6 @@ and the least height. A placement that breaks a constraint is not compacted.
 With `--routes <file>` (in the library, `compact_routes`) it stretches the
 placement's routes with it: see [Compacting routes](#compacting-routes).
 
-A plan with a ring is refused after the checker has passed the placement:
-compaction does not model a ring's walls, so it cannot certify a result that
-keeps them. The error is an input error at the ring's `encloses`, exit status
-2: `compaction does not support enclosure (guard rings): ring "guard"
-encloses other groups`. `compact_routes` refuses the same way, before any
-route is read.
-
 ### What is held fixed
 
 - Every block keeps its orientation and variant.
@@ -456,13 +449,42 @@ route is read.
   (0 for a keep-out); the pair is held apart on the axis with more, on x when
   they tie. The result is the best for this choice. Another choice for a
   diagonal pair may allow a smaller box.
+- Every guard ring keeps what it encloses, what it keeps out, and where its
+  members' symmetry axis lies; see
+  [Guard rings in compaction](#guard-rings-in-compaction).
 - With those sides fixed, x and y share no constraint. Width is solved with x
   alone and height with y alone, and their order does not matter.
 
 Constraints are those of the checker, which `compact` applies as inequalities:
 spacings on the chosen side, symmetry, proximity (on both axes), alignments,
-keep-outs, the outline and the coordinate range. Symmetry ties a pair to its
-axis, so the problem is an exact integer linear program, not a longest path.
+keep-outs, enclosure, the outline and the coordinate range. Symmetry ties a
+pair to its axis, so the problem is an exact integer linear program, not a
+longest path.
+
+### Guard rings in compaction
+
+A plan with a ring is compacted like any other, with the rows its frame asks
+for ([Guard rings](#guard-rings-encloses-and-ring) defines the frame):
+
+- Every block the ring encloses stays inside the outer rectangle inset by
+  `wall + clearance` on all four sides (`ring_member`).
+- A symmetry axis of those members stays across the cavity, in doubled
+  coordinates (`ring_axis`).
+- A keep-out the cavity holds in the input stays in the cavity
+  (`ring_cavity`). Every other keep-out keeps the side of the whole outer
+  rectangle it is on in the input, as for any block: it may touch a wall, and
+  never covers one.
+- A ring and a block it does not enclose are a pair, held on its chosen side
+  by at least the greater of 1 and the pair's spacing: a ring may not even
+  touch such a block, from within the cavity as much as across a wall. An
+  opening is part of the wall here, because it gives a device nothing.
+- A ring and a block it encloses are **not** a pair and keep no side: the
+  frame states their relation instead.
+
+With `--routes`, a ring obstructs by the solid stretches of its walls, as the
+[route check](#guard-rings-in-routing) reads them, so a wire may lie in the
+cavity or pass through an opening that holds it and the layer's spacing on
+both sides. A wire or via keeps one side of each stretch.
 
 ### Which placement is returned
 
@@ -518,7 +540,7 @@ twice the position of a symmetry axis.
 | --- | --- | --- |
 | `block_low` | `[a]` | `p(a) - L >= 0` |
 | `block_high` | `[a]` | `R - p(a) >= s(a)` |
-| `clearance` | `[a, b]`, `gap` | `p(b) - p(a) >= s(a) + gap` |
+| `clearance` | `[a, b]`, `gap` | `p(b) - p(a) >= s(a) + gap`; `gap` is the pair's spacing, raised to 1 where one of them is a ring |
 | `keep_out` | `[a]`, `constraint`, `side` | `side: high`: `-p(a) >= s(a) - k0`; `low`: `p(a) >= k1`, for a keep-out from `k0` to `k1` |
 | `outline` | `[a]`, `side` | `low`: `p(a) >= o0`; `high`: `-p(a) >= s(a) - o1` |
 | `coordinate_range` | `[a]` or `[]` with an axis `constraint`, `side` | The block's origin, or `t`, stays within the document limits |
@@ -526,6 +548,9 @@ twice the position of a symmetry axis.
 | `symmetry_self` | `[a]`, `constraint`, `sense` | `2 p(a) - t = -s(a)` |
 | `alignment` | `[reference, other]`, `constraint`, `sense` | `p(other) - p(reference)` = the difference of the two offsets of the aligned line |
 | `proximity` | `[a, b]`, `constraint` | `p(a) - p(b) >= -(s(a) + max_gap)` |
+| `ring_member` | `[member]`, `constraint` the ring, `side` | `low`: `p(m) - p(g) >= wall + clearance`; `high`: `p(g) - p(m) >= s(m) + wall + clearance - s(g)` |
+| `ring_axis` | `[ring]`, `constraint` the axis, `side` | `low`: `t - 2 p(g) >= 2 wall`; `high`: `2 p(g) - t >= 2 (wall - s(g))` |
+| `ring_cavity` | `[ring]`, `constraint` the keep-out, `side` | `high`: `-p(g) >= wall - k0`; `low`: `p(g) >= k1 + wall - s(g)`, for a keep-out of the cavity from `k0` to `k1` |
 | `anchor` | `[]`, `sense` | `L` = the input's low edge; only when step 3 above holds it, since any placement can then be translated there |
 
 An equality gives two inequalities: `sense: at_least` reads it as `>=`, and
@@ -535,7 +560,13 @@ With routes, a certificate has terms of further kinds. Their `blocks` is empty
 and `shapes` names what they relate, by its place in the documents:
 `pins[n][m]` (pin `m` of the problem's net `n`), `nets[i].segments[j]` and its
 `.start` and `.end`, `nets[i].vias[j]` (of the routes), `blocks[i]` and
-`keep_outs[i]` (of the problem). A route coordinate is a further variable,
+`keep_outs[i]` (of the problem). A `route_clearance` from a ring names one of
+its walls, `blocks[i].walls[j]`: one per solid stretch, in the order the left
+wall, the right, the bottom and then the top, each from the low end of the
+`bbox` to its high end in the block's own frame with that wall's openings cut
+out. A `route_exempt` names the block whose pin the via is on, always as
+`blocks[i]` and never by a wall, whether or not the block is a ring.
+A route coordinate is a further variable,
 `{"kind": "route", "id": point}`, named by the first point that keeps it, pins
 before segments before vias; a point kept with a pin has the pin's block's
 `p` plus the pin's offset instead. Below, `lo` and `hi` are a shape's edges on
@@ -552,7 +583,7 @@ rounded up to whole units of its variables.
 | `route_outline` | `[s]`, `side` | `low`: `lo(s) >= o0`; `high`: `hi(s) <= o1` |
 | `route_attach` | `[pin, pin]`, `sense` | The two pins stay level |
 | `route_mirror` | `[p, q]`, `constraint`, `sense` | Across the axis: `c(p) + c(q) = t`. Along it: `c(p) = c(q)` |
-| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the block's low edge |
+| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the low edge of the block's box, for a ring its outer rectangle |
 | `route_range` | `[p]`, `side` | The coordinate of a segment end or via, wherever a block carries it, stays within the document limits |
 
 `anchor` then takes the input's low edge of blocks, wires and vias.
@@ -592,8 +623,10 @@ rebuilds every inequality from the documents, sums each case in integers,
 checks that the cases cover, and checks the returned placement against the
 stated extents and the placement rules. For each pair of blocks and each
 block paired with a keep-out, the required gap must hold on the side chosen
-in the input, including sides absent from the certificate. It shares no code
-with the solver. It does not check `slack` or `wirelength_after`.
+in the input, including sides absent from the certificate; and for each ring,
+so must every enclosure: its members inside the cavity less the clearance,
+their symmetry axis across the cavity, and a keep-out the cavity held still in
+it. It shares no code with the solver. It does not check `slack` or `wirelength_after`.
 
 ### Limits
 
@@ -635,7 +668,11 @@ minimal only for it:
   landing pad on each layer, so what a `route_clearance` asks of two centres
   is what the layer that asks the most needs.
 - A via that only that exemption lets be so near a block stays on the pin: it
-  keeps its position relative to the block, on both axes.
+  keeps its position relative to the block, on both axes. That is a via whose
+  landing pad, on a layer where it is exempt, is nearer than the spacing to
+  something solid of the block: its box, or a stretch of a ring's walls. A via
+  at a pin that is clear without the exemption, as in an opening wide enough
+  for it, is not held to the pin and keeps its side of each as any other via.
 - Wires and vias stay inside the outline.
 - A pair of `routing.pairs` whose input routes mirror each other stays
   mirrored about its axis. A pair that does not is not made to.
@@ -719,8 +756,9 @@ Limitations:
   opening that lies between two tracks.
 - `check_routes` identifies a ring by the `block` of an `obstructed` defect.
   A `no_route` names in `rings` the rings the net has to cross, not the cause.
-- `compact`, `compact_routes`, the compaction verifier and `emit` still
-  refuse a ringed plan.
+- `emit` still refuses a ringed plan
+  ([`docs/klt-contract.md`](klt-contract.md)). `compact` and `compact_routes`
+  take one ([Guard rings in compaction](#guard-rings-in-compaction)).
 
 **Pin tracks.** With `routing.grid.pin_tracks: true` the tracks are no longer
 evenly spaced. The columns are the lattice's, the x of every pin of every net
@@ -1260,8 +1298,9 @@ arithmetic is used.
   is itself mirrored or centred on a symmetry axis, and a symmetry axis that a
   ring's wall splits are errors, not unchecked intent. A ring is not rotated by
   the placer and has no variants. Wires use a ring's openings
-  ([Guard rings in routing](#guard-rings-in-routing)), but `compact` and
-  `emit` refuse a ringed document rather than approximate it
+  ([Guard rings in routing](#guard-rings-in-routing)) and compaction keeps the
+  frame ([Guard rings in compaction](#guard-rings-in-compaction)), but `emit`
+  refuses a ringed document rather than approximate it
   ([`docs/klt-contract.md`](klt-contract.md)).
 - Design rules. `klt drc` and `klt lvs` remain the authority on drawn geometry.
 - **A pin's shape is a square** of its layer's wire width about its position.
