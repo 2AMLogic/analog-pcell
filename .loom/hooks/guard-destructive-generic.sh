@@ -11779,6 +11779,11 @@ if [[ -n "$_LIFECYCLE_DENY" ]]; then
 fi
 _CLOUD_DELETE_ASK=$(printf '%s\n' "$_LIFECYCLE_CLOUD_REASONS" | grep '^cloud resource deletion:' | head -1)
 if [[ -n "$_CLOUD_DELETE_ASK" ]]; then
+    # Honor the same per-rule hard denial as the Rust engine on its Bash fallback.
+    cloud_delete_mode=$(loom_config_get "${LOOM_PROJECT_ROOT:-$REPO_ROOT}" "guards.modes.cloud-delete-ask" "ask") || cloud_delete_mode=deny
+    if [[ "$cloud_delete_mode" == deny ]]; then
+        deny "BLOCKED: $_CLOUD_DELETE_ASK" "cloud-delete-ask"  # scan-reads: COMMAND_ASK_SCAN
+    fi
     ask "Command requires confirmation: $COMMAND ($_CLOUD_DELETE_ASK — retiered to the ungated ask tier in #4216; an interactive operator confirms, a headless session still blocks)" "cloud-delete-ask"  # scan-reads: COMMAND_ASK_SCAN
 fi
 

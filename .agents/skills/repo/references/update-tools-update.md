@@ -1,6 +1,6 @@
 # `/repo:update-tools` Reference — Update (step 4)
 
-Companion to `commands/repo/update-tools.md` (step 4). Read this before running step 4 of the command, before the first `--dry-run`. Follow the inline order, including the confirmation gates and pre-update footprint snapshot, before applying.
+Companion to `commands/repo/update-tools.md` (step 4). Read this before running step 4 of the command, before the first `--dry-run`. Follow the inline order, including the confirmation gates, before applying.
 
 **Never offer a dev-mode tool (step 1/3) an update here — not even when its
 source clone reports behind in step 3.** There is nothing to update: the
@@ -57,16 +57,11 @@ plus the lib override assets, with no undo. So for a tool reported
 
 #### Select the landing checkout before anything is previewed, applied or staged
 
-The tool's updater, the footprint snapshot and the commit must all run in
-**one checkout**, and which checkout that is depends on the branch
-`<this-repo>` is on, on push protection and on `--branch`. Decide it here,
-once, **before the first `--dry-run`**, and run the rest of step 4 and all of
-step 5 against the result — `$LAND`. Deciding after the update had run is
-what let an explicit `--branch` from a feature checkout commit on the
-feature branch (the flag only fed the protection detector, and the detector
-was consulted only when the current branch *was* the default), and what
-stranded the updater's changes in `<this-repo>` while the commit went to a
-worktree (repo#1404).
+Select the branch and landing checkout (`$LAND`) before the first preview.
+An update that will be committed uses `$APPLY`, a private worktree of
+`$LAND`'s HEAD, for preview, apply and commit. Loom prepares its own private
+checkout with `--output`. The resulting commit fast-forwards `$LAND`'s branch,
+so unrelated writes in `$LAND` cannot enter the commit (repo#1404).
 
 Detect whether `<this-repo>`'s own default branch is push-protected,
 mirroring `.loom/scripts/land-resync-commit.sh`'s
@@ -146,7 +141,11 @@ check; and `--no-commit` / `--stage-only` (`NO_COMMIT=1`) lands nothing, so
 it selects nothing:
 
 ```bash
-# The one checkout the preview, apply, staging and commit ALL run in.
+# Git's checkout variables would redirect writes meant for another checkout.
+for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY; do
+  [ -z "${!var+set}" ] || { echo "ERROR: unset $var and start again — stopping before any update." >&2; exit 1; }
+done
+# The checkout that receives the landed update.
 LAND="<this-repo>"
 if [ "${NO_COMMIT:-0}" = "1" ]; then
   LAND_SHAPE="uncommitted"        # --no-commit / --stage-only: nothing is landed
@@ -214,69 +213,202 @@ if [ "$LAND_SHAPE" = "tooling" ]; then
   # fast path (it reuses that worktree's current branch, typically
   # `feature/issue-$ISSUE_NUMBER`, and creates nothing new):
   BRANCH="$(git -C "$WT" symbolic-ref --short HEAD)"
+  # …and because of that fast path the answer must be CHECKED, not just read
+  # (repo#1611). When `.loom/worktrees/issue-$ISSUE_NUMBER` already exists,
+  # worktree.sh hands it back as is — on whatever branch it is on,
+  # `feature/issue-$ISSUE_NUMBER` typically — while its JSON still reports
+  # the REQUESTED name under `branchName`, so neither that field nor
+  # $WANT_BRANCH says where a commit would land. The only tooling branches
+  # are the two names the arms above create; anything else, or a detached
+  # HEAD (which prints nothing), is some other work's branch.
+  if [ "$BRANCH" != "$WANT_BRANCH" ] && [ "$BRANCH" != "feature/$WANT_BRANCH" ]; then
+    echo "ERROR: the worktree at '$WT' is on '${BRANCH:-a detached HEAD}', not a tooling branch — worktree.sh reused the existing issue-$ISSUE_NUMBER worktree instead of creating one. Re-run with no issue number in scope, so the plain arm creates a separate tooling worktree — stopping before any update." >&2
+    exit 1
+  fi
   LAND="$WT"
 fi
+# $APPLY is the checkout the updater writes into. The setup below selects a
+# private checkout for a committing update.
+APPLY="$LAND"
 ```
 
 The four shapes, and what each means for the rest of the run:
 
-- **`uncommitted`** — `--no-commit` / `--stage-only`. Nothing is landed, so
-  there is nothing to select: the update is applied in `<this-repo>` and step 5
-  is skipped, exactly as before.
-- **`feature`** — on a feature branch, and no `--branch`. The update is applied
-  and committed right there, on the current branch.
+- **`uncommitted`** — `--no-commit` / `--stage-only`. Nothing is landed: the
+  update is applied in `<this-repo>` (`$APPLY` = `$LAND`) and step 5 is skipped.
+- **`feature`** — on a feature branch, and no `--branch`. The update lands on
+  the current branch.
 - **`tooling`** — the default branch is protected, or `--branch` was passed from
-  any checkout. The update is applied and committed on a `tooling/…` branch in
-  a fresh worktree off `origin/$DEFAULT`; `$CUR` and local `$DEFAULT` are never
-  touched. On the managed arm `$WT` is whatever `worktreePath` the helper
-  **reports**, and a failed or unusable answer stops the run *before* any
-  update is applied.
+  any checkout. The update lands on a `tooling/…` branch in a fresh worktree off
+  `origin/$DEFAULT`; `$CUR` and local `$DEFAULT` are never touched. On the
+  managed arm `$WT` is whatever `worktreePath` the helper **reports**, and a
+  failed or unusable answer — a path that is not its own checkout root, or a
+  checkout on anything but the tooling branch (the helper reuses an existing
+  `issue-N` worktree as is) — stops the run *before* any update is applied.
 - **`default`** — on the default branch, unprotected, and no `--branch`. The
-  update is applied and committed in `<this-repo>` and landed on `$DEFAULT` by
-  fast-forward.
+  update lands on `$DEFAULT` by fast-forward.
+
+On every shape but `uncommitted`, the updater writes into `$APPLY`, not `$LAND`.
 
 If the block stopped with an `ERROR:` line, report it and do not run the
 update: nothing has been applied or committed yet.
 
-For each non-dev tool selected for update — whether it was reported `STALE`
-(version drift) or `current, but N commits behind source HEAD` (commit drift) —
-update the source clone first and preview the drift **in the landing checkout
-`$LAND`**. Check the `layout_version` rule below to choose the update
-mechanism. Stop at the preview for C7 resync tools:
+For each selected non-dev tool, select its source and update mechanism before
+previewing. `<tool-root>` below is the installed tool's primary metadata
+directory (for example `.claude/skills/repo`, `.loom`, `.anvil`, `.kct` or
+`.claude/skills/squad`). Use an absolute source path. The command, source,
+landing revision, pin lists and preview checkout contents are recorded together.
+The preview copies the source to `$UPDATE_RUN/source` (`$SNAPSHOT`), and preview
+and apply both run from that copy. A git source is cloned at its HEAD, so ignored
+files and submodule contents are not part of it. After apply, the machine-local
+receipt is pointed back at `$SOURCE`. A staging checkout that is already dirty
+(for example, from a checkout hook) stops the preview.
+
+For a C7 resync, set `SOURCE` to the source clone, `SOURCE_MODE=git` and
+`UPDATE_KIND=resync`. Both Loom and Repo Skills accept `--source`, so use it
+explicitly for preview and apply. This binds the same source even when the
+consumer's machine-local receipt changes or is missing.
+
+For an installer (including a Repo Skills layout change), set
+`UPDATE_KIND=installer` and bind `INSTALLER` to the command **without its
+positional target**. Use the same selected options for preview and apply:
 
 ```bash
-git -C <source> pull --ff-only
-# The resync rows resolve their target from cwd (see below), so enter the
-# landing checkout first.
-cd "$LAND"
-# C7 resync tools — Loom (<tool-root> = .loom) and Repo Skills (<tool-root> =
-# .claude/skills/repo); the same two commands drive either:
-"$LAND/<tool-root>/scripts/resync-installed.sh" --dry-run    # preview drift (exit 2 = drift found)
+# Choose the one installer for this update. SOURCE is the absolute clone path.
+# Repo Skills: INSTALLER=("$SOURCE/install.sh")
+# Anvil:       INSTALLER=("$SOURCE/scripts/install-anvil.sh")
+# kicad-tools: INSTALLER=("$SOURCE/scripts/install-kct.sh")
+# squad is built first from its source clone with scripts/release-install.sh.
+# Set SOURCE to the absolute release path (<SQUAD_HOME>/current),
+# SOURCE_MODE=release, and INSTALLER=(bash "$SOURCE/install.sh").
 ```
 
-Report the preview (where supported), check for repo-local modifications
-using the procedure below, and obtain the operator's choice. For the default
-commit flow, read the landing guide and take its pre-update snapshot in
-`$LAND` before running any of the apply commands. Never hand-copy files.
+For another C7 tool, use its documented source override. For another installer,
+use its documented command and dry-run option. If it cannot preview the
+selected operation, report that limitation before any update. The commands
+below use the `--dry-run` option supported by all the listed tools.
 
 ```bash
-"$LAND/<tool-root>/scripts/resync-installed.sh"              # apply after the confirmation and snapshot gates
-# Loom's alternative when run from a linked worktree or on a host with a Loom
-# daemon (see below): "$LAND/.loom/scripts/resync-installed.sh" --output <dir>
-# Installer-only tools — the landing checkout is the positional target:
-# Anvil:       <source>/scripts/install-anvil.sh "$LAND"
-# kicad-tools: <source>/scripts/install-kct.sh "$LAND"
-# squad:       <source>/scripts/release-install.sh                      # in the source clone, builds the release
-#              bash <SQUAD_HOME>/current/install.sh [--no-codex] [--no-link] "$LAND"
-#              (squad ships no C7 resync-installed.sh)
-# Unknown tools: look for <tool-root>/scripts/resync-installed.sh first (contract
-#                C7); failing that, install.sh / scripts/install-*.sh in the source
+: "${SOURCE:?absolute source path}" "${SOURCE_MODE:?git or release}" "${UPDATE_KIND:?resync or installer}"
+# Git's checkout variables would redirect writes meant for another checkout.
+for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY; do
+  [ -z "${!var+set}" ] || { echo "ERROR: unset $var and start again — stopping before any update." >&2; exit 1; }
+done
+UPDATE_RUN="$(cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/repo-update.XXXXXXXX")" || exit 1
+echo "Update files: $UPDATE_RUN"
+# The preview block copies SOURCE here; the updater only ever reads the copy.
+SNAPSHOT="$(cd -- "$UPDATE_RUN" && pwd -P)/source"
+APPLY="$LAND"
+if [ "$LAND_SHAPE" != "uncommitted" ]; then APPLY="$UPDATE_RUN/worktree"; fi
+PREVIEW="$APPLY"
+if [ "<tool-root>" = .loom ] && [ "$UPDATE_KIND" = resync ]; then
+  # Loom --output creates its own detached checkout for each invocation.
+  # A dry-run removes it. --allow-worktree would write the primary checkout.
+  PREVIEW="$LAND"
+fi
+if [ "$UPDATE_KIND" = installer ]; then
+  : "${INSTALLER[0]:?bind the installer and its options first}"
+  RESYNC=("${INSTALLER[@]//"$SOURCE"/"$SNAPSHOT"}" "$APPLY")
+else
+  RESYNC=("$PREVIEW/<tool-root>/scripts/resync-installed.sh" --source "$SNAPSHOT")
+  if [ "$PREVIEW" != "$APPLY" ]; then RESYNC+=(--output "$APPLY"); fi
+fi
+```
+
+Run the **same preview block for every tool**, including installer-only tools.
+It prepares the private worktree before previewing a direct update, seeds the
+selected tool's existing ignored receipt and known local inputs, and records the exact command and
+inputs. Carry `$LAND`, `$APPLY`, `$PREVIEW`, `$UPDATE_RUN`, `$SOURCE`,
+`$SOURCE_MODE`, `$UPDATE_KIND` and the `RESYNC` array through the later blocks.
+Re-bind them to the recorded values when commands run in fresh shells.
+
+```bash
+if [ "$SOURCE_MODE" = git ]; then
+  SOURCE_STATUS="$(git -C "$SOURCE" status --porcelain --untracked-files=all)" || exit 1
+  [ -z "$SOURCE_STATUS" ] || {
+    echo "Source clone has local modifications; skip this tool." >&2; exit 1;
+  }
+  git -C "$SOURCE" pull --ff-only || exit 1
+fi
+BIND_ARGS=(--apply "$APPLY" --source "$SOURCE" --source-mode "$SOURCE_MODE"
+           --kind "$UPDATE_KIND" --tool-root "<tool-root>" --command "${RESYNC[@]}")
+python3 "$LAND/scripts/repo-update-footprint.py" bind "$LAND" "$UPDATE_RUN" "${BIND_ARGS[@]}" || exit 1
+# Capture both streams from the same preview shown to the operator.
+rc=0
+( cd "$PREVIEW" && "${RESYNC[@]}" --dry-run ) > "$UPDATE_RUN/dryrun.log" 2>&1 || rc=$?
+cat "$UPDATE_RUN/dryrun.log" || exit 1
+# C7 exits 2 on drift; installers must report a successful dry run with 0.
+if [ "$rc" -ne 0 ] && { [ "$UPDATE_KIND" != resync ] || [ "$rc" -ne 2 ]; }; then
+  echo "Preview failed ($rc). Local modifications are unknown." >&2; exit 1
+fi
+python3 "$LAND/scripts/repo-update-footprint.py" verify "$LAND" "$UPDATE_RUN" "${BIND_ARGS[@]}" >/dev/null || exit 1
+```
+
+Report the preview, check for repo-local modifications using the procedure
+below, and obtain the operator's choice. For a committing direct update the
+previewed checkout is the same `$APPLY` that will receive the writes. Local
+edits in `$LAND` stay there and Git refuses a conflicting fast-forward.
+
+The apply block verifies the recorded command, source revision and contents,
+landing HEAD and pins, and previewed checkout contents (including edits to
+already-dirty files and ignored managed destinations). If any of these has
+changed, start a fresh run and obtain confirmation on the new preview. A
+refused, failed or skipped update leaves its private staging checkout and
+logs available for inspection. Remove a skipped preview's checkout only after
+checking that its local outputs are expendable.
+
+```bash
+: "${LAND:?}" "${APPLY:?}" "${RESYNC[0]:?bind the updater command first}"
+BIND_ARGS=(--apply "$APPLY" --source "$SOURCE" --source-mode "$SOURCE_MODE"
+           --kind "$UPDATE_KIND" --tool-root "<tool-root>" --command "${RESYNC[@]}")
+PREVIEW_HEAD="$(python3 "$LAND/scripts/repo-update-footprint.py" verify "$LAND" "$UPDATE_RUN" "${BIND_ARGS[@]}")" || exit 1
+if [ "$APPLY" = "$LAND" ]; then
+  # --no-commit / --stage-only: apply in the previewed checkout.
+  rc=0
+  ( cd "$LAND" && "${RESYNC[@]}" ) || rc=$?
+  python3 "$LAND/scripts/repo-update-footprint.py" relocate "$LAND" "$UPDATE_RUN" --apply "$APPLY" || exit 1
+  [ "$rc" -eq 0 ] || exit "$rc"
+elif [ "<tool-root>" = .loom ] && [ "$UPDATE_KIND" = resync ]; then
+  # Keep stdout (including the managed path recipe) apart from diagnostics.
+  rc=0
+  ( cd "$LAND" && LC_ALL=C "${RESYNC[@]}" ) > "$UPDATE_RUN/apply.log" || rc=$?
+  cat "$UPDATE_RUN/apply.log" || exit 1
+  # --output picks its own base, so check the one it used.
+  [ ! -e "$APPLY" ] || [ "$(git -C "$APPLY" rev-parse HEAD)" = "$PREVIEW_HEAD" ] || {
+    echo "$APPLY is not based on the previewed revision. Do not land it; preview again." >&2
+    exit 1
+  }
+  case "$rc" in
+    0) ;;
+    75)
+      # The files were written. A label check or a wired guard may have failed.
+      "$APPLY/.loom/scripts/check-guards-installed.sh" --root "$APPLY" --quiet || {
+        echo "Guard verification failed. Inspect the staging checkout at $APPLY." >&2
+        exit 1
+      } ;;
+    *)
+      echo "Staged resync exited $rc. Inspect $APPLY before landing." >&2
+      exit 1 ;;
+  esac
+else
+  # The direct updater writes into the exact checkout it previewed. Record
+  # whatever checkout hooks wrote before apply, for the staging footprint.
+  python3 "$LAND/scripts/repo-update-footprint.py" snapshot "$APPLY" "$UPDATE_RUN" || exit 1
+  ( cd "$APPLY" && "${RESYNC[@]}" ) || {
+    echo "The updater failed. Inspect the staging checkout at $APPLY." >&2
+    exit 1
+  }
+fi
+# The receipt must name the lasting source for the next update.
+if [ "$APPLY" != "$LAND" ]; then
+  python3 "$LAND/scripts/repo-update-footprint.py" relocate "$LAND" "$UPDATE_RUN" --apply "$APPLY" || exit 1
+fi
 ```
 
 **squad's update is two commands, and its source is a release install.** Run
 `scripts/release-install.sh` in the squad source clone first (do not `git pull`
-`<SQUAD_HOME>/current`, which is not a clone), then the installer from
-`<SQUAD_HOME>/current`. If the installer exits `1` with `differs from its
+`<SQUAD_HOME>/current`, which is not a clone), then use the common installer preview and apply blocks with
+`<SQUAD_HOME>/current` as `SOURCE` and `SOURCE_MODE=release`. If the installer exits `1` with `differs from its
 installed copy`, report the tool as a **legacy (pre-receipt) install needing
 manual adoption** — squad's installer cannot upgrade a pre-receipt install
 (e.g. v0.1.0) until it is adopted — and point the operator at the upstream
@@ -288,8 +420,7 @@ every conforming tool the same consumer-side entry point —
 `<tool-root>/scripts/resync-installed.sh`, with `--dry-run` / `--quiet` and the
 same exit codes (`0` in sync, `2` drift found, `1` error) — so the same two
 commands drive any tool that ships one. Run `--dry-run` first, report it, check
-local modifications, obtain confirmation and take the pre-update footprint
-snapshot for the default commit flow before applying. Loom and Repo Skills
+local modifications and obtain confirmation before applying. Loom and Repo Skills
 ship one today; Anvil and kicad-tools do not, so
 their rows re-run the installer (see the verified note below).
 
@@ -306,15 +437,10 @@ appending a bare target path: Loom's script rejects a positional with exit `1`
 <path>` instead) — in both cases with an error that does not obviously point back
 to the cause.
 
-What guarantees cwd is the **landing checkout** at this point is the
-`cd "$LAND"` at the top of the update block: `/repo:update-tools` starts in
-`<this-repo>`'s working directory, the selection block may hand it a worktree
-instead, and nothing later in step 4 changes cwd again — the source clone is
-only ever reached through `git -C <source> …`, never a `cd`. Any future
-refactor that moves these lines must preserve that invariant, or they will
-silently resync whichever repo cwd happens to be — on the `tooling` shape,
-`<this-repo>` instead of the worktree, so the update never reaches the
-checkout that will be committed.
+Each preview and apply command enters its checkout explicitly — `$APPLY`
+for direct updates and `$LAND` for Loom's `--output` form. Keep the `cd` inside
+the block that needs it: commands may run in separate
+shells, and without it they resync whichever repo cwd happens to be.
 
 - **Loom** resolves its target via `git rev-parse --git-common-dir`, which points
   at the **primary** checkout even from a linked worktree — so running it from a
@@ -330,22 +456,49 @@ checkout that will be committed.
   worktree at `<dir>` (which must not exist yet), resyncs into that, and never
   touches the primary checkout — safe mid-sweep, from the primary or any linked
   worktree. The staged commit is based on the **invoking checkout's HEAD**
-  (`--base <ref>` overrides) — on the `tooling` shape, invoke it from `$LAND`,
-  which makes that base `$BRANCH`. To land it: run the `git add` /
-  `git commit` / `git push` sequence the script prints from `<dir>`, then
-  `git worktree remove <dir>`; the commit fast-forwards onto the branch you
-  ran it from. With `--base`, the script points at
-  `git cherry-pick <sha>` instead.
+  (`--base <ref>` overrides), so the recipe invokes it from `$LAND`. Every
+  committing shape selects this form: the managed paths in the apply's printed
+  recipe are staged, the commit uses the subject above, and step 5
+  fast-forwards it onto `$LAND`'s branch, then removes the worktree. Run by
+  hand, the script prints the `git add` / `git commit` / `git push` sequence
+  from `<dir>` instead; with `--base`, it points at `git cherry-pick <sha>`.
+  **Each invocation gets its own staging parent** (`mktemp -d`; the resync
+  refuses an `--output` path that already exists, and the fixed path this
+  recipe used to name made a second run fail against — or force-remove — a
+  first run's pending worktree, repo#1614). So if the resync ever stops with
+  `--output directory already exists`, that checkout belongs to another run
+  that may still hold an uncommitted update: **leave it intact, report it, and
+  start a fresh invocation**, which binds a fresh path. Never force-remove a
+  staging worktree this run did not create.
+  **The apply's exit status gates step 5.** Exit `0` proceeds. Exit `75`
+  requires a successful read-only guard check rooted in `$APPLY`. Report
+  the outstanding diagnostic and keep the checkout if verification fails.
+  Exit `3` means the local-divergence protection held files
+  back and `1` an error or a refusal; the run stops on either before anything
+  is staged, and the staging worktree stays at `$APPLY`. On `3`, show the
+  `blocked` lines and let the operator choose: land the partial update by hand
+  from `$APPLY` (stage the paths the resync reported `updated` or `created`,
+  commit with `$MSG`, then run step 5's landing block), or —
+  only on explicit confirmation, since the held-back files' local lines go
+  away — start a fresh run, add `--force` to `RESYNC` before the preview block,
+  show that preview and obtain confirmation, then apply and repeat step 5.
+  Deal with the superseded
+  `$APPLY` only after the update has landed.
   `--allow-worktree` is the **fallback** for when you deliberately mean to write
   the primary checkout from a linked worktree; it is unsafe while the fleet is
   live, and it writes `.loom/install-metadata.json` there too, not on your
-  branch.
+  branch. This recipe never uses it: on the shapes where the bare form refuses,
+  the run stops and reports (the local-modification check below names the
+  exit), and the update lands through the `tooling` shape instead.
 - **Repo Skills** resolves its target via `git rev-parse --show-toplevel`, so
-  writes land in the worktree you are standing in; there is no `--allow-worktree`
-  because there is nothing to escape. It re-stamps `version` / `commit` into the
+  writes land in the worktree the command runs in; there is no
+  `--allow-worktree` because there is nothing to escape. It takes the explicit
+  `--source "$SOURCE"` form on every shape, run in `$APPLY`. The staging
+  checkout receives the existing machine-local sidecar, if present.
+  It re-stamps `version` / `commit` into the
   tracked `install-metadata.json` and `last_resync` into the gitignored sidecar
-  (the C5/C6 split), and resolves its source clone with the same sidecar → legacy
-  inline order documented in step 1.
+  (the C5/C6 split). Step 1 resolves the source clone; the explicit `--source`
+  option keeps that selection fixed for both invocations.
 
 #### A `layout_version` bump needs the installer re-run, not resync
 
@@ -384,6 +537,10 @@ across the board:**
 
 #### Between the dry-run and the apply: flag repo-local modifications
 
+For an installer-only tool, inspect its own dry-run actions, including the
+paths it plans to replace or remove, and preserve any local modifications.
+The candidate extraction below is for C7 resync reports.
+
 **A `would update` path that upstream never touched is a repo-local
 modification about to be destroyed — diff the dry-run against upstream before
 applying.** A resync rewrites managed files wholesale, so any repo-local patch
@@ -393,20 +550,18 @@ only thing that caught it was a session memory note — nothing in this flow
 (repo#405). The signal was in the dry-run output every time, and reading it
 costs one `git diff --name-only` per candidate file:
 
-1. **Capture the dry-run's `would update` set.** Exit `2` means drift was
-   found; the preview lines have the shape `  would update <rel>` (alongside
-   `would create` and `would remove`). Only `would update` can destroy local
-   content — a `would create` has nothing to overwrite yet.
+1. **Capture the set the dry-run would rewrite.** Exit `2` means drift was
+   found. Loom prints `  would update <rel>` and Repo Skills prints
+   `  would sync <rel>`, each sometimes followed by a parenthesized detail. Only
+   these rewrites destroy local content — a `would create` / `would add` has
+   nothing to overwrite yet. Use the preview captured above. Its exit status and
+   its paths must come from the same run. A Repo Skills `would sync` on
+   `CLAUDE.md` / `AGENTS.md` restamps only the version token.
 
    ```bash
-   ( cd "$LAND" && "$LAND/.loom/scripts/resync-installed.sh" --dry-run ) \
-     | sed -n 's/^[[:space:]]*would update[[:space:]]*//p' \
-     > /tmp/update-tools-would-update.txt
+   ( cd "$UPDATE_RUN" && sed -n -E '/^[[:space:]]*would (update|sync)[[:space:]]+/{s///;s/[[:space:]]+\([^()]*\)$//;p;}' dryrun.log > candidates.txt ) || exit 1
+   cat "$UPDATE_RUN/candidates.txt" || exit 1
    ```
-
-   Redirecting to a file already disables the script's ANSI colors, so the
-   captured lines are plain paths; strip escapes yourself if you teed the run
-   through a TTY.
 
 2. **Map each `<rel>` back to a path in the source clone.** The two trees
    mirror each other, but the prefix is per tool and is documented in that
@@ -421,11 +576,12 @@ costs one `git diff --name-only` per candidate file:
 3. **Ask whether upstream actually changed that file** across the
    installed→HEAD range. `<installed-commit>` is the metadata `commit` field
    from step 1 (`loom_commit` for Loom's legacy inline shape), and the source
-   clone was already brought to `origin/HEAD` by the `git -C <source> pull
-   --ff-only` at the top of this step:
+   clone was updated by `git pull --ff-only`. Use the source HEAD recorded
+   in `$UPDATE_RUN/inputs` (`source_state.head`), so this comparison refers to
+   the source that produced the preview:
 
    ```bash
-   git -C <source> diff --name-only <installed-commit>..origin/HEAD -- <source-path>
+   git -C "$UPDATE_RUN/source" diff --name-only <installed-commit>..<previewed-source-commit> -- <source-path>
    ```
 
 4. **Empty output means LOCAL MODIFICATION.** Upstream has not touched that
@@ -460,8 +616,8 @@ LOCAL MODIFICATIONS — will be overwritten by resync
 # Per flagged file, show exactly what the resync would destroy — the source
 # copy that would be written vs the installed copy that would go away. The
 # installed path is the resync's own destination for that <rel> (for Loom,
-# $LAND/.loom/<rel>; for Repo Skills, the header table's destination):
-git diff --no-index -- <source>/<source-path> "$LAND/<installed-path>"
+# $PREVIEW/.loom/<rel>; for Repo Skills, the header table's destination):
+git diff --no-index -- "$UPDATE_RUN/source/<source-path>" "$PREVIEW/<installed-path>"
 ```
 
 **The confirmation prompt must list these files by name and offer three
@@ -501,7 +657,7 @@ bash commands/repo/tests/test-work-log-docs-pr-self-loop.sh   # must pass again
 - A file that upstream changed **and** carries a repo-local patch has a
   non-empty diff, so it is reported as an ordinary update. Step 5's
   net-negative-lines cross-check is the backstop for that case.
-- `would remove` lines (a payload file retired upstream) delete the installed
+- `would remove` / `would drop` lines (a payload file retired upstream) delete the installed
   copy outright rather than rewriting it. If such a file holds repo-local
   content, save it before applying — the diff check above says nothing about
   it.

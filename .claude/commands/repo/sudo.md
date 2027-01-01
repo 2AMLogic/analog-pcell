@@ -291,6 +291,7 @@ esac
 repo_sudo_recovery_preview
 
 if [ "$MODE" = install ]; then
+    repo_sudo_require_literal_login || exit 1
     case "$CANON" in
         owned-*|absent) ;;
         *) echo "refusing to write: $DROPIN is $CANON" >&2; exit 1 ;;
