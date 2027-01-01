@@ -9,8 +9,8 @@ use std::path::Path;
 
 use analog_pcell::{
     check, check_routes, compact_routes, emit, route, verify_compaction_routes, CompactError,
-    CompactReport, ComposeSetup, EmitError, LayoutPlan, Placement, Problem, RouteCause,
-    RouteCompaction, RouteOutcome, RouteReport, Routes, TermKind,
+    CompactReport, ComposeSetup, EmitError, Fraction, LayoutPlan, Placement, Problem, RouteCause,
+    RouteCompaction, RouteOutcome, RouteReport, Routes, Sense, Term, TermKind,
 };
 use serde_json::{json, Value as Json};
 
@@ -806,4 +806,122 @@ fn a_wall_holds_a_wire_outside_the_ring_and_its_bound_cannot_be_forged() {
     let error =
         verify_compaction_routes(&problem, &plan, &placement, &routes, &forged).unwrap_err();
     assert!(error.contains("should have minimum 214"), "{error}");
+}
+
+/// A ring obstructing `m1` alone, with an `m1` pin in its right wall that no
+/// net uses, a dot in the cavity and one outside at x = 307. The `m2` pad is
+/// 26 wide, so a via held to that pin reaches 8 past the ring.
+fn pinned_wall(openings: &[Json], inner: &str) -> Case {
+    let mut case = case(
+        openings,
+        &[("in", 250, 100)],
+        &[("out", 307, 100)],
+        &[("n", ["in", "out"])],
+    );
+    case.problem["blocks"][0]["obstructs"] = json!(["m1"]);
+    case.problem["blocks"][0]["pins"] = json!([{"name": "u", "x": 195, "y": 100, "layer": "m1"}]);
+    case.problem["blocks"][1]["pins"][0]["layer"] = json!(inner);
+    case.problem["blocks"][2]["pins"][0]["layer"] = json!("m2");
+    case.problem["routing"]["layers"][1]["via_pad"] = json!(26);
+    case
+}
+
+/// Compacts `nets`, requires every check to pass, and returns the report.
+fn accepted(case: &Case, nets: &Json) -> CompactReport {
+    let (problem, plan, placement) = case.inputs();
+    stretched(case, nets.clone());
+    compact_routes(&problem, &plan, &placement, &routes_of(nets.clone())).unwrap()
+}
+
+/// What the verifier says of `report` with its width proof extended by the
+/// equality that holds via 0 to x = 195 of `block`, read both ways. The two
+/// cancel, so the sum still proves the extent and only the equality is judged.
+fn with_exemption(
+    case: &Case,
+    nets: &Json,
+    report: &CompactReport,
+    block: &str,
+) -> Result<(), String> {
+    let mut report = report.clone();
+    let proof = &mut report.width.cases[0];
+    for (sense, minimum) in [(Sense::AtLeast, -195), (Sense::AtMost, 195)] {
+        proof.terms.push(Term {
+            kind: TermKind::RouteExempt,
+            constraint: None,
+            blocks: Vec::new(),
+            shapes: vec!["nets[0].vias[0]".to_owned(), block.to_owned()],
+            sense: Some(sense),
+            side: None,
+            gap: None,
+            minimum,
+            coefficient: Fraction {
+                numerator: 1,
+                denominator: 1,
+            },
+        });
+    }
+    proof.term_count = proof.terms.len() as u64;
+    let (problem, plan, placement) = case.inputs();
+    let routes = routes_of(nets.clone());
+    verify_compaction_routes(&problem, &plan, &placement, &routes, &report)
+}
+
+#[test]
+fn a_via_clear_in_an_opening_is_not_held_to_an_unrelated_pin() {
+    let case = pinned_wall(&[opening("right", 85, 115)], "m1");
+    let nets = json!([{"name": "n",
+        "segments": [
+            {"layer": "m1", "x0": 250, "y0": 100, "x1": 295, "y1": 100},
+            {"layer": "m2", "x0": 295, "y0": 100, "x1": 307, "y1": 100}
+        ],
+        "vias": [{"x": 295, "y": 100, "count": 1}]}]);
+    let report = accepted(&case, &nets);
+    // The ring, the least gap to a block outside it, and that block.
+    assert_eq!(report.width.extent, 200 + 1 + 2);
+    let error = with_exemption(&case, &nets, &report, "blocks[0]").unwrap_err();
+    assert!(
+        error.contains("RouteExempt") && error.contains("does not follow"),
+        "{error}"
+    );
+
+    // The pin changes nothing: without it the report is the same.
+    let mut without = case.clone();
+    without.problem["blocks"][0]["pins"] = json!([]);
+    assert_eq!(accepted(&without, &nets), report);
+}
+
+#[test]
+fn only_a_via_too_near_a_solid_wall_is_held_to_the_pin() {
+    let nets = json!([{"name": "n",
+        "segments": [{"layer": "m2", "x0": 250, "y0": 100, "x1": 307, "y1": 100}],
+        "vias": [{"x": 295, "y": 100, "count": 1}]}]);
+    // The m1 pad is 10 wide and keeps 10 on both sides: 30 is just enough.
+    for (openings, held) in [
+        (vec![], true),
+        (vec![opening("right", 85, 114)], true),
+        (vec![opening("right", 86, 115)], true),
+        (vec![opening("right", 85, 115)], false),
+    ] {
+        let case = pinned_wall(&openings, "m2");
+        let report = accepted(&case, &nets);
+        // Held to the pin at 195, the via's m2 pad ends at 195 + 13.
+        let extent = if held { 208 } else { 203 };
+        assert_eq!(report.width.extent, extent, "{openings:?}");
+        let exemptions: Vec<_> = report
+            .width
+            .cases
+            .iter()
+            .flat_map(|c| &c.terms)
+            .filter(|t| t.kind == TermKind::RouteExempt)
+            .collect();
+        assert_eq!(!exemptions.is_empty(), held, "{openings:?}");
+        // The term names the ring itself, whichever wall the pin is in.
+        for term in exemptions {
+            assert_eq!(term.shapes, ["nets[0].vias[0]", "blocks[0]"]);
+        }
+        let judged = |block: &str| with_exemption(&case, &nets, &report, block);
+        assert_eq!(judged("blocks[0]").is_ok(), held, "{openings:?}");
+        assert!(judged("blocks[0].walls[0]").is_err());
+        assert!(judged("blocks[0].walls[1]").is_err());
+    }
 }

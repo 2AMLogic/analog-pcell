@@ -560,10 +560,12 @@ With routes, a certificate has terms of further kinds. Their `blocks` is empty
 and `shapes` names what they relate, by its place in the documents:
 `pins[n][m]` (pin `m` of the problem's net `n`), `nets[i].segments[j]` and its
 `.start` and `.end`, `nets[i].vias[j]` (of the routes), `blocks[i]` and
-`keep_outs[i]` (of the problem). A ring has no `blocks[i]`: its walls are
-`blocks[i].walls[j]`, one per solid stretch, in the order the left wall, the
-right, the bottom and then the top, each from the low end of the `bbox` to its
-high end in the block's own frame with that wall's openings cut out.
+`keep_outs[i]` (of the problem). A `route_clearance` from a ring names one of
+its walls, `blocks[i].walls[j]`: one per solid stretch, in the order the left
+wall, the right, the bottom and then the top, each from the low end of the
+`bbox` to its high end in the block's own frame with that wall's openings cut
+out. A `route_exempt` names the block whose pin the via is on, always as
+`blocks[i]` and never by a wall, whether or not the block is a ring.
 A route coordinate is a further variable,
 `{"kind": "route", "id": point}`, named by the first point that keeps it, pins
 before segments before vias; a point kept with a pin has the pin's block's
@@ -581,7 +583,7 @@ rounded up to whole units of its variables.
 | `route_outline` | `[s]`, `side` | `low`: `lo(s) >= o0`; `high`: `hi(s) <= o1` |
 | `route_attach` | `[pin, pin]`, `sense` | The two pins stay level |
 | `route_mirror` | `[p, q]`, `constraint`, `sense` | Across the axis: `c(p) + c(q) = t`. Along it: `c(p) = c(q)` |
-| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the block's low edge |
+| `route_exempt` | `[via, blocks[i]]`, `sense` | The via keeps its place from the low edge of the block's box, for a ring its outer rectangle |
 | `route_range` | `[p]`, `side` | The coordinate of a segment end or via, wherever a block carries it, stays within the document limits |
 
 `anchor` then takes the input's low edge of blocks, wires and vias.
@@ -666,7 +668,11 @@ minimal only for it:
   landing pad on each layer, so what a `route_clearance` asks of two centres
   is what the layer that asks the most needs.
 - A via that only that exemption lets be so near a block stays on the pin: it
-  keeps its position relative to the block, on both axes.
+  keeps its position relative to the block, on both axes. That is a via whose
+  landing pad, on a layer where it is exempt, is nearer than the spacing to
+  something solid of the block: its box, or a stretch of a ring's walls. A via
+  at a pin that is clear without the exemption, as in an opening wide enough
+  for it, is not held to the pin and keeps its side of each as any other via.
 - Wires and vias stay inside the outline.
 - A pair of `routing.pairs` whose input routes mirror each other stays
   mirrored about its axis. A pair that does not is not made to.

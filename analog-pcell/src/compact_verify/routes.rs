@@ -565,7 +565,7 @@ impl<'a> Geometry<'a> {
         let Some(block) = b.block else {
             return Some((0, 0));
         };
-        let (need, gap) = self.obstruction(a, block, true)?;
+        let (need, gap) = self.obstruction(a, block, self.exempt(a, block))?;
         Some((gap, need))
     }
 
@@ -588,11 +588,21 @@ impl<'a> Geometry<'a> {
             .max()
     }
 
-    /// Whether shape `a` is clear of `block` only as a via on its pin, which
-    /// it must then stay on.
+    /// Whether shape `a` is allowed so near `block` only as a via on its pin,
+    /// which it must then stay on: without the exemption it would owe the
+    /// block more, and some solid part of the block is nearer than that.
     fn exempt(&self, a: &Shape, block: usize) -> bool {
         let need = |exempting| self.obstruction(a, block, exempting).map(|n| n.0);
-        a.drawn && need(false) > need(true)
+        let Some(full) = need(false) else {
+            return false;
+        };
+        a.drawn
+            && need(true).is_none_or(|kept| kept < full)
+            && self
+                .shapes
+                .values()
+                .filter(|s| s.block == Some(block))
+                .any(|solid| Self::side(a, solid, full).is_none())
     }
 
     /// Where point `p` is from the low edge of `block` on axis `k`, in the input.
@@ -908,7 +918,10 @@ impl<'a> Geometry<'a> {
             (K::RouteExempt, [a, b]) => {
                 let via = shape(a)?;
                 let p = point(a)?;
-                let block = shape(b)?.block.ok_or_else(what)?;
+                // The block itself, which for a ring is no shape of its own.
+                let block = (0..self.boxes.len())
+                    .find(|i| *b == format!("blocks[{i}]"))
+                    .ok_or_else(what)?;
                 require(self.exempt(via, block), what)?;
                 let at = self.centre(p, k);
                 let (v, own) = (
